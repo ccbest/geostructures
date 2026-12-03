@@ -31,7 +31,10 @@ from geostructures._base import (
 from geostructures._bounds import circle_bounds, sampled_bounds
 from geostructures.time import GEOTIME_TYPE
 from geostructures.coordinates import Coordinate
-from geostructures.geodesic import bearing_degrees, destination_point, distance_meters
+from geostructures.geodesic import (
+    _active_is_haversine, _haversine_destination_array, bearing_degrees, destination_point,
+    distance_meters,
+)
 from geostructures._geometry import (
     convert_trig_angle, do_edges_intersect, ensure_edge_bounds,
     is_counter_clockwise, minimum_bounding_circle, polygon_centroid,
@@ -43,6 +46,27 @@ from geostructures.utils.conditional_imports import import_optional
 
 if TYPE_CHECKING:  # pragma: no cover
     import shapefile
+
+
+def _outline_points(
+    center: Coordinate, bearings: List[float], distances: List[float]
+) -> List[Coordinate]:
+    """
+    The points at each bearing (degrees) and distance (meters) from center.
+    Every curved outline is drawn here, so bounding_coords(), to_shapely()
+    and bulk conversion all get the same coordinates. Under Haversine the
+    points come from one numpy call.
+    """
+    if _active_is_haversine():
+        lons, lats = _haversine_destination_array(
+            center, np.asarray(bearings, dtype=float), np.asarray(distances, dtype=float)
+        )
+        return [Coordinate(lon, lat) for lon, lat in zip(lons.tolist(), lats.tolist())]
+
+    return [
+        destination_point(center, bearing, distance)
+        for bearing, distance in zip(bearings, distances)
+    ]
 
 
 class PolygonBase(SingleShapeBase, PolygonLikeMixin, ABC):
@@ -859,12 +883,11 @@ class GeoCircle(PolygonBase):
 
     def bounding_coords(self, **kwargs) -> List[Coordinate]:
         k = kwargs.get('k') or 36
-        coords = []
-
-        for i in range(k, 0, -1):
-            angle = math.degrees(math.pi * 2 / k * i)
-            coord = destination_point(self.center, angle, self.radius)
-            coords.append(coord)
+        coords = _outline_points(
+            self.center,
+            [math.degrees(math.pi * 2 / k * i) for i in range(k, 0, -1)],
+            [self.radius] * k,
+        )
 
         return [*coords, coords[0]]
 
@@ -1012,16 +1035,13 @@ class GeoEllipse(PolygonBase):
 
     def bounding_coords(self, **kwargs) -> List[Coordinate]:
         k = kwargs.get('k') or math.ceil(36 * self.semi_major / self.semi_minor)
-        coords = []
         rotation = math.radians(self.rotation)
-
-        for i in range(k, 0, -1):
-            angle = (math.pi * 2 / k) * i
-            radius = self._radius_at_angle(angle)
-            coord = destination_point(
-                self.center, math.degrees(angle + rotation), radius
-            )
-            coords.append(coord)
+        angles = [(math.pi * 2 / k) * i for i in range(k, 0, -1)]
+        coords = _outline_points(
+            self.center,
+            [math.degrees(angle + rotation) for angle in angles],
+            [self._radius_at_angle(angle) for angle in angles],
+        )
 
         # Close the ring with the exact first coordinate; recomputing it at
         # angle zero produces float noise and a not-quite-closed ring
@@ -1261,26 +1281,22 @@ class GeoRing(PolygonBase):
     def _draw_bounds(self, **kwargs) -> Tuple[List[Coordinate], List[Coordinate]]:
         """Draws points along the inner and outer radii of the ring/wedge"""
         k = kwargs.get('k') or max(math.ceil((self.angle_max - self.angle_min) / 10), 10)
-        outer_coords = []
-        inner_coords = []
-
-        for i in range(k, -1, -1):
-            angle = (
+        bearings = [
+            math.degrees(
                 math.pi
                 * (self.angle_min + (self.angle_max - self.angle_min) / k * i)
                 / 180
             )
-            coord = destination_point(
-                self.center, math.degrees(angle), self.outer_radius
-            )
-            outer_coords.append(coord)
+            for i in range(k, -1, -1)
+        ]
+        # One call for both radii
+        coords = _outline_points(
+            self.center,
+            bearings * 2,
+            [self.outer_radius] * (k + 1) + [self.inner_radius] * (k + 1),
+        )
 
-            coord = destination_point(
-                self.center, math.degrees(angle), self.inner_radius
-            )
-            inner_coords.append(coord)
-
-        return outer_coords, inner_coords
+        return coords[:k + 1], coords[k + 1:]
 
     def bounding_coords(self, **kwargs) -> List[Coordinate]:
         outer_bounds, inner_bounds = self._draw_bounds(**kwargs)
