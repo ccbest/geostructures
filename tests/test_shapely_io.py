@@ -775,3 +775,86 @@ def test_geopandas_empty_frame():
             out = fcol.to_geopandas()
             assert len(out) == 0 and out.crs == 'EPSG:4326'
             assert len(cls.from_geopandas(out)) == 0
+
+
+def test_from_ragged_array_creates_no_shapes():
+    coords = np.array([[float(i), 1.] for i in range(1_000)])
+    fcol = FeatureCollection.from_ragged_array(shapely.GeometryType.POINT, coords)
+
+    assert len(fcol) == 1_000
+    assert fcol._shapes.created().sum() == 0
+    assert fcol[3] == GeoPoint(Coordinate(3., 1.))
+
+
+def test_ragged_array_round_trip():
+    for shapes in (
+        [GeoPoint(Coordinate(float(i), 1.)) for i in range(5)],
+        [GeoPolygon([
+            Coordinate(i, 0.), Coordinate(i + 1., 0.), Coordinate(i + 1., 1.), Coordinate(i, 0.)
+        ]) for i in range(3)],
+    ):
+        fcol = FeatureCollection(shapes)
+        geometry_type, coords, offsets = fcol.to_ragged_array()
+        assert list(FeatureCollection.from_ragged_array(geometry_type, coords, offsets)) == shapes
+
+    with pytest.raises(ValueError):
+        FeatureCollection([GeoPoint(Coordinate(0., 0.)), GeoLineString([Coordinate(0., 0.), Coordinate(1., 1.)])]).to_ragged_array()
+
+
+def test_ragged_array_offsets():
+    lines = [
+        GeoLineString([Coordinate(0., 0.), Coordinate(1., 1.)]),
+        GeoLineString([Coordinate(2., 2.), Coordinate(3., 3.), Coordinate(4., 5.)]),
+    ]
+    geometry_type, coords, offsets = FeatureCollection(lines).to_ragged_array()
+    assert geometry_type == shapely.GeometryType.LINESTRING
+    assert coords.shape == (5, 2)
+    assert [x.tolist() for x in offsets] == [[0, 2, 5]]
+    assert list(FeatureCollection.from_ragged_array(geometry_type, coords, offsets)) == lines
+
+    def _square(lo, hi):
+        return [Coordinate(lo, lo), Coordinate(hi, lo), Coordinate(hi, hi), Coordinate(lo, hi), Coordinate(lo, lo)]
+
+    polygons = [
+        GeoPolygon(_square(0., 10.), holes=[GeoPolygon(_square(2., 3.))]),
+        GeoPolygon(_square(20., 21.)),
+    ]
+    geometry_type, coords, offsets = FeatureCollection(polygons).to_ragged_array()
+    assert geometry_type == shapely.GeometryType.POLYGON
+    # Ring offsets into the coordinates, then each polygon's offsets into the rings
+    assert [x.tolist() for x in offsets] == [[0, 5, 10, 15], [0, 2, 3]]
+    assert list(FeatureCollection.from_ragged_array(geometry_type, coords, offsets)) == polygons
+
+
+def test_ragged_array_mixed_types():
+    # Shapely promotes single geometries to the multi type they are mixed with
+    fcol = FeatureCollection([
+        MultiGeoPoint([GeoPoint(Coordinate(0., 0.)), GeoPoint(Coordinate(1., 1.))]),
+        GeoPoint(Coordinate(2., 2.)),
+    ])
+    geometry_type, coords, offsets = fcol.to_ragged_array()
+    assert geometry_type == shapely.GeometryType.MULTIPOINT
+    assert list(FeatureCollection.from_ragged_array(geometry_type, coords, offsets)) == [
+        fcol[0], MultiGeoPoint([GeoPoint(Coordinate(2., 2.))]),
+    ]
+
+    # Curved shapes and boxes are written as their polygon outlines
+    fcol = FeatureCollection([
+        GeoCircle(Coordinate(0., 0.), 1000), GeoBox(Coordinate(0., 1.), Coordinate(1., 0.)),
+    ])
+    geometry_type, _, offsets = fcol.to_ragged_array()
+    assert geometry_type == shapely.GeometryType.POLYGON
+    assert offsets[1].tolist() == [0, 1, 2]
+
+
+def test_ragged_array_include_z():
+    fcol = FeatureCollection([GeoPoint(Coordinate(1., 2., z=3.)), GeoPoint(Coordinate(4., 5., z=6.))])
+
+    for include_z in (None, True):
+        _, coords, _ = fcol.to_ragged_array(include_z=include_z)
+        assert coords.tolist() == [[1., 2., 3.], [4., 5., 6.]]
+
+    _, coords, _ = fcol.to_ragged_array(include_z=False)
+    assert coords.tolist() == [[1., 2.], [4., 5.]]
+
+    assert list(FeatureCollection.from_ragged_array(*fcol.to_ragged_array())) == list(fcol)

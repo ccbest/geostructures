@@ -589,6 +589,32 @@ class CollectionBase:
         return cls._from_lazy(LazyShapes(geometries, times, properties))
 
     @classmethod
+    def from_ragged_array(cls, geometry_type, coords, offsets=None):
+        """
+        Creates a collection from geometries in the GeoArrow-compatible
+        ("ragged array") layout used by shapely.from_ragged_array: a single
+        geometry type, an array of coordinates, and offset arrays delimiting
+        the parts of each geometry.
+
+        Args:
+            geometry_type:
+                A shapely.GeometryType
+
+            coords:
+                A (N, 2) or (N, 3) array of coordinates
+
+            offsets: (Optional)
+                The offset arrays; see shapely.from_ragged_array
+
+        Returns:
+            An object of this class's type
+        """
+        import_optional('shapely')
+        import shapely
+
+        return cls.from_shapely(shapely.from_ragged_array(geometry_type, coords, offsets))
+
+    @classmethod
     def from_shapefile(
         cls,
         zip_fpath: Union[str, Path],
@@ -803,6 +829,24 @@ class CollectionBase:
             polars.DataFrame, or polars.LazyFrame if lazy is True
         """
         return shapes_to_polars(self._shapes, include_properties, lazy, geometry)
+
+    def to_ragged_array(self, include_z: Optional[bool] = None):
+        """
+        Converts the collection to the GeoArrow-compatible ("ragged array")
+        layout produced by shapely.to_ragged_array. Every shape must convert
+        to the same shapely geometry type.
+
+        Args:
+            include_z: (Optional)
+                Whether to include Z values; see shapely.to_ragged_array
+
+        Returns:
+            A tuple of (shapely.GeometryType, coordinates, offsets)
+        """
+        import_optional('shapely')
+        import shapely
+
+        return shapely.to_ragged_array(self.to_shapely(), include_z=include_z)
 
     def to_shapefile(
         self,
