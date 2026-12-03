@@ -295,6 +295,15 @@ to [Semantic Versioning](https://semver.org/).
 - **Collections read from geopandas create their shapes on demand**, as
   collections read from shapely do, and `from_geopandas` rejects the same
   unconvertible input up front with a `ValueError`.
+- **`GeoCircle`, `GeoEllipse` and `GeoRing` outlines are computed with numpy
+  under Haversine.** `bounding_coords()` places all of a shape's outline points
+  in one numpy call instead of one `math` call per point. `to_shapely()`, bulk
+  collection conversion, WKT, GeoJSON and every other output are built from
+  `bounding_coords()`, so they keep agreeing exactly with each other. Compared
+  with earlier releases, some coordinates can differ in the last bit (about
+  1e-15 degrees). The last bit can also vary between machines, because numpy
+  may use CPU-specific vectorized trig routines. Vincenty and Karney outlines
+  are still computed point by point.
 
 ### Features
 
