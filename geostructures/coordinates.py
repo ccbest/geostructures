@@ -4,6 +4,7 @@ Representation of a specific point on earth
 
 __all__ = ['Coordinate']
 
+from functools import lru_cache
 import math
 from typing import List, Optional, Tuple, Union
 
@@ -16,6 +17,30 @@ from geostructures.utils.logging import warn_once
 # Bound once at module level; Coordinate.__init__ is the library's hottest
 # code path and the attribute-chain lookup is measurable there
 _set_slot = object.__setattr__
+
+
+@lru_cache(maxsize=64)
+def _cached_transformer(from_crs, to_crs):
+    """
+    A pyproj Transformer (always_xy) for a pair of CRS, built once per pair.
+    Transformers are thread-safe as of pyproj 3.1, so one is shared by all
+    threads.
+    """
+    import_optional('pyproj')
+    from pyproj import Transformer
+    return Transformer.from_crs(from_crs, to_crs, always_xy=True)
+
+
+def _transformer(from_crs, to_crs):
+    """
+    The cached Transformer for a pair of CRS. A CRS given in a form that
+    cannot be hashed, such as a dict, is built afresh as it always was.
+    """
+    try:
+        hash((from_crs, to_crs))
+    except TypeError:
+        return _cached_transformer.__wrapped__(from_crs, to_crs)
+    return _cached_transformer(from_crs, to_crs)
 
 
 class Coordinate:
@@ -176,9 +201,7 @@ class Coordinate:
                 A string representing the target EPSG code. e.g EPSG:3857
 
         """
-        import_optional('pyproj')
-        from pyproj import Transformer
-        lon, lat = Transformer.from_crs(crs, "EPSG:4326", always_xy=True).transform(lon, lat)
+        lon, lat = _transformer(crs, "EPSG:4326").transform(lon, lat)
         return Coordinate(lon, lat)
 
     @classmethod
@@ -359,9 +382,7 @@ class Coordinate:
         Return:
             A coordinate in the target projection system.
         """
-        import_optional('pyproj')
-        from pyproj import Transformer
-        lon, lat = Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(
+        lon, lat = _transformer("EPSG:4326", crs).transform(
             self.longitude, self.latitude
         )
         return Coordinate(lon, lat, _bounded=False)

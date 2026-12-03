@@ -98,6 +98,45 @@ def test_coordinate_projection_round_trip_preserves_precision():
     assert round_half_up(returned.latitude, 8) == original.latitude
 
 
+def test_coordinate_projection_reuses_transformer(monkeypatch):
+    import pyproj
+    from geostructures.coordinates import _cached_transformer
+
+    built = []
+    from_crs = pyproj.Transformer.from_crs
+
+    def _counting(*args, **kwargs):
+        built.append(args)
+        return from_crs(*args, **kwargs)
+
+    _cached_transformer.cache_clear()
+    monkeypatch.setattr(pyproj.Transformer, 'from_crs', _counting)
+
+    for _ in range(3):
+        Coordinate(1., 2.).to_projection('EPSG:3857')
+        Coordinate.from_projection(2000, 3000, 'EPSG:3857')
+    assert built == [('EPSG:4326', 'EPSG:3857'), ('EPSG:3857', 'EPSG:4326')]
+
+    # A CRS that cannot be hashed is built on every call, as before
+    crs = {'proj': 'utm', 'zone': 18, 'datum': 'WGS84'}
+    for _ in range(2):
+        Coordinate(-75., 40.).to_projection(crs)
+    assert len(built) == 4
+    _cached_transformer.cache_clear()
+
+
+def test_coordinate_projection_matches_uncached_transformer():
+    from pyproj import Transformer
+
+    for crs in ('EPSG:3857', 'EPSG:32618', 'EPSG:27700'):
+        forward = Transformer.from_crs('EPSG:4326', crs, always_xy=True)
+        backward = Transformer.from_crs(crs, 'EPSG:4326', always_xy=True)
+        for lon, lat in ((-74., 40.7), (-1.5, 52.), (0.017966, 0.026949)):
+            assert Coordinate(lon, lat).to_projection(crs) ==                 Coordinate(*forward.transform(lon, lat), _bounded=False)
+            x, y = forward.transform(lon, lat)
+            assert Coordinate.from_projection(x, y, crs) == Coordinate(*backward.transform(x, y))
+
+
 def test_coordinate_is_close():
     base = Coordinate(1.0, 2.0)
     assert base.is_close(Coordinate(1.0, 2.0))

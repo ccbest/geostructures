@@ -377,6 +377,10 @@ to [Semantic Versioning](https://semver.org/).
   they are accessed; 300k points build in ~0.09s. Every shape must convert to
   the same shapely geometry type, though single geometries mixed with their
   multi type are promoted to it. Geometry only: no times or properties.
+- **`Coordinate.to_projection` and `Coordinate.from_projection` reuse their
+  pyproj transformer.** A `Transformer` was built on every call (~190µs); it is
+  now built once per pair of CRS and shared, as pyproj transformers are
+  thread-safe. Results are unchanged.
 - **`H3Hasher` accepts resolution 0.** The base cells were rejected as though no
   resolution had been given.
 - **`Coordinate.is_close(other, abs_tol=...)`** — a tolerance-based comparison
