@@ -40,3 +40,9 @@ env/
 # OS
 .DS_Store
 Thumbs.db
+
+# Arrakis: internal config, release bundles, and certificate material.
+arrakis.env
+arrakis.env.bak
+*.bundle
+gdn-arrakis-mtls-*.zip
