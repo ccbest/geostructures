@@ -31,7 +31,10 @@ from geostructures._base import (
 from geostructures._bounds import circle_bounds, sampled_bounds
 from geostructures.time import GEOTIME_TYPE
 from geostructures.coordinates import Coordinate
-from geostructures.geodesic import bearing_degrees, destination_point, distance_meters
+from geostructures.geodesic import (
+    _active_is_haversine, _haversine_destination_array, bearing_degrees, destination_point,
+    distance_meters,
+)
 from geostructures._geometry import (
     convert_trig_angle, do_edges_intersect, ensure_edge_bounds,
     is_counter_clockwise, minimum_bounding_circle, polygon_centroid,
@@ -43,6 +46,20 @@ from geostructures.utils.conditional_imports import import_optional
 
 if TYPE_CHECKING:  # pragma: no cover
     import shapefile
+
+
+def _haversine_ring(center: Coordinate, bearings: List[float], distances: List[float]) -> np.ndarray:
+    """
+    EXPERIMENT (PR 6 variant A): outline points in one numpy call, as an
+    (N, 2) array, with longitudes wrapped the way Coordinate wraps them.
+    """
+    lon, lat = _haversine_destination_array(
+        center, np.asarray(bearings, dtype=float), np.asarray(distances, dtype=float)
+    )
+    while (lon > 180).any() or (lon < -180).any():
+        lon = np.where(lon > 180, lon - 360, np.where(lon < -180, lon + 360, lon))
+    lon = np.where(lon == 180, -180., lon)
+    return np.column_stack([lon, lat])
 
 
 class PolygonBase(SingleShapeBase, PolygonLikeMixin, ABC):
@@ -203,12 +220,26 @@ class PolygonBase(SingleShapeBase, PolygonLikeMixin, ABC):
             return writer.polyz(formatted)
         return writer.poly(formatted)
 
+    def _hole_arrays(self) -> List[np.ndarray]:
+        return [
+            np.array([x.to_position() for x in reversed(shape.bounding_coords())])
+            for shape in self.holes
+        ]
+
+    def _outline_arrays(self) -> Optional[List[np.ndarray]]:
+        """EXPERIMENT: rings as arrays, or None to use linear_rings()"""
+        return None
+
     def _to_shapely(self):
         """
         Converts the geoshape into a Shapely shape.
         """
         import_optional('shapely')
         import shapely
+        arrays = self._outline_arrays()
+        if arrays is not None and all(x.shape[1] == 2 for x in arrays):
+            return shapely.geometry.Polygon(arrays[0], holes=arrays[1:])
+
         rings = self.linear_rings()
         holes = []
         if len(rings) > 1:
@@ -868,6 +899,14 @@ class GeoCircle(PolygonBase):
 
         return [*coords, coords[0]]
 
+    def _outline_arrays(self) -> Optional[List[np.ndarray]]:
+        if not _active_is_haversine():
+            return None
+        k = 36
+        bearings = [math.degrees(math.pi * 2 / k * i) for i in range(k, 0, -1)]
+        ring = _haversine_ring(self.center, bearings, [self.radius] * k)
+        return [np.vstack([ring, ring[:1]]), *self._hole_arrays()]
+
     def circumscribing_circle(self) -> 'GeoCircle':
         return self
 
@@ -1026,6 +1065,19 @@ class GeoEllipse(PolygonBase):
         # Close the ring with the exact first coordinate; recomputing it at
         # angle zero produces float noise and a not-quite-closed ring
         return [*coords, coords[0]]
+
+    def _outline_arrays(self) -> Optional[List[np.ndarray]]:
+        if not _active_is_haversine():
+            return None
+        k = math.ceil(36 * self.semi_major / self.semi_minor)
+        rotation = math.radians(self.rotation)
+        angles = [(math.pi * 2 / k) * i for i in range(k, 0, -1)]
+        ring = _haversine_ring(
+            self.center,
+            [math.degrees(a + rotation) for a in angles],
+            [self._radius_at_angle(a) for a in angles],
+        )
+        return [np.vstack([ring, ring[:1]]), *self._hole_arrays()]
 
     def circumscribing_circle(self) -> GeoCircle:
         return GeoCircle(self.center, self.semi_major, dt=self.dt)
@@ -1281,6 +1333,24 @@ class GeoRing(PolygonBase):
             inner_coords.append(coord)
 
         return outer_coords, inner_coords
+
+    def _outline_arrays(self) -> Optional[List[np.ndarray]]:
+        if not _active_is_haversine():
+            return None
+        k = max(math.ceil((self.angle_max - self.angle_min) / 10), 10)
+        bearings = [
+            math.degrees(math.pi * (self.angle_min + (self.angle_max - self.angle_min) / k * i) / 180)
+            for i in range(k, -1, -1)
+        ]
+        outer = _haversine_ring(self.center, bearings, [self.outer_radius] * (k + 1))
+        inner = _haversine_ring(self.center, bearings, [self.inner_radius] * (k + 1))
+        if self.angle_min == 0 and self.angle_max == 360:
+            return [
+                np.vstack([outer, outer[:1]]),
+                np.vstack([inner, inner[:1]])[::-1],
+                *self._hole_arrays(),
+            ]
+        return [np.vstack([outer, inner[::-1], outer[:1]]), *self._hole_arrays()]
 
     def bounding_coords(self, **kwargs) -> List[Coordinate]:
         outer_bounds, inner_bounds = self._draw_bounds(**kwargs)
