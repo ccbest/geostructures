@@ -1,0 +1,4 @@
+# Arrakis: release artifacts are binary; config must not be EOL-converted.
+*.bundle binary
+gdn-arrakis-mtls-*.zip binary
+arrakis.env -text
