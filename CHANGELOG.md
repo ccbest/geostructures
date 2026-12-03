@@ -369,6 +369,14 @@ to [Semantic Versioning](https://semver.org/).
   result is the same as for ordinary shapes. `to_polars()` on 300k timed points
   read from geopandas takes ~1.3s, down from ~3.6s. `geometry='shape'` still
   creates every shape, as the column holds them.
+- **Coordinate arrays in and out: `from_ragged_array` and `to_ragged_array`.**
+  Collections convert to and from the GeoArrow-compatible ("ragged array")
+  layout of `shapely.from_ragged_array` and `shapely.to_ragged_array`: a
+  geometry type, an array of coordinates, and offset arrays delimiting each
+  geometry's parts. A collection built from arrays creates its shapes only as
+  they are accessed; 300k points build in ~0.09s. Every shape must convert to
+  the same shapely geometry type, though single geometries mixed with their
+  multi type are promoted to it. Geometry only: no times or properties.
 - **`H3Hasher` accepts resolution 0.** The base cells were rejected as though no
   resolution had been given.
 - **`Coordinate.is_close(other, abs_tol=...)`** — a tolerance-based comparison
