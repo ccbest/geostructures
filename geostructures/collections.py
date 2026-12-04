@@ -25,7 +25,7 @@ from geostructures._base import (
 )
 from geostructures._columnar import ShapeColumns, points_in_shape, shape_envelope
 from geostructures._geometry import convex_hull
-from geostructures._polars_io import collection_to_html, shapes_to_polars
+from geostructures._polars_io import collection_to_html, shapes_from_polars, shapes_to_polars
 from geostructures._shapely_io import LazyShapes, as_geometry_array, shapes_to_shapely
 from geostructures.geodesic import distance_meters
 from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
@@ -63,7 +63,8 @@ class CollectionBase:
     the filtering arrays are rebuilt from values cached on each shape.
 
     Collections read from shapely geometries (from_shapely, from_geopandas)
-    create each shape only when it is first accessed. Indexing, iterating, filtering and
+    or from Polars longitude and latitude columns (from_polars) create each
+    shape only when it is first accessed. Indexing, iterating, filtering and
     exporting create only the shapes they need; accessing `geoshapes`, or
     modifying the collection, creates them all.
     """
@@ -587,6 +588,46 @@ class CollectionBase:
             # to_dict returns no records at all for a frame without columns
             properties = [{} for _ in range(n)]
         return cls._from_lazy(LazyShapes(geometries, times, properties))
+
+    @classmethod
+    def from_polars(
+        cls,
+        df,
+        time_start_field: str = 'datetime_start',
+        time_end_field: str = 'datetime_end',
+        lon_field: str = 'longitude',
+        lat_field: str = 'latitude',
+    ):
+        """
+        Creates a Track or FeatureCollection from a Polars frame. A 'geometry'
+        column holding shapes (as written by to_polars(geometry='shape'))
+        gives those shapes, as they are. Otherwise each row is a GeoPoint at
+        its longitude and latitude, with start and end times read from their
+        columns and every other column stored as a property; the points are
+        created as they're accessed (see CollectionBase), and Shapely is not
+        needed until they are exported to it.
+
+        Args:
+            df:
+                A polars.DataFrame or polars.LazyFrame
+            time_start_field:
+                The field name for the start time
+            time_end_field:
+                The field name for the end time. If a start time is present
+                but an end time is not, this value will default to the
+                start time.
+            lon_field:
+                The field name for each point's longitude
+            lat_field:
+                The field name for each point's latitude
+
+        Returns:
+            An object of this class's type
+        """
+        shapes = shapes_from_polars(df, time_start_field, time_end_field, lon_field, lat_field)
+        if isinstance(shapes, LazyShapes):
+            return cls._from_lazy(shapes)
+        return cls(shapes)
 
     @classmethod
     def from_ragged_array(cls, geometry_type, coords, offsets=None):

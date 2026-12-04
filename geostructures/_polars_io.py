@@ -1,18 +1,22 @@
 """
-Conversion of a sequence of shapes to a Polars frame
+Conversion between a sequence of shapes and a Polars frame
 """
 
-__all__ = ['collection_to_html', 'shapes_to_polars']
+__all__ = ['collection_to_html', 'shapes_from_polars', 'shapes_to_polars']
 
-from datetime import timezone
+from datetime import datetime, timezone
 import html
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
 from geostructures._base import BaseShape
-from geostructures._shapely_io import LazyShapes
+from geostructures._shapely_io import LazyPoints, LazyShapes
+from geostructures.time import _endpoint, _TimeColumns
 from geostructures.utils.conditional_imports import import_optional
+from geostructures.utils.functions import default_to_zulu
+from geostructures.utils.logging import warn_once
 
 
 _TIME_KEYS = ('datetime_start', 'datetime_end')
@@ -50,6 +54,26 @@ def _default_keys(rows: Sequence[Dict]) -> List[str]:
     seen = list(dict.fromkeys(key for row in rows for key in row))
     keys = [k for k in _TIME_KEYS if k in seen] + [k for k in seen if k not in _TIME_KEYS]
     return [key for key in keys if key != 'geometry']
+
+
+class _FrameRows(Sequence[Dict]):
+    """
+    The rows of a Polars frame, each built as a dict only when it's asked
+    for, so a frame's columns needn't be converted to Python objects up front
+    """
+
+    def __init__(self, frame: Any, n: int):
+        # A frame without columns has no rows, so the length is kept apart
+        self._frame = frame
+        self._n = n
+
+    def __len__(self) -> int:
+        return self._n
+
+    def __getitem__(self, row):  # type: ignore[override]
+        if not self._frame.width:
+            return {}
+        return self._frame.row(row, named=True)
 
 
 def _names_and_properties(shapes: Sequence[BaseShape]) -> Tuple[List[str], List[Dict]]:
@@ -113,6 +137,106 @@ def collection_to_html(class_name: str, shapes: Sequence[BaseShape]) -> str:
         table = frame._repr_html_()  # pylint: disable=protected-access
 
     return f'<p>{html.escape(header)}</p>\n{table}'
+
+
+def _time_endpoints(pl: Any, frame: Any, field: str):
+    """
+    Microseconds, presence, and timezone of each row's value for a time
+    field, as CollectionBase.from_geopandas reads them
+    """
+    n = len(frame)
+    micros, present = np.zeros(n, dtype=np.int64), np.zeros(n, dtype=bool)
+    tzs = np.full(n, None, dtype=object)
+    if field not in frame.columns:
+        return micros, present, tzs
+
+    column = frame.get_column(field)
+    if isinstance(column.dtype, pl.Datetime):
+        tz_name = column.dtype.time_zone
+        if tz_name is None:
+            warn_once(
+                'Datetime does not contain timezone information; Zulu/UTC time '
+                'assumed. (this warning will not repeat)'
+            )
+        # Polars stores zoned datetimes as UTC microseconds (once cast to
+        # microseconds), and gives them back with a ZoneInfo
+        present = column.is_not_null().to_numpy()
+        micros = column.dt.cast_time_unit('us').to_physical().fill_null(0).to_numpy()
+        tzs[:] = ZoneInfo(tz_name) if tz_name is not None else timezone.utc
+        return micros, present, tzs
+
+    # Anything other than a datetime (missing values, strings) is treated as absent
+    for i, value in enumerate(column.to_list()):
+        if isinstance(value, datetime):
+            micros[i], tzs[i] = _endpoint(default_to_zulu(value))
+            present[i] = True
+    return micros, present, tzs
+
+
+def shapes_from_polars(
+    df: Any,
+    time_start_field: str = 'datetime_start',
+    time_end_field: str = 'datetime_end',
+    lon_field: str = 'longitude',
+    lat_field: str = 'latitude',
+) -> Union[List[BaseShape], LazyPoints]:
+    """
+    Read shapes from a Polars frame. See CollectionBase.from_polars.
+
+    Args:
+        df:
+            A polars.DataFrame or polars.LazyFrame
+
+        time_start_field: (Default 'datetime_start')
+            The column holding each row's start time
+
+        time_end_field: (Default 'datetime_end')
+            The column holding each row's end time
+
+        lon_field: (Default 'longitude')
+            The column holding each point's longitude
+
+        lat_field: (Default 'latitude')
+            The column holding each point's latitude
+
+    Returns:
+        The shapes held in a 'geometry' column of shapes, as a list; otherwise
+        a LazyPoints with one point per row
+    """
+    import_optional('polars')
+    import polars as pl
+
+    if isinstance(df, pl.LazyFrame):
+        df = df.collect()
+    if not isinstance(df, pl.DataFrame):
+        raise TypeError(f'Expected a polars DataFrame or LazyFrame, not {type(df).__name__}')
+
+    if 'geometry' in df.columns:
+        geometry = df.get_column('geometry')
+        if geometry.dtype == pl.Object:
+            shapes = geometry.to_list()
+            if all(isinstance(x, BaseShape) for x in shapes):
+                return shapes
+        # Not shapes (e.g. the labels to_polars writes by default), so not a property either
+        df = df.drop('geometry')
+
+    missing = [x for x in (lon_field, lat_field) if x not in df.columns]
+    if missing:
+        raise ValueError(
+            f'Expected longitude and latitude columns {lon_field!r} and {lat_field!r} '
+            f'(or a geometry column of shapes); missing {", ".join(map(repr, missing))}'
+        )
+
+    # Missing values become NaN, which LazyPoints rejects
+    lons = df.get_column(lon_field).cast(pl.Float64).to_numpy()
+    lats = df.get_column(lat_field).cast(pl.Float64).to_numpy()
+    times = _TimeColumns.from_endpoints(
+        *_time_endpoints(pl, df, time_start_field), *_time_endpoints(pl, df, time_end_field)
+    )
+    properties = df.drop(
+        [x for x in (lon_field, lat_field, time_start_field, time_end_field) if x in df.columns]
+    )
+    return LazyPoints(lons, lats, times, _FrameRows(properties, len(df)))
 
 
 def shapes_to_polars(
