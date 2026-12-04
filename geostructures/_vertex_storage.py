@@ -1,0 +1,271 @@
+"""
+Vertices kept as one read-only float array, with the tuple of Coordinates
+built from it only when first read.
+
+A shape created from an array holds two entries in its __dict__: '_coords',
+an (n, d) float64 array, and '_coords_layout', which names its columns in
+Coordinate.to_float() order. The shape's coordinate attribute (for example
+GeoLineString.vertices) is an ArrayCoordinates descriptor, which builds the
+tuple on first read and stores it in the __dict__, where every later read
+finds it.
+"""
+
+from __future__ import annotations
+
+__all__ = [
+    'ArrayCoordinates', 'ArrayStorageMixin', 'checked_array', 'coords_from_array', 'layout_of',
+    'lon_lat_lists', 'position_view', 'prepare_array', 'read_geometry', 'value_rows',
+]
+
+import math
+from typing import (
+    Any, Dict, Iterable, List, Optional, Tuple, Type, TypeVar, cast, overload
+)
+
+import numpy as np
+
+from geostructures._base import BaseShape, _coordinate_arrays
+from geostructures.coordinates import Coordinate
+
+_SHAPE = TypeVar('_SHAPE', bound=BaseShape)
+
+# Columns of each layout, in to_float() order: (width, has_z, has_m)
+_LAYOUTS: Dict[str, Tuple[int, bool, bool]] = {
+    'xy': (2, False, False),
+    'xyz': (3, True, False),
+    'xym': (3, False, True),
+    'xyzm': (4, True, True),
+}
+
+_VALUE_ROW = Tuple[float, float, Optional[float], Optional[float]]
+
+
+def _layout(layout: str) -> Tuple[int, bool, bool]:
+    try:
+        return _LAYOUTS[layout]
+    except KeyError:
+        raise ValueError(f'Unknown coordinate layout: {layout!r}') from None
+
+
+def layout_of(has_z: bool, has_m: bool) -> str:
+    """The layout of rows with or without Z and M"""
+    return 'xy' + ('z' if has_z else '') + ('m' if has_m else '')
+
+
+def prepare_array(array: Any, layout: str) -> Optional[np.ndarray]:
+    """
+    The array as a shape stores it: read-only, C-contiguous float64, with
+    longitudes and latitudes wrapped exactly as Coordinate wraps them (Z and M
+    untouched). Marks the given array read-only when it needs no copy.
+
+    Returns None when the rows cannot be stored exactly: no rows, a NaN or
+    infinite longitude or latitude (Coordinate cannot hold them), a NaN in a
+    Z or M column (Coordinate equality on NaN depends on object identity), or
+    a longitude that Coordinate would wrap to the int -180 (as it does with
+    180, 540 and some pole crossings), which a float array cannot hold.
+
+    Raises ValueError for anything that is not a float64 array of rank 2 with
+    the layout's width.
+    """
+    width, _, _ = _layout(layout)
+    if not isinstance(array, np.ndarray) or array.dtype != np.float64:
+        raise ValueError('Vertex arrays must be float64 numpy arrays')
+    if array.ndim != 2 or array.shape[1] != width:
+        raise ValueError(
+            f'A {layout!r} vertex array must have shape (n, {width}); got {array.shape}'
+        )
+    if array.shape[0] == 0:
+        return None
+
+    # NaN in any column makes its minimum NaN, and every comparison below
+    # False; infinities fail the range test and are then caught by isfinite
+    low = array.min(axis=0).tolist()
+    high = array.max(axis=0).tolist()
+    if any(math.isnan(value) for value in low[2:]):
+        return None
+    if not (-180 <= low[0] and high[0] < 180 and -90 <= low[1] and high[1] <= 90):
+        if not np.isfinite(array[:, :2]).all():
+            return None
+        lons, lats, _ = _coordinate_arrays(array[:, 0], array[:, 1])
+        for i in np.flatnonzero(lons == -180).tolist():
+            if isinstance(Coordinate(float(array[i, 0]), float(array[i, 1])).longitude, int):
+                return None
+        array = array.copy()
+        array[:, 0] = lons
+        array[:, 1] = lats
+
+    if not array.flags.c_contiguous:
+        array = np.ascontiguousarray(array)
+    array.flags.writeable = False
+    return array
+
+
+def read_geometry(geometry: Any, has_z: bool, has_m: bool) -> Optional[Tuple[np.ndarray, str]]:
+    """
+    A shapely geometry's coordinates as a stored array and its layout, read
+    as shape_from_shapely reads them, or None when they cannot be stored
+    exactly (see prepare_array)
+    """
+    import shapely  # pylint: disable=import-outside-toplevel
+
+    kwargs = {'include_m': True} if has_m else {}
+    layout = layout_of(has_z, has_m)
+    array = prepare_array(
+        shapely.get_coordinates(geometry, include_z=has_z, **kwargs), layout
+    )
+    if array is None:
+        return None
+    return array, layout
+
+
+def checked_array(array: Any, layout: str) -> np.ndarray:
+    """prepare_array, raising ValueError where it would return None"""
+    stored = prepare_array(array, layout)
+    if stored is None:
+        raise ValueError(
+            'Vertex arrays must have at least one row, finite longitudes and '
+            'latitudes, and no NaN Z or M values'
+        )
+    return stored
+
+
+def coords_from_array(array: np.ndarray, layout: str) -> Tuple[Coordinate, ...]:
+    """The rows as Coordinates"""
+    rows = array.tolist()
+    if layout == 'xy':
+        return tuple(Coordinate(x, y) for x, y in rows)
+    if layout == 'xyz':
+        return tuple(Coordinate(x, y, z) for x, y, z in rows)
+    if layout == 'xym':
+        return tuple(Coordinate(x, y, m=m) for x, y, m in rows)
+    _layout(layout)
+    return tuple(Coordinate(x, y, z, m) for x, y, z, m in rows)
+
+
+def value_rows(array: np.ndarray, layout: str) -> List[_VALUE_ROW]:
+    """
+    The rows as (longitude, latitude, z, m) tuples, None where a column is
+    absent: the values a Coordinate built from each row hashes
+    """
+    rows = array.tolist()
+    if layout == 'xy':
+        return [(x, y, None, None) for x, y in rows]
+    if layout == 'xyz':
+        return [(x, y, z, None) for x, y, z in rows]
+    if layout == 'xym':
+        return [(x, y, None, m) for x, y, m in rows]
+    _layout(layout)
+    return [cast(_VALUE_ROW, tuple(row)) for row in rows]
+
+
+def lon_lat_lists(array: np.ndarray) -> Tuple[List[float], List[float]]:
+    """The longitude and latitude columns as lists of Python floats"""
+    return array[:, 0].tolist(), array[:, 1].tolist()
+
+
+def position_view(array: np.ndarray, layout: str) -> np.ndarray:
+    """
+    The position columns (longitude, latitude, and Z when present; never M),
+    without copying. Views of a read-only array are read-only.
+    """
+    if layout in ('xy', 'xyz'):
+        return array
+    if layout == 'xym':
+        return array[:, :2]
+    _layout(layout)
+    return array[:, :3]
+
+
+class ArrayCoordinates:  # pylint: disable=too-few-public-methods
+    """
+    The coordinate attribute of an array-backed shape. A non-data descriptor:
+    once the tuple has been built and stored in the instance's __dict__ (or
+    whenever the shape was created with Coordinates, or unpickled), the
+    __dict__ entry is found first and this is never reached.
+    """
+
+    name: str
+
+    def __set_name__(self, owner: type, name: str):
+        self.name = name
+
+    @overload
+    def __get__(self, instance: None, owner: Optional[type] = None) -> 'ArrayCoordinates':
+        ...  # pragma: no cover
+
+    @overload
+    def __get__(self, instance: object, owner: Optional[type] = None) -> Tuple[Coordinate, ...]:
+        ...  # pragma: no cover
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return self
+
+        state = instance.__dict__
+        if '_coords' not in state:
+            raise AttributeError(
+                f'{type(instance).__name__!r} object has no attribute {self.name!r}'
+            )
+
+        built = coords_from_array(state['_coords'], state['_coords_layout'])
+        # setdefault keeps one tuple if two threads build at once
+        return state.setdefault(self.name, built)
+
+
+class ArrayStorageMixin(BaseShape):
+    """
+    Pickling and assignment for a shape whose coordinate attribute (named by
+    _coordinate_attr) may be backed by an array. Pickles are written exactly
+    as for a shape created with Coordinates.
+    """
+
+    _coordinate_attr: str
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        if '_coords' not in state:
+            return state
+
+        # Put the coordinates where the array was, so the state's key order
+        # matches a shape created with Coordinates in the same read state
+        out = {}
+        for key, value in state.items():
+            if key == '_coords':
+                coords = state.get(self._coordinate_attr)
+                if coords is None:
+                    coords = coords_from_array(value, state['_coords_layout'])
+                out[self._coordinate_attr] = coords
+            elif key not in ('_coords_layout', self._coordinate_attr):
+                out[key] = value
+        return out
+
+    def _before_assign(self, names: Iterable[str]) -> None:
+        if self._coordinate_attr in names:
+            # The assigned value replaces the array as the coordinates
+            self.__dict__.pop('_coords', None)
+            self.__dict__.pop('_coords_layout', None)
+        super()._before_assign(names)
+
+    def _stored_array(self) -> Optional[Tuple[np.ndarray, str]]:
+        """The stored array and its layout, or None for a shape without one"""
+        array = self.__dict__.get('_coords')
+        if array is None:
+            return None
+        return array, self.__dict__['_coords_layout']
+
+    @classmethod
+    def _new_with_array(
+        cls: Type[_SHAPE], stored: np.ndarray, layout: str, **init_kwargs: Any
+    ) -> _SHAPE:
+        """
+        A new instance holding the array, initialised through BaseShape's
+        constructor chain with init_kwargs (but not cls.__init__). The array
+        must come from prepare_array (or read_geometry) with this layout, or
+        be another shape's stored array; it is not checked again.
+        """
+        shape = cls.__new__(cls)
+        super(ArrayStorageMixin, shape).__init__(**init_kwargs)  # type: ignore[misc]
+        shape.__dict__['_coords'] = stored
+        shape.__dict__['_coords_layout'] = layout
+        return shape
+

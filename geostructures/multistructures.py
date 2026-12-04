@@ -220,6 +220,15 @@ class MultiGeoLineString(MultiShapeBase, LineLikeMixin, SimpleShapeMixin):
         import_optional('shapely')
         import shapely
 
+        # pylint: disable-next=protected-access
+        arrays = [shape._vertex_array() for shape in self.geoshapes]
+        first = arrays[0] if arrays else None
+        if first is not None and all(
+            x is not None and x.shape[1] == first.shape[1] for x in arrays
+        ):
+            # What MultiLineString does with lists of positions of one width
+            return shapely.multilinestrings([shapely.linestrings(x) for x in arrays])
+
         lines = [
             [x.to_position() for x in shape.vertices]
             for shape in self.geoshapes
