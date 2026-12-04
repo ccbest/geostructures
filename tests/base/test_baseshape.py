@@ -8,17 +8,18 @@ from fastkml import Placemark
 from fastkml.times import TimeStamp, KmlDateTime
 from fastkml.data import ExtendedData, Data
 from pygeoif import MultiPolygon
+import numpy as np
 import pytest
 import shapely
 
 from geostructures import (
-    Coordinate, GeoBox, GeoCircle, GeoLineString, GeoPoint, GeoPolygon,
-    MultiGeoPoint, MultiGeoPolygon
+    Coordinate, GeoBox, GeoCircle, GeoEllipse, GeoLineString, GeoPoint, GeoPolygon,
+    GeoRing, MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
 )
 from geostructures.time import TimeInterval
 from geostructures.utils.logging import _WARNINGS
 
-from tests.functions import default_test_datetime
+from tests.functions import assert_contains_coordinates_agrees, default_test_datetime
 
 
 def test_baseshape_start():
@@ -145,6 +146,143 @@ def test_baseshape_contains_dunder():
     assert GeoPoint(
         Coordinate('0.0', '0.0'), dt=datetime(2020, 1, 1, 1)
     ) in GeoCircle(Coordinate('0.0', '0.0'), 500, dt=None)
+
+
+def _square(lon, lat, size):
+    return GeoPolygon([
+        Coordinate(lon - size, lat - size), Coordinate(lon + size, lat - size),
+        Coordinate(lon + size, lat + size), Coordinate(lon - size, lat + size),
+        Coordinate(lon - size, lat - size),
+    ])
+
+
+def _every_shape(lon, lat):
+    """One of each shape class centred on (lon, lat), with and without holes"""
+    center = Coordinate(lon, lat)
+    hole = GeoCircle(center, 15_000)
+    square_hole = _square(lon, lat, 0.2)
+    line = GeoLineString([
+        Coordinate(lon - 1, lat - 0.5), Coordinate(lon, lat), Coordinate(lon + 1, lat + 0.5)
+    ])
+    return [
+        GeoPoint(center),
+        line,
+        _square(lon, lat, 1),
+        GeoPolygon(_square(lon, lat, 1).outline, holes=[square_hole]),
+        # Boxes may not span the antimeridian
+        GeoBox(Coordinate(lon - 0.4, lat + 1), Coordinate(lon + 0.4, lat - 1)),
+        GeoBox(Coordinate(lon - 0.4, lat + 1), Coordinate(lon + 0.4, lat - 1), holes=[hole]),
+        GeoCircle(center, 100_000),
+        GeoCircle(center, 100_000, holes=[square_hole]),
+        GeoEllipse(center, 150_000, 50_000, 30),
+        GeoEllipse(center, 50_000, 150_000, 300, holes=[hole]),
+        GeoRing(center, 30_000, 120_000),
+        GeoRing(center, 0, 120_000, 45, 135, holes=[hole]),
+        MultiGeoPoint([GeoPoint(center), GeoPoint(Coordinate(lon + 0.5, lat))]),
+        MultiGeoLineString([line, GeoLineString([Coordinate(lon, lat - 1), Coordinate(lon, lat + 1)])]),
+        MultiGeoPolygon([_square(lon, lat, 1), GeoCircle(center, 150_000, holes=[hole]).to_polygon()]),
+    ]
+
+
+@pytest.mark.parametrize('center', [(0., 0.), (179.5, 10.), (-179.5, -10.), (30., 88.), (-30., -88.)])
+def test_baseshape_contains_coordinates(center, geodesic_algorithm):
+    lon, lat = center
+    for shape in _every_shape(lon, lat):
+        assert_contains_coordinates_agrees(shape, lon, lat)
+
+
+def test_baseshape_contains_coordinates_input_types():
+    shape = _square(0., 0., 1)
+    # Points on the edge are outside a polygon
+    lons, lats = [0.5, 2., 0., -1.], [0.5, 0., 0.9, -1.]
+    expected = [True, False, True, False]
+
+    assert shape.contains_coordinates(lons, lats).tolist() == expected
+    assert shape.contains_coordinates(tuple(lons), tuple(lats)).tolist() == expected
+    assert shape.contains_coordinates(np.array(lons), np.array(lats)).tolist() == expected
+    assert shape.contains_coordinates(
+        np.array(lons, dtype=np.float32), np.array(lats, dtype=np.float32)
+    ).tolist() == [
+        shape.contains_coordinate(Coordinate(float(x), float(y)))
+        for x, y in zip(np.array(lons, dtype=np.float32), np.array(lats, dtype=np.float32))
+    ]
+    assert shape.contains_coordinates(
+        np.array([0, 2, 0, -1]), np.array([0, 0, 1, -1])
+    ).tolist() == [True, False, False, False]
+
+    result = shape.contains_coordinates(np.array(lons), np.array(lats))
+    assert isinstance(result, np.ndarray) and result.dtype == bool and result.ndim == 1
+
+    # The inputs are not modified, even when they are wrapped into range
+    wrapped_lons, wrapped_lats = np.array([360.5, 180., 0.]), np.array([0.5, 0., 179.5])
+    shape.contains_coordinates(wrapped_lons, wrapped_lats)
+    assert wrapped_lons.tolist() == [360.5, 180., 0.]
+    assert wrapped_lats.tolist() == [0.5, 0., 179.5]
+
+
+def test_baseshape_contains_coordinates_pandas():
+    pd = pytest.importorskip('pandas')
+    shape = _square(0., 0., 1)
+    frame = pd.DataFrame({'lon': [0.5, 2., None], 'lat': [0.5, 0., 0.]})
+    assert shape.contains_coordinates(frame['lon'], frame['lat']).tolist() == [True, False, False]
+
+
+def test_baseshape_contains_coordinates_polars():
+    pl = pytest.importorskip('polars')
+    shape = _square(0., 0., 1)
+    frame = pl.DataFrame({
+        'longitude': [0.5, 2., None, 0.], 'latitude': [0.5, 0., 0., 0.9]
+    })
+    assert shape.contains_coordinates(frame['longitude'], frame['latitude']).tolist() ==         [True, False, False, True]
+
+    filtered = frame.filter(shape.contains_coordinates(frame['longitude'], frame['latitude']))
+    assert filtered['longitude'].to_list() == [0.5, 0.]
+
+
+def test_baseshape_contains_coordinates_empty_and_invalid():
+    shape = _square(0., 0., 1)
+    for empty in ([], np.array([]), ()):
+        result = shape.contains_coordinates(empty, empty)
+        assert result.tolist() == [] and result.dtype == bool
+
+    with pytest.raises(ValueError, match='same length'):
+        shape.contains_coordinates([0., 1.], [0.])
+
+    with pytest.raises(ValueError, match='one-dimensional'):
+        shape.contains_coordinates([[0., 1.]], [[0., 1.]])
+
+    with pytest.raises(ValueError, match='one-dimensional'):
+        shape.contains_coordinates(0., 0.)
+
+
+class _CountingPolygon(GeoPolygon):
+    """Overrides contains_coordinate, and records every coordinate it is given"""
+
+    def contains_coordinate(self, coord: Coordinate) -> bool:
+        self.__dict__.setdefault('_seen', []).append(coord)
+        return coord.longitude > 0
+
+
+def test_baseshape_contains_coordinates_nan():
+    shape = _CountingPolygon(_square(0., 0., 1).outline)
+    nan, inf = float('nan'), float('inf')
+    lons = [0.5, nan, 0.5, inf, -inf, 0.5, None]
+    lats = [0.5, 0.5, nan, 0.5, 0.5, inf, 0.5]
+    assert shape.contains_coordinates(lons, lats).tolist() ==         [True, False, False, False, False, False, False]
+
+    # Only the finite pair reached contains_coordinate
+    assert shape.__dict__['_seen'] == [Coordinate(0.5, 0.5)]
+
+    # Pairs that are all invalid skip the shape altogether
+    assert shape.contains_coordinates([nan], [nan]).tolist() == [False]
+
+
+def test_baseshape_contains_coordinates_follows_override():
+    shape = _CountingPolygon(_square(0., 0., 1).outline)
+    lons, lats = [5., -0.5, 0.5, -5.], [5., 0.5, 0.5, 5.]
+    # The override, not GeoPolygon's own test, decides
+    assert shape.contains_coordinates(lons, lats).tolist() == [True, False, True, False]
+    assert shape.contains_coordinates(lons, lats).tolist() ==         [shape.contains_coordinate(Coordinate(x, y)) for x, y in zip(lons, lats)]
 
 
 def test_baseshape_contains_time():

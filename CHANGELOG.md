@@ -398,6 +398,19 @@ to [Semantic Versioning](https://semver.org/).
   `bounds`, `to_polars()` and the notebook display create none, and Shapely is
   needed only to export them. 25 million points read in ~0.8s. Requires the
   `polars` extra.
+- **`shape.contains_coordinates(lons, lats)`** tests many coordinates at once
+  and returns a numpy boolean array, one value per pair, so a frame of points
+  can be filtered by a shape without creating a `Coordinate` per row:
+  `frame.filter(shape.contains_coordinates(frame['longitude'], frame['latitude']))`.
+  `lons` and `lats` may be numpy arrays, lists, tuples, or Polars or pandas
+  columns. Each result equals `contains_coordinate(Coordinate(lon, lat))`,
+  including for values `Coordinate` wraps into range; a pair with a NaN, null
+  or infinite value is `False`. Polygons, boxes, and (under Haversine) circles,
+  ellipses and rings use the vectorized tests collections already use; other
+  shapes, and subclasses that override `contains_coordinate`, test each pair.
+  A multi-shape contains a pair if any of its parts does. One million pairs
+  take ~1.2s against a 100-vertex `GeoPolygon` (~14s one at a time) and ~0.07s
+  against a `GeoCircle` (~1.2s).
 - **`Coordinate.to_projection` and `Coordinate.from_projection` reuse their
   pyproj transformer.** A `Transformer` was built on every call (~190µs); it is
   now built once per pair of CRS and shared, as pyproj transformers are

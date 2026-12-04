@@ -1,11 +1,15 @@
 
 from datetime import datetime
 
+import pytest
+
 from geostructures import (
-    Coordinate, GeoCircle, GeoLineString, GeoPoint,
-    MultiGeoLineString, MultiGeoPoint,
+    Coordinate, GeoCircle, GeoLineString, GeoPoint, GeoPolygon,
+    MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon,
 )
 from geostructures.time import TimeInterval
+
+from tests.functions import assert_contains_coordinates_agrees
 
 
 def test_multishapebase_contains():
@@ -67,6 +71,53 @@ def test_multishapebase_contains_coordinate():
     )
     assert mls.contains_coordinate(Coordinate(0.5, 0.5))
     assert not mls.contains_coordinate(Coordinate(2.0, 2.0))
+
+
+def _box_polygon(min_lon, min_lat, max_lon, max_lat):
+    return GeoPolygon([
+        Coordinate(min_lon, min_lat), Coordinate(max_lon, min_lat), Coordinate(max_lon, max_lat),
+        Coordinate(min_lon, max_lat), Coordinate(min_lon, min_lat),
+    ])
+
+
+def test_multishapebase_contains_coordinates(geodesic_algorithm):
+    # Overlapping parts, one with a hole, and a part with no array kernel
+    overlapping = MultiGeoPolygon([
+        _box_polygon(0., 0., 2., 2.),
+        _box_polygon(1., 1., 3., 3.),
+        GeoCircle(Coordinate(1., 1.), 80_000, holes=[_box_polygon(0.9, 0.9, 1.1, 1.1)]),
+    ])
+    assert_contains_coordinates_agrees(overlapping, 1.5, 1.5)
+
+    # A pair is contained if any part contains it
+    assert overlapping.contains_coordinates(
+        [0.5, 1.5, 2.5, 3.5, float('nan')], [0.5, 1.5, 2.5, 3.5, 0.]
+    ).tolist() == [True, True, True, False, False]
+
+    # Once every pair is found, later parts are not consulted
+    assert overlapping.contains_coordinates([1.5], [1.5]).tolist() == [True]
+
+    lines = MultiGeoLineString([
+        GeoLineString([Coordinate(0., 0.), Coordinate(1., 1.)]),
+        GeoLineString([Coordinate(0., 1.), Coordinate(1., 0.)]),
+    ])
+    assert_contains_coordinates_agrees(lines, 0.5, 0.5)
+
+    with pytest.raises(ValueError, match='same length'):
+        overlapping.contains_coordinates([0.], [0., 1.])
+
+
+class _EastOnly(MultiGeoPolygon):
+    """Overrides contains_coordinate, which contains_coordinates must follow"""
+
+    def contains_coordinate(self, coord: Coordinate) -> bool:
+        return coord.longitude > 1.5 and super().contains_coordinate(coord)
+
+
+def test_multishapebase_contains_coordinates_follows_override():
+    shape = _EastOnly([_box_polygon(0., 0., 2., 2.), _box_polygon(1., 1., 3., 3.)])
+    lons, lats = [0.5, 1.75, 2.5, float('nan')], [0.5, 1.75, 2.5, 0.]
+    assert shape.contains_coordinates(lons, lats).tolist() == [False, True, True, False]
 
 
 def test_multishapebase_contains_shape():
