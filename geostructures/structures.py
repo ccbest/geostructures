@@ -16,7 +16,7 @@ import copy
 from functools import cached_property
 import math
 import statistics
-from typing import cast, Any, Dict, List, Optional, Tuple, Sequence, TYPE_CHECKING
+from typing import cast, Any, Callable, Dict, List, Optional, Tuple, Sequence, TYPE_CHECKING
 
 import numpy as np
 from pydantic import validate_call
@@ -26,13 +26,14 @@ from geostructures._const import COORDINATE_TOLERANCE
 from geostructures._base import (
     _RE_COORD, _RE_LINEAR_RING, _RE_POINT_WKT, _RE_POLYGON_WKT,
     _RE_LINESTRING_WKT, BaseShape, LineLikeMixin, PointLikeMixin, PolygonLikeMixin,
-    SingleShapeBase, SimpleShapeMixin
+    SingleShapeBase, SimpleShapeMixin, _coordinate_arrays
 )
 from geostructures._bounds import circle_bounds, sampled_bounds
 from geostructures.time import GEOTIME_TYPE
 from geostructures.coordinates import Coordinate
 from geostructures.geodesic import (
-    _active_is_haversine, _haversine_destination_array, bearing_degrees, destination_point,
+    _active_algorithm, _active_is_haversine, _haversine_destination_array, bearing_degrees,
+    destination_point,
     distance_meters,
 )
 from geostructures._geometry import (
@@ -67,6 +68,81 @@ def _outline_points(
         destination_point(center, bearing, distance)
         for bearing, distance in zip(bearings, distances)
     ]
+
+
+def _outline_array(
+    center: Coordinate, bearings: List[float], distances: List[float], closed: bool = False
+) -> np.ndarray:
+    """
+    The positions of _outline_points(center, bearings, distances) under
+    Haversine, as an (n, 2) float array, without creating Coordinates. Values
+    are wrapped exactly as Coordinate wraps them. With closed, the first
+    position is repeated at the end.
+    """
+    lons, lats = _haversine_destination_array(
+        center, np.asarray(bearings, dtype=float), np.asarray(distances, dtype=float)
+    )
+    if lons.min() < -180 or lons.max() >= 180 or lats.min() < -90 or lats.max() > 90:
+        # Some need wrapping, as Coordinate would wrap them
+        lons, lats, _ = _coordinate_arrays(lons, lats)
+
+    n = len(lons)
+    out = np.empty((n + 1 if closed else n, 2))
+    out[:n, 0] = lons
+    out[:n, 1] = lats
+    if closed:
+        out[n] = out[0]
+    return out
+
+
+def _position_array(coords: Sequence[Coordinate]) -> Optional[np.ndarray]:
+    """
+    The positions of coords (see Coordinate.to_position) as a float array, or
+    None if they are empty or mix 2D and 3D
+    """
+    if not coords:
+        return None
+
+    # One flat list is cheaper to convert than a list of positions. Its length
+    # is the count times the first position's length only when every position
+    # has that length
+    dim = 2 if coords[0].z is None else 3
+    values: List[float] = []
+    for coord in coords:
+        values += coord.to_position()
+    if len(values) != len(coords) * dim:
+        return None
+    return np.array(values, dtype=np.float64).reshape(-1, dim)
+
+
+def _read_only_rings(rings: Sequence[Optional[np.ndarray]]) -> Optional[List[np.ndarray]]:
+    """
+    The rings, marked read-only, if every ring exists and all share one
+    dimension; otherwise None
+    """
+    first = rings[0] if rings else None
+    if first is None:
+        return None
+    for ring in rings:
+        if ring is None or ring.shape[1] != first.shape[1]:
+            return None
+        ring.flags.writeable = False
+    return cast(List[np.ndarray], list(rings))
+
+
+def _cached_vertex_arrays(shape: BaseShape, compute: Callable[[], Any]) -> Any:
+    """
+    The shape's cached vertex arrays, computed with compute() when absent or
+    drawn under a different geodesic algorithm. Written to __dict__ directly;
+    this is a cache, not a mutation.
+    """
+    algorithm = _active_algorithm()
+    cached = shape.__dict__.get('_vertex_arrays')
+    if cached is not None and cached[0] is algorithm:
+        return cached[1]
+    arrays = compute()
+    shape.__dict__['_vertex_arrays'] = (algorithm, arrays)
+    return arrays
 
 
 class PolygonBase(SingleShapeBase, PolygonLikeMixin, ABC):
@@ -117,6 +193,11 @@ class PolygonBase(SingleShapeBase, PolygonLikeMixin, ABC):
         # tack on a zero-length edge
         bounding_coords = self.bounding_coords(**kwargs)
         return list(zip(bounding_coords, bounding_coords[1:]))
+
+    def _compute_ring_arrays(self, k: Optional[int]) -> Optional[List[np.ndarray]]:
+        """The rings for _ring_arrays, built from linear_rings()"""
+        rings = self.linear_rings(k=k) if k is not None else self.linear_rings()
+        return _read_only_rings([_position_array(ring) for ring in rings])
 
     def contains_shape(self, shape: BaseShape, **kwargs) -> bool:
         from geostructures.typing import MultiShape, PointLike, PolygonLike, LineLike
@@ -172,6 +253,14 @@ class PolygonBase(SingleShapeBase, PolygonLikeMixin, ABC):
             for ring in rings
         ]
 
+    def _hole_arrays(self, k: Optional[int]) -> List[Optional[np.ndarray]]:
+        """The holes' rings as linear_rings() orders them, as position arrays"""
+        kwargs = {'k': k} if k is not None else {}
+        return [
+            _position_array(list(reversed(shape.bounding_coords(**kwargs))))
+            for shape in self.holes
+        ]
+
     def intersects_shape(self, shape: BaseShape, **kwargs) -> bool:
         from geostructures.typing import MultiShape, PointLike, PolygonLike, LineLike
 
@@ -205,6 +294,21 @@ class PolygonBase(SingleShapeBase, PolygonLikeMixin, ABC):
             *[list(reversed(shape.bounding_coords(**kwargs))) for shape in self.holes]
         ]
 
+    def _ring_arrays(self, k: Optional[int] = None) -> Optional[List[np.ndarray]]:
+        """
+        The rings of linear_rings(), outer ring first, each a read-only float
+        array holding exactly its coordinates' positions (longitude, latitude,
+        and Z when present; never M). None when the positions are empty or
+        mix 2D and 3D.
+
+        The default outline is cached, and redrawn if the geodesic algorithm
+        has changed since; with k given, the rings are drawn fresh and not
+        cached.
+        """
+        if k is not None:
+            return self._compute_ring_arrays(k)
+        return _cached_vertex_arrays(self, lambda: self._compute_ring_arrays(None))
+
     def to_geo_interface(self, **kwargs):
         return {
             'type': 'Polygon',
@@ -233,6 +337,15 @@ class PolygonBase(SingleShapeBase, PolygonLikeMixin, ABC):
         """
         import_optional('shapely')
         import shapely
+        arrays = self._ring_arrays()
+        if arrays is not None:
+            # What shapely.geometry.Polygon(shell, holes) does with non-empty
+            # numeric arrays, without its checks on the input's type
+            return shapely.polygons(
+                shapely.linearrings(arrays[0]),
+                holes=[shapely.linearrings(ring) for ring in arrays[1:]] or None,
+            )
+
         rings = self.linear_rings()
         holes = []
         if len(rings) > 1:
@@ -881,18 +994,13 @@ class GeoCircle(PolygonBase):
     def centroid(self) -> Coordinate:
         return self.center
 
-    def bounding_coords(self, **kwargs) -> List[Coordinate]:
-        k = kwargs.get('k') or 36
-        coords = _outline_points(
-            self.center,
-            [math.degrees(math.pi * 2 / k * i) for i in range(k, 0, -1)],
-            [self.radius] * k,
-        )
+    def _compute_ring_arrays(self, k: Optional[int]) -> Optional[List[np.ndarray]]:
+        # Subclasses may draw their own outline, so only GeoCircle itself skips it
+        if type(self) is not GeoCircle or not _active_is_haversine():  # pylint: disable=unidiomatic-typecheck
+            return super()._compute_ring_arrays(k)
 
-        return [*coords, coords[0]]
-
-    def circumscribing_circle(self) -> 'GeoCircle':
-        return self
+        outline = _outline_array(self.center, *self._outline_arguments(k), closed=True)
+        return _read_only_rings([outline, *self._hole_arrays(k)])
 
     def contains_coordinate(self, coord: Coordinate) -> bool:
         if not distance_meters(coord, self.center) <= self.radius:
@@ -903,6 +1011,19 @@ class GeoCircle(PolygonBase):
                 return False
 
         return True
+
+    def _outline_arguments(self, k: Optional[int]) -> Tuple[List[float], List[float]]:
+        """The bearings and distances of the outline's points"""
+        k = k or 36
+        return [math.degrees(math.pi * 2 / k * i) for i in range(k, 0, -1)], [self.radius] * k
+
+    def bounding_coords(self, **kwargs) -> List[Coordinate]:
+        coords = _outline_points(self.center, *self._outline_arguments(kwargs.get('k')))
+
+        return [*coords, coords[0]]
+
+    def circumscribing_circle(self) -> 'GeoCircle':
+        return self
 
     def copy(self) -> 'GeoCircle':
         return GeoCircle(
@@ -1013,6 +1134,24 @@ class GeoEllipse(PolygonBase):
     def centroid(self) -> Coordinate:
         return self.center
 
+    def _compute_ring_arrays(self, k: Optional[int]) -> Optional[List[np.ndarray]]:
+        # Subclasses may draw their own outline, so only GeoEllipse itself skips it
+        if type(self) is not GeoEllipse or not _active_is_haversine():  # pylint: disable=unidiomatic-typecheck
+            return super()._compute_ring_arrays(k)
+
+        outline = _outline_array(self.center, *self._outline_arguments(k), closed=True)
+        return _read_only_rings([outline, *self._hole_arrays(k)])
+
+    def _outline_arguments(self, k: Optional[int]) -> Tuple[List[float], List[float]]:
+        """The bearings and distances of the outline's points"""
+        k = k or math.ceil(36 * self.semi_major / self.semi_minor)
+        rotation = math.radians(self.rotation)
+        angles = [(math.pi * 2 / k) * i for i in range(k, 0, -1)]
+        return (
+            [math.degrees(angle + rotation) for angle in angles],
+            [self._radius_at_angle(angle) for angle in angles],
+        )
+
     def _radius_at_angle(self, angle: float) -> float:
         """
         Returns the ellipse radius length at a given angle.
@@ -1034,14 +1173,7 @@ class GeoEllipse(PolygonBase):
         )
 
     def bounding_coords(self, **kwargs) -> List[Coordinate]:
-        k = kwargs.get('k') or math.ceil(36 * self.semi_major / self.semi_minor)
-        rotation = math.radians(self.rotation)
-        angles = [(math.pi * 2 / k) * i for i in range(k, 0, -1)]
-        coords = _outline_points(
-            self.center,
-            [math.degrees(angle + rotation) for angle in angles],
-            [self._radius_at_angle(angle) for angle in angles],
-        )
+        coords = _outline_points(self.center, *self._outline_arguments(kwargs.get('k')))
 
         # Close the ring with the exact first coordinate; recomputing it at
         # angle zero produces float noise and a not-quite-closed ring
@@ -1278,10 +1410,10 @@ class GeoRing(PolygonBase):
 
         return self.center
 
-    def _draw_bounds(self, **kwargs) -> Tuple[List[Coordinate], List[Coordinate]]:
-        """Draws points along the inner and outer radii of the ring/wedge"""
-        k = kwargs.get('k') or max(math.ceil((self.angle_max - self.angle_min) / 10), 10)
-        bearings = [
+    def _arc_bearings(self, k: Optional[int]) -> List[float]:
+        """The bearings of the k + 1 points drawn along each radius"""
+        k = k or max(math.ceil((self.angle_max - self.angle_min) / 10), 10)
+        return [
             math.degrees(
                 math.pi
                 * (self.angle_min + (self.angle_max - self.angle_min) / k * i)
@@ -1289,14 +1421,42 @@ class GeoRing(PolygonBase):
             )
             for i in range(k, -1, -1)
         ]
+
+    def _compute_ring_arrays(self, k: Optional[int]) -> Optional[List[np.ndarray]]:
+        # Subclasses may draw their own outline, so only GeoRing itself skips it
+        if type(self) is not GeoRing or not _active_is_haversine():  # pylint: disable=unidiomatic-typecheck
+            return super()._compute_ring_arrays(k)
+
+        bearings = self._arc_bearings(k)
+        n = len(bearings)
+        points = _outline_array(
+            self.center, bearings * 2, [self.outer_radius] * n + [self.inner_radius] * n
+        )
+        outer, inner = points[:n], points[n:]
+
+        if self.angle_min == 0 and self.angle_max == 360:
+            # The same rings as linear_rings(): a circle with the inner circle as a hole
+            rings = [
+                np.vstack((outer, outer[:1])),
+                np.ascontiguousarray(np.vstack((inner, inner[:1]))[::-1]),
+            ]
+        else:
+            rings = [np.vstack((outer, inner[::-1], outer[:1]))]
+
+        return _read_only_rings([*rings, *self._hole_arrays(k)])
+
+    def _draw_bounds(self, **kwargs) -> Tuple[List[Coordinate], List[Coordinate]]:
+        """Draws points along the inner and outer radii of the ring/wedge"""
+        bearings = self._arc_bearings(kwargs.get('k'))
+        n = len(bearings)
         # One call for both radii
         coords = _outline_points(
             self.center,
             bearings * 2,
-            [self.outer_radius] * (k + 1) + [self.inner_radius] * (k + 1),
+            [self.outer_radius] * n + [self.inner_radius] * n,
         )
 
-        return coords[:k + 1], coords[k + 1:]
+        return coords[:n], coords[n:]
 
     def bounding_coords(self, **kwargs) -> List[Coordinate]:
         outer_bounds, inner_bounds = self._draw_bounds(**kwargs)
@@ -1738,7 +1898,24 @@ class GeoLineString(SingleShapeBase, LineLikeMixin, SimpleShapeMixin):
     def _to_shapely(self):
         import_optional('shapely')
         import shapely
+        array = self._vertex_array()
+        if array is not None:
+            return shapely.LineString(array)
         return shapely.LineString([x.to_position() for x in self.vertices])
+
+    def _vertex_array(self) -> Optional[np.ndarray]:
+        """
+        The vertices as a read-only float array holding exactly their
+        positions (longitude, latitude, and Z when present; never M), cached.
+        None when the positions are empty or mix 2D and 3D.
+        """
+        def compute() -> Optional[np.ndarray]:
+            array = _position_array(self.vertices)
+            if array is not None:
+                array.flags.writeable = False
+            return array
+
+        return _cached_vertex_arrays(self, compute)
 
     def to_wkt(self, **kwargs) -> str:
         bbox_str = self._linear_ring_to_wkt(self.vertices)

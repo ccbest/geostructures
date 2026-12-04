@@ -11,7 +11,7 @@ float.
 
 __all__ = ['LazyPoints', 'LazyShapes', 'as_geometry_array', 'shape_from_shapely', 'shapes_to_shapely']
 
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, cast
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 
@@ -402,37 +402,51 @@ def _positions(coords: Sequence[Coordinate]) -> Optional[Tuple[List[List[float]]
     return positions, dims.pop()
 
 
-def _ring_positions(rings) -> Optional[Tuple[List[List[List[float]]], int]]:
-    """Positions for closed rings sharing one dimension, or None"""
-    converted, dims = [], set()
-    for ring in rings:
-        result = _positions(ring)
-        if result is None or len(ring) < 4 or ring[0] != ring[-1]:
-            # Mixed dimensions, or a ring shapely's Polygon constructor would
-            # have to repair; left to the shape's own conversion
-            return None
-        converted.append(result[0])
-        dims.add(result[1])
-    if len(dims) != 1:
+def _closed_rings(rings: Optional[List[np.ndarray]]) -> Optional[List[np.ndarray]]:
+    """
+    A polygon's ring arrays (see PolygonBase._ring_arrays), or None if there
+    are none or one is a ring shapely's Polygon constructor would have to
+    repair; those are left to the shape's own conversion
+    """
+    if rings is None:
         return None
-    return converted, dims.pop()
+    for ring in rings:
+        # Compared as lists of floats: cheaper than numpy on two positions
+        if len(ring) < 4 or ring[0].tolist() != ring[-1].tolist():
+            return None
+    return rings
 
 
-class _RaggedBuilder:  # pylint: disable=too-few-public-methods
+class _RaggedBuilder:
     """Accumulates one geometry type and dimension in shapely's ragged array layout"""
 
     def __init__(self, geometry_type, levels: int):
         self.geometry_type = geometry_type
         self.rows: List[int] = []
+        # Positions from coordinates, or blocks of them from shapes' vertex
+        # arrays; any one builder only ever receives one of the two
         self.coords: List[List[float]] = []
+        self.blocks: List[np.ndarray] = []
+        self.size = 0
         # Offsets from innermost (coordinates) to outermost (geometries)
         self.offsets: List[List[int]] = [[0] for _ in range(levels)]
 
+    def add(self, coords: Union[List[List[float]], np.ndarray]) -> None:
+        """Appends positions, or a block of them, and closes the innermost part"""
+        if isinstance(coords, np.ndarray):
+            self.blocks.append(coords)
+        else:
+            self.coords += coords
+        self.size += len(coords)
+        self.offsets[0].append(self.size)
+
     def build(self) -> np.ndarray:
         offsets = tuple(np.array(x, dtype=np.int64) for x in self.offsets) or None
-        return _shapely().from_ragged_array(
-            self.geometry_type, np.array(self.coords, dtype=np.float64), offsets
+        coords = (
+            np.concatenate(self.blocks) if self.blocks
+            else np.array(self.coords, dtype=np.float64)
         )
+        return _shapely().from_ragged_array(self.geometry_type, coords, offsets)
 
 
 # Shapes converted with PolygonBase._to_shapely. Exact types, so that a subclass
@@ -479,12 +493,11 @@ def shapes_to_shapely(shapes: Sequence[BaseShape]) -> np.ndarray:
             continue
 
         if type(shape) is GeoLineString:  # pylint: disable=unidiomatic-typecheck
-            result = _positions(shape.vertices)
-            if result is not None:
-                target = builder(gtype.LINESTRING, result[1], 1)
+            line = shape._vertex_array()  # pylint: disable=protected-access
+            if line is not None:
+                target = builder(gtype.LINESTRING, line.shape[1], 1)
                 target.rows.append(row)
-                target.coords += result[0]
-                target.offsets[0].append(len(target.coords))
+                target.add(line)
                 continue
 
         elif type(shape) is MultiGeoPoint:  # pylint: disable=unidiomatic-typecheck
@@ -492,44 +505,45 @@ def shapes_to_shapely(shapes: Sequence[BaseShape]) -> np.ndarray:
             if result is not None:
                 target = builder(gtype.MULTIPOINT, result[1], 1)
                 target.rows.append(row)
-                target.coords += result[0]
-                target.offsets[0].append(len(target.coords))
+                target.add(result[0])
                 continue
 
         elif type(shape) is MultiGeoLineString:  # pylint: disable=unidiomatic-typecheck
-            parts = [_positions(x.vertices) for x in shape.geoshapes]
-            dims = {x[1] for x in parts if x is not None}
-            if None not in parts and len(dims) == 1:
+            lines = [x._vertex_array() for x in shape.geoshapes]  # pylint: disable=protected-access
+            dims = {x.shape[1] for x in lines if x is not None}
+            if all(x is not None for x in lines) and len(dims) == 1:
                 target = builder(gtype.MULTILINESTRING, dims.pop(), 2)
                 target.rows.append(row)
-                for part in parts:
-                    target.coords += part[0]  # type: ignore[index]
-                    target.offsets[0].append(len(target.coords))
+                for line in cast(List[np.ndarray], lines):
+                    target.add(line)
                 target.offsets[1].append(len(target.offsets[0]) - 1)
                 continue
 
         elif type(shape) is MultiGeoPolygon:  # pylint: disable=unidiomatic-typecheck
-            polygons = [_ring_positions(rings) for rings in shape.linear_rings()]
-            dims = {x[1] for x in polygons if x is not None}
-            if None not in polygons and len(dims) == 1:
+            polygons = [
+                _closed_rings(x._ring_arrays())  # pylint: disable=protected-access
+                for x in shape.geoshapes
+            ]
+            dims = {x[0].shape[1] for x in polygons if x is not None}
+            if all(x is not None for x in polygons) and len(dims) == 1:
                 target = builder(gtype.MULTIPOLYGON, dims.pop(), 3)
                 target.rows.append(row)
-                for polygon in polygons:
-                    for ring in polygon[0]:  # type: ignore[index]
-                        target.coords += ring
-                        target.offsets[0].append(len(target.coords))
+                for polygon in cast(List[List[np.ndarray]], polygons):
+                    for ring in polygon:
+                        target.add(ring)
                     target.offsets[1].append(len(target.offsets[0]) - 1)
                 target.offsets[2].append(len(target.offsets[1]) - 1)
                 continue
 
         elif type(shape) in _POLYGON_TYPES:
-            rings = _ring_positions(cast(PolygonBase, shape).linear_rings())
+            rings = _closed_rings(
+                cast(PolygonBase, shape)._ring_arrays()  # pylint: disable=protected-access
+            )
             if rings is not None:
-                target = builder(gtype.POLYGON, rings[1], 2)
+                target = builder(gtype.POLYGON, rings[0].shape[1], 2)
                 target.rows.append(row)
-                for ring in rings[0]:
-                    target.coords += ring
-                    target.offsets[0].append(len(target.coords))
+                for ring in rings:
+                    target.add(ring)
                 target.offsets[1].append(len(target.offsets[0]) - 1)
                 continue
 

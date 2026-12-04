@@ -431,6 +431,18 @@ to [Semantic Versioning](https://semver.org/).
   now yields *n - 1* edges rather than *n*. `edges()` was already correct and is
   unchanged.
 
+### Performance
+
+- **Polygons and lines convert to shapely from numpy arrays.** Each shape
+  computes its vertices once as an array of positions and keeps it alongside
+  its shapely geometry. `to_shapely()` and bulk collection conversion both
+  build from that array. Under Haversine, `GeoCircle`, `GeoEllipse` and
+  `GeoRing` draw it straight from the numpy outline without creating
+  `Coordinate` objects, so one circle's `to_shapely()` takes about half as
+  long. The geometries are identical to before, and so are `bounding_coords()`,
+  `linear_rings()` and every other output. The array is left out of pickles,
+  and a curved shape redraws it if the geodesic algorithm has changed.
+
 ## [0.14.0] — 2026-07-12
 
 Headline features: **round-trippable KML/KMZ + shapefile I/O**, a new

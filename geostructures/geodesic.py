@@ -396,6 +396,14 @@ def bearing_degrees(start: Coordinate, end: Coordinate) -> float:
     return _active_bearing(start, end)
 
 
+def _active_algorithm() -> object:
+    """
+    A token for the active geodesic algorithm: the same object until
+    set_geodesic_algorithm selects a different one.
+    """
+    return _active_destination
+
+
 def _active_is_haversine() -> bool:
     """True when the active geodesic algorithm is Haversine."""
     return _active_destination is haversine_destination
