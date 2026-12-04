@@ -13,7 +13,7 @@ __all__ = ['ShapeColumns', 'shape_envelope', 'points_in_shape']
 from datetime import datetime
 from functools import cached_property
 import math
-from typing import Callable, Dict, Optional, Sequence, Tuple, Type
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Type
 
 import numpy as np
 
@@ -73,8 +73,13 @@ def _vertex_envelope(coords: Sequence[Coordinate]) -> _ENVELOPE:
     (see ensure_edge_bounds) are not bounded in longitude, so a chain containing
     one spans every longitude.
     """
-    lons = [c.longitude for c in coords]
-    lats = [c.latitude for c in coords]
+    return _lon_lat_envelope(
+        [c.longitude for c in coords], [c.latitude for c in coords]
+    )
+
+
+def _lon_lat_envelope(lons: List[float], lats: List[float]) -> _ENVELOPE:
+    """_vertex_envelope, for a chain given as its longitudes and latitudes"""
     if any(abs(a - b) > 180 for a, b in zip(lons, lons[1:])):
         return -math.inf, min(lats), math.inf, max(lats)
     return min(lons), min(lats), max(lons), max(lats)
@@ -111,7 +116,9 @@ _ENVELOPE_FUNCS: Dict[Type, Callable[..., _ENVELOPE]] = {
         x.coordinate.longitude, x.coordinate.latitude,
         x.coordinate.longitude, x.coordinate.latitude,
     ),
-    GeoLineString: lambda x: _vertex_envelope(x.vertices),
+    GeoLineString: lambda x: _lon_lat_envelope(
+        *x._lon_lat_lists()  # pylint: disable=protected-access
+    ),
     GeoPolygon: lambda x: _with_holes(x, _vertex_envelope(x.outline)),
     GeoBox: lambda x: _with_holes(x, _vertex_envelope(x.bounding_coords())),
     GeoCircle: lambda x: _with_holes(x, _cap_envelope(x.center, x.radius)),

@@ -22,6 +22,7 @@ from geostructures.structures import (
     GeoBox, GeoCircle, GeoEllipse, GeoLineString, GeoPoint, GeoPolygon, GeoRing, PolygonBase
 )
 from geostructures.time import GEOTIME_TYPE, _TimeColumns
+from geostructures._vertex_storage import read_geometry
 from geostructures.utils.conditional_imports import import_optional
 
 # shapely.get_type_id values for the geometry types geostructures represents
@@ -98,6 +99,14 @@ def _coordinates(geometry, has_z: bool, has_m: bool) -> List[Coordinate]:
     return [Coordinate(x, y) for x, y in coords]
 
 
+def _line(geometry, has_z: bool, has_m: bool, **kwargs) -> GeoLineString:
+    read = read_geometry(geometry, has_z, has_m)
+    if read is not None:
+        # read_geometry has already prepared the array
+        return GeoLineString._new_with_array(*read, **kwargs)  # pylint: disable=protected-access
+    return GeoLineString(_coordinates(geometry, has_z, has_m), **kwargs)
+
+
 def _polygon(geometry, has_z: bool, has_m: bool, **kwargs) -> GeoPolygon:
     holes = [GeoPolygon(_coordinates(ring, has_z, has_m)) for ring in geometry.interiors]
     return GeoPolygon(
@@ -125,7 +134,7 @@ def shape_from_shapely(
         return GeoPoint(_coordinates(geometry, has_z, has_m)[0], dt=dt, properties=properties)
 
     if geom_type == 'LineString':
-        return GeoLineString(_coordinates(geometry, has_z, has_m), dt=dt, properties=properties)
+        return _line(geometry, has_z, has_m, dt=dt, properties=properties)
 
     if geom_type == 'Polygon':
         return _polygon(geometry, has_z, has_m, dt=dt, properties=properties)
@@ -139,7 +148,7 @@ def shape_from_shapely(
 
     if geom_type == 'MultiLineString':
         return MultiGeoLineString(
-            [GeoLineString(_coordinates(part, has_z, has_m)) for part in geometry.geoms],
+            [_line(part, has_z, has_m) for part in geometry.geoms],
             dt=dt,
             properties=properties
         )
