@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import geopandas as gpd
 import numpy as np
@@ -15,7 +16,7 @@ from geostructures import (
 from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
 from geostructures.time import TimeInterval
 from geostructures._polars_io import collection_to_html, shapes_to_polars
-from geostructures._shapely_io import LazyShapes
+from geostructures._shapely_io import LazyPoints, LazyShapes
 
 
 _SQUARE = [Coordinate(0.0, 0.0), Coordinate(1.0, 0.0), Coordinate(1.0, 1.0), Coordinate(0.0, 0.0)]
@@ -309,3 +310,338 @@ def test_to_polars_geometry_shape_creates_shapes():
     frame = lazy.to_polars(geometry='shape')
     assert lazy._shapes.created().all()
     assert all(a is b for a, b in zip(frame['geometry'].to_list(), lazy.geoshapes))
+
+
+# from_polars
+
+_UTC_ZONE = ZoneInfo('UTC')
+
+
+def _point_frame(n, seed=0):
+    """A frame of points with times (one row untimed), a float and a string property"""
+    rng = np.random.default_rng(seed)
+    start = pl.Series(
+        np.datetime64('2024-01-01T00:00:00', 'us') + rng.integers(0, 86_400_000_000, n).astype('timedelta64[us]')
+    ).dt.replace_time_zone('UTC')
+    return pl.DataFrame({
+        'longitude': rng.uniform(-10, 10, n),
+        'latitude': rng.uniform(-10, 10, n),
+        'datetime_start': start,
+        'datetime_end': start + timedelta(minutes=5),
+        'speed': rng.uniform(0, 25, n),
+        'label': [('a', 'b')[i % 2] for i in range(n)],
+    }).with_columns(
+        datetime_start=pl.when(pl.int_range(pl.len()) == 3).then(None).otherwise(pl.col('datetime_start')),
+        datetime_end=pl.when(pl.int_range(pl.len()) == 3).then(None).otherwise(pl.col('datetime_end')),
+    )
+
+
+def _points_one_at_a_time(frame, lon_field='longitude', lat_field='latitude'):
+    """What from_polars should give: a GeoPoint per row, built from its Python values"""
+    shapes = []
+    for row in frame.iter_rows(named=True):
+        lon, lat = row.pop(lon_field), row.pop(lat_field)
+        start, end = row.pop('datetime_start', None), row.pop('datetime_end', None)
+        row.pop('geometry', None)
+        dt = TimeInterval(start or end, end or start) if (start or end) else None
+        shapes.append(GeoPoint(Coordinate(lon, lat), dt=dt, properties=row))
+    return shapes
+
+
+def _same_points(left, right):
+    """Points equal in their stored coordinates, times (and time zones) and properties"""
+    assert len(left) == len(right)
+    for a, b in zip(left, right):
+        assert type(a) is type(b) is GeoPoint
+        assert (a.coordinate.longitude, a.coordinate.latitude) == (b.coordinate.longitude, b.coordinate.latitude)
+        assert a.dt == b.dt
+        if a.dt is not None:
+            assert (a.start.tzinfo, a.end.tzinfo) == (b.start.tzinfo, b.end.tzinfo)
+        assert a.properties == b.properties
+
+
+def test_frame_rows():
+    from geostructures._polars_io import _FrameRows
+
+    rows = _FrameRows(pl.DataFrame({'a': [1, None], 'b': ['x', 'y']}), 2)
+    assert len(rows) == 2
+    assert rows[1] == {'a': None, 'b': 'y'}
+    # A frame without columns has no height of its own
+    assert len(_FrameRows(pl.DataFrame(), 3)) == 3 and _FrameRows(pl.DataFrame(), 3)[2] == {}
+
+
+def test_from_polars_points():
+    frame = _point_frame(500).with_columns(geometry=pl.lit('<GeoPoint>'))
+    fcol = FeatureCollection.from_polars(frame)
+
+    assert isinstance(fcol._shapes, LazyPoints)
+    assert len(fcol) == 500 and fcol._shapes.created().sum() == 0
+    _same_points(list(fcol), _points_one_at_a_time(frame))
+    # Longitude, latitude, times and the label column are not properties
+    assert fcol[0].properties == {
+        'datetime_start': fcol[0].start, 'datetime_end': fcol[0].end,
+        'speed': frame['speed'][0], 'label': 'a',
+    }
+    assert fcol[3].dt is None and fcol[3].properties == {'speed': frame['speed'][3], 'label': 'b'}
+    assert fcol[0].start.tzinfo == _UTC_ZONE
+
+
+def test_from_polars_lazy_frame():
+    frame = _point_frame(50)
+    _same_points(list(FeatureCollection.from_polars(frame.lazy())), list(FeatureCollection.from_polars(frame)))
+
+    with pytest.raises(TypeError, match='polars DataFrame or LazyFrame'):
+        FeatureCollection.from_polars(frame.to_dicts())
+
+
+def test_from_polars_geometry_column_of_shapes():
+    shapes = [
+        GeoPoint(Coordinate(1.0, 2.0), dt=datetime(2024, 1, 2, tzinfo=timezone.utc), properties={'a': 1}),
+        GeoPolygon(_SQUARE, dt=datetime(2024, 1, 1, tzinfo=timezone.utc)),
+        GeoCircle(Coordinate(3.0, 4.0), 1_000.0, dt=datetime(2024, 1, 3, tzinfo=timezone.utc)),
+    ]
+    for cls in (FeatureCollection, Track):
+        original = cls(shapes)
+        frame = original.to_polars(geometry='shape').with_columns(extra=pl.lit(1))
+        restored = cls.from_polars(frame)
+
+        # The shapes are used as they are; the frame's other columns aren't read
+        assert restored == original
+        assert all(a is b for a, b in zip(restored, original))
+        assert all('extra' not in x.properties for x in restored)
+
+    assert FeatureCollection.from_polars(FeatureCollection([]).to_polars(geometry='shape')) == FeatureCollection([])
+
+
+def test_from_polars_rejects_missing_or_bad_coordinates():
+    with pytest.raises(ValueError, match="'longitude' and 'latitude'.*missing 'latitude'"):
+        FeatureCollection.from_polars(pl.DataFrame({'longitude': [1.0]}))
+    with pytest.raises(ValueError, match="'x' and 'y'.*missing 'x', 'y'"):
+        FeatureCollection.from_polars(pl.DataFrame({'longitude': [1.0], 'latitude': [2.0]}), lon_field='x', lat_field='y')
+    # A geometry column that isn't shapes doesn't count as geometry
+    with pytest.raises(ValueError, match='missing'):
+        FeatureCollection.from_polars(pl.DataFrame({'geometry': ['<GeoPoint>']}))
+    with pytest.raises(ValueError, match='missing'):
+        FeatureCollection.from_polars(pl.DataFrame({'geometry': pl.Series([object()], dtype=pl.Object)}))
+
+    for bad in (None, float('nan'), float('inf')):
+        for field in ('longitude', 'latitude'):
+            frame = pl.DataFrame({'longitude': [1.0, 2.0], 'latitude': [3.0, 4.0]})
+            frame = frame.with_columns(pl.Series(field, [1.0, bad], dtype=pl.Float64))
+            with pytest.raises(ValueError, match='may not be missing, NaN or infinite'):
+                FeatureCollection.from_polars(frame)
+
+
+def test_from_polars_coordinates_as_coordinate_stores_them():
+    lons = [180.0, -180.0, 0.0, -0.0, 540.0, -190.5, 10.0, 1.5, 3]
+    lats = [90.0, -90.0, 91.0, -91.0, 0.0, 200.0, -300.0, 2.5, 4]
+    frame = pl.DataFrame({'lon': lons, 'lat': lats})
+    fcol = FeatureCollection.from_polars(frame, lon_field='lat', lat_field='lon')
+    expected = [GeoPoint(Coordinate(lat, lon), properties={}) for lon, lat in zip(lons, lats)]
+    _same_points(list(fcol), expected)
+    # Stored as the shapes store them, so the arrays match too
+    assert fcol._columns.point_coords.tolist() == [
+        [x.coordinate.longitude, x.coordinate.latitude] for x in expected
+    ]
+
+    # Integer and float32 columns are read as the floats Coordinate would make of them
+    frame = pl.DataFrame({'longitude': pl.Series([1, 2], dtype=pl.Int32), 'latitude': pl.Series([0.1, 0.2], dtype=pl.Float32)})
+    _same_points(list(FeatureCollection.from_polars(frame)), _points_one_at_a_time(frame))
+
+
+def test_from_polars_time_columns(caplog):
+    from geostructures.utils.logging import _WARNINGS
+
+    paris = 'Europe/Paris'
+    frame = pl.DataFrame({
+        'longitude': [0.0] * 4,
+        'latitude': [0.0] * 4,
+        'datetime_start': pl.Series([datetime(2020, 1, 1), datetime(2020, 1, 2), None, None]).dt.replace_time_zone(paris),
+        'datetime_end': pl.Series([datetime(2020, 1, 3), None, datetime(2020, 1, 4), None]),  # naive: UTC
+        'x': range(4),
+    })
+    _WARNINGS.clear()
+    fcol = FeatureCollection.from_polars(frame)
+    assert 'Zulu/UTC time assumed' in caplog.text
+
+    zone = ZoneInfo(paris)
+    assert fcol[0].dt == TimeInterval(datetime(2020, 1, 1, tzinfo=zone), datetime(2020, 1, 3, tzinfo=timezone.utc))
+    assert fcol[0].start.tzinfo == zone and fcol[0].end.tzinfo is timezone.utc
+    # A single endpoint becomes an instant, in that endpoint's timezone
+    assert fcol[1].dt == TimeInterval(datetime(2020, 1, 2, tzinfo=zone), datetime(2020, 1, 2, tzinfo=zone))
+    assert fcol[1].end.tzinfo == zone
+    assert fcol[2].dt == TimeInterval(datetime(2020, 1, 4, tzinfo=timezone.utc), datetime(2020, 1, 4, tzinfo=timezone.utc))
+    assert fcol[3].dt is None
+    assert [x.properties.get('x') for x in fcol] == [0, 1, 2, 3]
+    _same_points(list(fcol), _points_one_at_a_time(frame))
+
+    # Other time units are read as microseconds
+    frame = pl.DataFrame({
+        'longitude': [0.0], 'latitude': [0.0],
+        'datetime_start': pl.Series([datetime(2020, 1, 1, 0, 0, 0, 5)]).cast(pl.Datetime('ns', 'UTC')),
+    })
+    assert FeatureCollection.from_polars(frame)[0].start == datetime(2020, 1, 1, 0, 0, 0, 5, tzinfo=timezone.utc)
+
+    # Object columns of python datetimes, and other types, which are ignored
+    frame = pl.DataFrame({
+        'longitude': [0.0] * 3, 'latitude': [0.0] * 3,
+        'datetime_start': pl.Series([datetime(2020, 1, 1, tzinfo=zone), datetime(2020, 1, 1), 'n/a'], dtype=pl.Object),
+        'datetime_end': ['a', 'b', None],
+    })
+    fcol = FeatureCollection.from_polars(frame)
+    assert fcol[0].start == datetime(2020, 1, 1, tzinfo=zone) and fcol[0].start.tzinfo is zone
+    assert fcol[1].start == datetime(2020, 1, 1, tzinfo=timezone.utc)
+    assert fcol[2].dt is None
+    assert all('datetime_end' not in x._properties for x in fcol)
+
+    # Absent time columns mean no time; other names can be given
+    frame = pl.DataFrame({'longitude': [0.0], 'latitude': [0.0], 't': [datetime(2020, 1, 1, tzinfo=timezone.utc)]})
+    assert FeatureCollection.from_polars(frame)[0].dt is None
+    assert FeatureCollection.from_polars(frame)[0].properties == {'t': datetime(2020, 1, 1, tzinfo=_UTC_ZONE)}
+    assert FeatureCollection.from_polars(frame, time_start_field='t')[0].start == datetime(2020, 1, 1, tzinfo=timezone.utc)
+    assert FeatureCollection.from_polars(frame, time_end_field='t')[0].end == datetime(2020, 1, 1, tzinfo=timezone.utc)
+
+    frame = pl.DataFrame({
+        'longitude': [0.0], 'latitude': [0.0],
+        'datetime_start': [datetime(2020, 1, 2)], 'datetime_end': [datetime(2020, 1, 1)],
+    })
+    with pytest.raises(ValueError, match='must not be less than start date'):
+        FeatureCollection.from_polars(frame)
+
+
+def test_from_polars_round_trip_through_shapes():
+    rng = np.random.default_rng(1)
+    shapes = [
+        GeoPoint(
+            Coordinate(*rng.uniform(-90, 90, 2).tolist()),
+            dt=TimeInterval(datetime(2024, 1, 1, i, tzinfo=timezone.utc), datetime(2024, 1, 2, i, tzinfo=timezone.utc)),
+            properties={'i': i, 'name': f'p{i}'},
+        )
+        for i in range(20)
+    ]
+    original = Track(shapes)
+    assert Track.from_polars(original.to_polars(geometry='shape')) == original
+
+    # Written with longitudes and latitudes as columns and read back
+    frame = original.to_polars().with_columns(
+        longitude=pl.Series([x.coordinate.longitude for x in original]),
+        latitude=pl.Series([x.coordinate.latitude for x in original]),
+    )
+    restored = Track.from_polars(frame)
+    _same_points(list(restored), _points_one_at_a_time(frame))
+    assert [x.coordinate for x in restored] == [x.coordinate for x in original]
+    assert [x.dt for x in restored] == [x.dt for x in original]
+    assert [x._properties for x in restored] == [x._properties for x in original]
+    assert all(x.start.tzinfo == _UTC_ZONE for x in restored)
+
+
+def test_from_polars_creates_no_shapes():
+    frame = _point_frame(5_000)
+    fcol = FeatureCollection.from_polars(frame)
+    eager = FeatureCollection(_points_one_at_a_time(frame))
+    box = GeoBox(Coordinate(-5., 5.), Coordinate(5., -5.))
+    window = TimeInterval(datetime(2024, 1, 1, tzinfo=timezone.utc), datetime(2024, 1, 1, 6, tzinfo=timezone.utc))
+
+    def unchanged(value):
+        assert fcol._shapes.created().sum() == 0
+        return value
+
+    assert unchanged(len(fcol)) == 5_000
+    kept = unchanged(fcol.filter_by_intersection(box))
+    assert 0 < len(kept) < len(fcol)
+    assert len(kept) == len(eager.filter_by_intersection(box))
+    assert unchanged(len(fcol.filter_by_dt(window))) == len(eager.filter_by_dt(window))
+    assert unchanged(fcol.bounds) == eager.bounds
+    assert_frame_equal(unchanged(fcol.to_polars()), eager.to_polars())
+    assert_frame_equal(unchanged(kept.to_polars()), eager.filter_by_intersection(box).to_polars())
+    assert unchanged(fcol._repr_html_()) == eager._repr_html_()
+
+
+def test_from_polars_without_shapely(monkeypatch):
+    import sys
+
+    frame = _point_frame(1_000)
+    expected = FeatureCollection(_points_one_at_a_time(frame))
+    box = GeoBox(Coordinate(-5., 5.), Coordinate(5., -5.))
+
+    # Every later import of shapely fails
+    monkeypatch.setitem(sys.modules, 'shapely', None)
+    fcol = FeatureCollection.from_polars(frame)
+    kept = fcol.filter_by_intersection(box)
+    assert_frame_equal(kept.to_polars(), expected.filter_by_intersection(box).to_polars())
+    assert fcol._shapes.created().sum() == 0
+    with pytest.raises(ImportError):
+        kept.to_shapely()
+
+
+def test_from_polars_modify_pickle_and_slice():
+    import pickle
+
+    frame = _point_frame(200)
+    extra = GeoPoint(Coordinate(1., 1.), dt=datetime(2024, 1, 1, 12, tzinfo=timezone.utc))
+    box = GeoBox(Coordinate(-5., 5.), Coordinate(5., -5.))
+
+    for cls in (FeatureCollection, Track):
+        source = frame if cls is FeatureCollection else frame.filter(pl.col('datetime_start').is_not_null())
+        col = cls.from_polars(source)
+        reference = cls(_points_one_at_a_time(source))
+        _ = col._columns.envelopes, col._columns.has_dt
+
+        # Pickled and sliced, still lazily held
+        restored = pickle.loads(pickle.dumps(col))
+        assert isinstance(restored._shapes, LazyPoints) and restored._shapes.created().sum() == 0
+        _same_points(list(restored), list(reference))
+        sliced = col._shapes[10:20]
+        assert isinstance(sliced, LazyPoints)
+        _same_points(list(sliced), list(reference)[10:20])
+        assert sliced[0] is col._shapes[10]
+
+        existing = col[7]
+        col.append(extra)
+        reference.append(extra)
+        # Modifying creates every shape, keeping those already created
+        assert isinstance(col._shapes, list)
+        assert any(x is existing for x in col)
+        del col[5]
+        del reference[5]
+        _same_points([x for x in col if x is not extra], [x for x in reference if x is not extra])
+        assert [x.dt for x in col.filter_by_intersection(box)] == [x.dt for x in reference.filter_by_intersection(box)]
+
+
+def test_track_from_polars():
+    frame = _point_frame(300)
+    timed = frame.filter(pl.col('datetime_start').is_not_null())
+
+    track = Track.from_polars(timed)
+    assert isinstance(track, Track) and isinstance(track._shapes, LazyPoints)
+    # Ordered by start time from the arrays, without creating a shape
+    assert track._shapes.created().sum() == 0
+    expected = sorted(_points_one_at_a_time(timed), key=lambda x: x.start)
+    _same_points(list(track), expected)
+
+    with pytest.raises(ValueError, match='must have an associated time value'):
+        Track.from_polars(frame)
+
+
+def test_from_polars_to_shapely_and_geopandas():
+    frame = _point_frame(500)
+    fcol = FeatureCollection.from_polars(frame)
+    eager = FeatureCollection(_points_one_at_a_time(frame))
+
+    assert list(shapely.to_wkb(fcol.to_shapely())) == list(shapely.to_wkb(eager.to_shapely()))
+    assert fcol._shapes.created().sum() == 0
+
+    left, right = fcol.to_geopandas(), eager.to_geopandas()
+    assert list(left.geometry.to_wkb()) == list(right.geometry.to_wkb())
+    pd.testing.assert_frame_equal(
+        pd.DataFrame(left.drop(columns='geometry')).sort_index(axis=1),
+        pd.DataFrame(right.drop(columns='geometry')).sort_index(axis=1),
+    )
+    assert left.crs == right.crs
+
+
+def test_lazy_points_defaults():
+    points = LazyPoints(np.array([1.0, 2.0]), np.array([3.0, 4.0]))
+    assert points.type_names() == ['GeoPoint', 'GeoPoint']
+    assert [x.dt for x in points] == [None, None] and [x.properties for x in points] == [{}, {}]
+    assert list(shapely.to_wkt(points.take(np.array([1])).geometries)) == ['POINT (2 4)']

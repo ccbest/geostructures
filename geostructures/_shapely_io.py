@@ -9,7 +9,7 @@ WKT text, which GEOS doesn't always write precisely enough to round-trip a
 float.
 """
 
-__all__ = ['LazyShapes', 'as_geometry_array', 'shape_from_shapely', 'shapes_to_shapely']
+__all__ = ['LazyPoints', 'LazyShapes', 'as_geometry_array', 'shape_from_shapely', 'shapes_to_shapely']
 
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, cast
 
@@ -163,12 +163,16 @@ def _in_coordinate_range(coords: np.ndarray) -> np.ndarray:
 
 
 class _Source:  # pylint: disable=too-few-public-methods
-    """The data a LazyShapes (and every subset taken from it) creates its shapes from"""
+    """
+    The data a LazyShapes (and every subset taken from it) creates its shapes
+    from. For a LazyPoints, geometries is an (N, 2) array of longitudes and
+    latitudes.
+    """
 
     __slots__ = ('geometries', 'times', 'properties', 'shapes')
 
     def __init__(
-        self, geometries: np.ndarray, times: _TimeColumns, properties: List, shapes: List
+        self, geometries: np.ndarray, times: _TimeColumns, properties: Sequence, shapes: List
     ):
         self.geometries = geometries
         self.times = times
@@ -233,7 +237,7 @@ class LazyShapes(Sequence[BaseShape]):
 
     def take(self, idx: np.ndarray) -> 'LazyShapes':
         """A subset of these shapes, sharing any already created"""
-        new = LazyShapes.__new__(LazyShapes)
+        new = type(self).__new__(type(self))
         new._source = self._source
         new._rows = self._rows[idx]
         return new
@@ -311,6 +315,82 @@ class LazyShapes(Sequence[BaseShape]):
             candidates[idx[np.unique(coord_geom[out_of_range])]] = False
 
         return candidates
+
+
+class LazyPoints(LazyShapes):
+    """
+    A sequence of GeoPoints created on demand from arrays of longitudes and
+    latitudes. Behaves as LazyShapes does, but needs shapely only to export
+    (see geometries).
+
+    Args:
+        longitudes:
+            The longitude of each point
+
+        latitudes:
+            The latitude of each point
+
+        times: (Optional)
+            The time each point is constructed with
+
+        properties: (Optional)
+            The properties to construct each point with, indexed by row. Kept
+            as given, so may build each row's dict only when it's asked for.
+    """
+
+    def __init__(  # pylint: disable=super-init-not-called
+        self,
+        longitudes: np.ndarray,
+        latitudes: np.ndarray,
+        times: Optional[_TimeColumns] = None,
+        properties: Optional[Sequence[Optional[Dict]]] = None,
+    ):
+        coords = np.column_stack(
+            (np.asarray(longitudes, dtype=np.float64), np.asarray(latitudes, dtype=np.float64))
+        )
+        if not np.isfinite(coords).all():
+            raise ValueError('Longitudes and latitudes may not be missing, NaN or infinite')
+
+        # Store what Coordinate would; it wraps values outside its range
+        for i in np.flatnonzero(~_in_coordinate_range(coords)).tolist():
+            coordinate = Coordinate(*coords[i].tolist())
+            coords[i] = coordinate.longitude, coordinate.latitude
+
+        n = len(coords)
+        self._source = _Source(
+            coords,
+            times if times is not None else _TimeColumns.from_intervals([None] * n),
+            properties if properties is not None else [None] * n,
+            [None] * n,
+        )
+        self._rows = np.arange(n)
+
+    def _shape(self, row: int) -> BaseShape:
+        source = self._source
+        shape = source.shapes[row]
+        if shape is None:
+            shape = GeoPoint(
+                Coordinate(*source.geometries[row].tolist()),
+                dt=source.times.interval(row),
+                properties=source.properties[row],
+            )
+            source.shapes[row] = shape
+        return shape
+
+    @property
+    def geometries(self) -> np.ndarray:
+        """Shapely points, built from the coordinates each time they're asked for"""
+        return _shapely().points(self._source.geometries[self._rows])
+
+    def type_names(self) -> List[str]:
+        return ['GeoPoint'] * len(self)
+
+    def point_columns(self) -> Tuple[np.ndarray, np.ndarray]:
+        return np.ones(len(self), dtype=bool), self._source.geometries[self._rows]
+
+    def unchanged_geometries(self) -> np.ndarray:
+        # The coordinates are stored as the shapes store them, without M values
+        return np.ones(len(self), dtype=bool)
 
 
 def _positions(coords: Sequence[Coordinate]) -> Optional[Tuple[List[List[float]], int]]:

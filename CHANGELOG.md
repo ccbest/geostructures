@@ -386,6 +386,18 @@ to [Semantic Versioning](https://semver.org/).
   they are accessed; 300k points build in ~0.09s. Every shape must convert to
   the same shapely geometry type, though single geometries mixed with their
   multi type are promoted to it. Geometry only: no times or properties.
+- **`FeatureCollection.from_polars(df, time_start_field, time_end_field,
+  lon_field, lat_field)`**, and the same on `Track`, reads a Polars `DataFrame`
+  or `LazyFrame` into a collection, the way back from `to_polars()`. Each row
+  becomes a `GeoPoint` at its `longitude` and `latitude` columns (null, NaN or
+  infinite values raise `ValueError`), with times read as `from_geopandas`
+  reads them and every other column a property; the `geometry` label column
+  `to_polars()` writes is dropped. A `geometry` column holding shapes, as
+  written by `to_polars(geometry='shape')`, gives those shapes back as they
+  are. Points are created only as they are accessed: reading, filtering,
+  `bounds`, `to_polars()` and the notebook display create none, and Shapely is
+  needed only to export them. 25 million points read in ~0.8s. Requires the
+  `polars` extra.
 - **`Coordinate.to_projection` and `Coordinate.from_projection` reuse their
   pyproj transformer.** A `Transformer` was built on every call (~190µs); it is
   now built once per pair of CRS and shared, as pyproj transformers are
