@@ -15,6 +15,7 @@ Two comparison styles exist here, for different purposes:
 
 from datetime import datetime, timezone
 import math
+import random
 from typing import List
 
 import numpy as np
@@ -304,3 +305,43 @@ def assert_bounds_contain_shape(shape, largest_radius: float):
         (max_lat - max(c.latitude for c in outline)) * deg_to_m,
     )
     assert max(slack) <= 1e-4 * largest_radius, (shape.bounds, slack)
+
+
+def _shape_vertices(shape) -> List[Coordinate]:
+    """Every vertex of a shape, its holes and its parts"""
+    if isinstance(shape, (MultiGeoPoint, MultiGeoLineString, MultiGeoPolygon)):
+        return [c for part in shape.geoshapes for c in _shape_vertices(part)]
+    if isinstance(shape, GeoPoint):
+        return [shape.coordinate]
+    if isinstance(shape, GeoLineString):
+        return list(shape.vertices)
+    return [c for ring in shape.linear_rings() for c in ring]
+
+
+def assert_contains_coordinates_agrees(shape, lon: float, lat: float, seed: int = 0):
+    """
+    shape.contains_coordinates matches contains_coordinate for random pairs
+    around (lon, lat), every vertex and edge midpoint, and the same pairs written
+    outside Coordinate's range.
+    """
+    rnd = random.Random(seed)
+    pairs = [(lon + rnd.uniform(-3, 3), lat + rnd.uniform(-3, 3)) for _ in range(300)]
+    vertices = _shape_vertices(shape)
+    pairs += [(c.longitude, c.latitude) for c in vertices]
+    pairs += [
+        ((a.longitude + b.longitude) / 2, (a.latitude + b.latitude) / 2)
+        for a, b in zip(vertices, vertices[1:])
+    ]
+    in_range = pairs[300:] + pairs[:20]
+    pairs += [(x + 360, y) for x, y in in_range]
+    pairs += [(x - 360, y) for x, y in in_range]
+    pairs += [(x + 720, y) for x, y in in_range]
+    pairs += [(x + 180, 180 - y) for x, y in in_range]  # across the north pole
+    pairs += [(x - 180, -180 - y) for x, y in in_range]  # across the south pole
+    pairs += [(180., y) for _, y in in_range[:10]] + [(540., y) for _, y in in_range[:10]]
+
+    lons = np.array([x for x, _ in pairs])
+    lats = np.array([y for _, y in pairs])
+    expected = [shape.contains_coordinate(Coordinate(x, y)) for x, y in pairs]
+    assert any(expected), shape
+    assert shape.contains_coordinates(lons, lats).tolist() == expected, shape

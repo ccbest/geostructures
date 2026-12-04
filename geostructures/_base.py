@@ -13,6 +13,7 @@ from typing import (
     Any, Dict, Iterable, List, Optional, Sequence, Tuple, TYPE_CHECKING,
     TypeVar, Union,  cast
 )
+import numpy as np
 from typing_extensions import Self
 
 from geostructures.coordinates import Coordinate
@@ -89,6 +90,46 @@ def _cached_property_names(cls: type) -> Tuple[str, ...]:
         for name, attr in vars(klass).items()
         if isinstance(attr, cached_property)
     })
+
+
+def _coordinate_arrays(lons: Any, lats: Any) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Longitudes and latitudes as float64 arrays, wrapped into range exactly as
+    Coordinate wraps them, and a mask of the pairs that are finite (NaN, null and
+    infinite values are not wrapped; Coordinate cannot hold them). The inputs are
+    not modified.
+    """
+    raw_lons = np.asarray(lons, dtype=np.float64)
+    raw_lats = np.asarray(lats, dtype=np.float64)
+    if raw_lons.ndim != 1 or raw_lats.ndim != 1:
+        raise ValueError('lons and lats must be one-dimensional')
+    if len(raw_lons) != len(raw_lats):
+        raise ValueError(
+            f'lons and lats must be the same length; got {len(raw_lons)} and {len(raw_lats)}'
+        )
+
+    valid = np.isfinite(raw_lons) & np.isfinite(raw_lats)
+    lat_in_range = (-90 <= raw_lats) & (raw_lats <= 90)
+
+    # A longitude within one turn of the range wraps in a single step, the same
+    # operation Coordinate performs, and [-180, 180) holds 180 as -180
+    lons_out = np.where(
+        lat_in_range & (180 < raw_lons) & (raw_lons <= 540),
+        raw_lons - 360,
+        np.where(lat_in_range & (-540 <= raw_lons) & (raw_lons < -180), raw_lons + 360, raw_lons)
+    )
+    lons_out[lons_out == 180] = -180.
+    lats_out = raw_lats
+
+    # Pairs across a pole or further out go through Coordinate itself
+    outside = valid & (~lat_in_range | (lons_out < -180) | (lons_out > 180))
+    if outside.any():
+        lats_out = raw_lats.copy()
+        for i in np.flatnonzero(outside).tolist():
+            coord = Coordinate(float(raw_lons[i]), float(raw_lats[i]))
+            lons_out[i], lats_out[i] = coord.longitude, coord.latitude
+
+    return lons_out, lats_out, valid
 
 
 class BaseShape(ABC):
@@ -373,6 +414,52 @@ class BaseShape(ABC):
         Returns:
             bool
         """
+
+    def contains_coordinates(self, lons: Any, lats: Any) -> np.ndarray:
+        """
+        Test which of many coordinates this geoshape contains, without creating a
+        Coordinate for each. For example, to filter a Polars frame of points:
+
+            frame.filter(shape.contains_coordinates(frame['longitude'], frame['latitude']))
+
+        Each result equals contains_coordinate(Coordinate(lon, lat)), including for
+        values Coordinate wraps into range. Does not test for time containment.
+
+        Args:
+            lons:
+                Longitudes; anything numpy can read as a one-dimensional array of
+                floats, such as a numpy array, list, tuple, or Polars or pandas column
+
+            lats:
+                Latitudes, in the same form and of the same length as lons
+
+        Returns:
+            A one-dimensional numpy boolean array with one value per pair, in input
+            order. A pair with a NaN, null or infinite value is False.
+
+        Raises:
+            ValueError:
+                If lons or lats is not one-dimensional, or they differ in length
+        """
+        from geostructures._columnar import points_in_shape  # pylint: disable=import-outside-toplevel
+
+        lons_arr, lats_arr, valid = _coordinate_arrays(lons, lats)
+        result = np.zeros(len(lons_arr), dtype=bool)
+        idx = np.flatnonzero(valid)
+        if idx.size == 0:
+            return result
+
+        lons_arr, lats_arr = lons_arr[idx], lats_arr[idx]
+        inside = points_in_shape(self, lons_arr, lats_arr)
+        if inside is None:
+            # No array kernel for this shape; test each pair as contains_coordinate does
+            inside = np.array([
+                self.contains_coordinate(Coordinate(lon, lat))
+                for lon, lat in zip(lons_arr.tolist(), lats_arr.tolist())
+            ], dtype=bool)
+
+        result[idx] = inside
+        return result
 
     @abstractmethod
     def contains_shape(self, shape: 'GeoShape', **kwargs) -> bool:
@@ -1009,6 +1096,22 @@ class MultiShapeBase(SimpleShapeMixin, BaseShape, ABC):
                 return True
 
         return False
+
+    def contains_coordinates(self, lons: Any, lats: Any) -> np.ndarray:
+        if type(self).contains_coordinate is not MultiShapeBase.contains_coordinate:
+            # A subclass decides containment its own way; follow it pair by pair
+            return super().contains_coordinates(lons, lats)
+
+        lons_arr, lats_arr, valid = _coordinate_arrays(lons, lats)
+        result = np.zeros(len(lons_arr), dtype=bool)
+        for shape in self.geoshapes:
+            # Each part tests only the pairs no earlier part contains
+            idx = np.flatnonzero(valid & ~result)
+            if idx.size == 0:
+                break
+            result[idx] = shape.contains_coordinates(lons_arr[idx], lats_arr[idx])
+
+        return result
 
     def contains_shape(self, shape: 'GeoShape', **kwargs) -> bool:
         if isinstance(shape, MultiShapeBase):
