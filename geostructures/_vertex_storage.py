@@ -268,4 +268,3 @@ class ArrayStorageMixin(BaseShape):
         shape.__dict__['_coords'] = stored
         shape.__dict__['_coords_layout'] = layout
         return shape
-
