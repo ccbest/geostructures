@@ -42,7 +42,11 @@ _VALUE_ROW = Tuple[float, float, Optional[float], Optional[float]]
 
 # Rings of at least this many rows are oriented with numpy terms; shorter ones
 # on Python floats (see ring_is_counter_clockwise)
-_NUMPY_ORIENTATION_ROWS = 170
+_NUMPY_ORIENTATION_ROWS = 220
+
+# Arrays of fewer rows than this are first checked on Python floats, which is
+# quicker than numpy's reductions on so few (see prepare_array)
+_PYTHON_CHECK_ROWS = 32
 
 
 def _layout(layout: str) -> Tuple[int, bool, bool]:
@@ -50,6 +54,29 @@ def _layout(layout: str) -> Tuple[int, bool, bool]:
         return _LAYOUTS[layout]
     except KeyError:
         raise ValueError(f'Unknown coordinate layout: {layout!r}') from None
+
+
+def _plainly_in_range(array: np.ndarray) -> bool:
+    """
+    True when no value is NaN and every longitude and latitude is already in
+    Coordinate's range, so prepare_array has nothing to wrap or refuse.
+    False sends the array through prepare_array's numpy checks, which decide
+    every case exactly.
+    """
+    columns = array.T.tolist()
+    # Any NaN (or infinities of both signs) makes a column's sum NaN
+    if any(math.isnan(sum(column)) for column in columns):
+        return False
+    lons, lats = columns[0], columns[1]
+    return -180 <= min(lons) and max(lons) < 180 and -90 <= min(lats) and max(lats) <= 90
+
+
+def _stored_form(array: np.ndarray) -> np.ndarray:
+    """The array C-contiguous (copied only if it is not) and marked read-only"""
+    if not array.flags.c_contiguous:
+        array = np.ascontiguousarray(array)
+    array.flags.writeable = False
+    return array
 
 
 def layout_of(has_z: bool, has_m: bool) -> str:
@@ -81,6 +108,8 @@ def prepare_array(array: Any, layout: str) -> Optional[np.ndarray]:
         )
     if array.shape[0] == 0:
         return None
+    if array.shape[0] < _PYTHON_CHECK_ROWS and _plainly_in_range(array):
+        return _stored_form(array)
 
     # NaN in any column makes its minimum NaN, and every comparison below
     # False; infinities fail the range test and are then caught by isfinite
@@ -99,10 +128,7 @@ def prepare_array(array: Any, layout: str) -> Optional[np.ndarray]:
         array[:, 0] = lons
         array[:, 1] = lats
 
-    if not array.flags.c_contiguous:
-        array = np.ascontiguousarray(array)
-    array.flags.writeable = False
-    return array
+    return _stored_form(array)
 
 
 def read_geometry(geometry: Any, has_z: bool, has_m: bool) -> Optional[Tuple[np.ndarray, str]]:
@@ -173,13 +199,19 @@ def ring_is_counter_clockwise(array: np.ndarray) -> bool:
     """
     if len(array) < _NUMPY_ORIENTATION_ROWS:
         # numpy's fixed cost per call outweighs its speed on few rows
-        lons, lats = lon_lat_lists(array)
-        terms = []
-        for lon_a, lat_a, lon_b, lat_b in zip(lons, lats, lons[1:] + lons[:1], lats[1:] + lats[:1]):
-            if abs(lon_a - lon_b) > 180:
-                lon_b = lon_b - 360 if lon_a < 0 else lon_b + 360
-            terms.append((lon_b - lon_a) * (lat_b + lat_a))
-        return sum(terms) <= 0
+        lons, lats = array[:, :2].T.tolist()
+        next_lons, next_lats = lons[1:] + lons[:1], lats[1:] + lats[:1]
+        # No edge can span more than 180 degrees unless the ring does (a
+        # rounded difference never exceeds the rounded range)
+        if max(lons) - min(lons) > 180:
+            next_lons = [
+                (lon_b - 360 if lon_a < 0 else lon_b + 360) if abs(lon_a - lon_b) > 180 else lon_b
+                for lon_a, lon_b in zip(lons, next_lons)
+            ]
+        return sum(
+            (lon_b - lon_a) * (lat_b + lat_a)
+            for lon_a, lon_b, lat_a, lat_b in zip(lons, next_lons, lats, next_lats)
+        ) <= 0
 
     starts_lon, starts_lat = array[:, 0], array[:, 1]
     ends_lon, ends_lat = np.roll(starts_lon, -1), np.roll(starts_lat, -1)

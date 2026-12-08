@@ -178,6 +178,26 @@ def test_prepare_array_keeps_an_array_in_range():
     assert strided.flags.writeable
 
 
+@pytest.mark.parametrize('layout', ['xy', 'xyz', 'xym', 'xyzm'])
+def test_prepare_array_python_check_agrees_with_numpy(layout, monkeypatch):
+    # Small arrays are first checked on Python floats; forcing every array
+    # down each path must give the same stored values, or None, every time
+    specials = [np.nan, np.inf, -np.inf, 180., -180., 179.999, 90., -90., 90.5, -0., 541., 1e4]
+    rng = np.random.default_rng(13)
+    width = len(layout)
+    for _ in range(2_000):
+        rows = rng.uniform(-179, 179, (int(rng.integers(1, 40)), width))
+        rows[:, 1] = rng.uniform(-89, 89, len(rows))
+        for _ in range(int(rng.integers(0, 3))):
+            rows[rng.integers(len(rows)), rng.integers(width)] = rng.choice(specials)
+        results = []
+        for cut in (0, 10 ** 9):
+            monkeypatch.setattr(_vertex_storage, '_PYTHON_CHECK_ROWS', cut)
+            stored = prepare_array(rows.copy(), layout)
+            results.append(None if stored is None else stored.tolist())
+        assert repr(results[0]) == repr(results[1])
+
+
 def test_read_geometry():
     line = shapely.LineString([(0, 0), (181, 1)])
     array, layout = read_geometry(line, False, False)

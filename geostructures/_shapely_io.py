@@ -115,7 +115,7 @@ def _polygon(geometry, has_z: bool, has_m: bool, **kwargs) -> GeoPolygon:
         # counter-clockwise, as GeoPolygon(ring) orients them
         array_holes = [
             GeoPolygon._from_stored(*x)  # pylint: disable=protected-access
-            for x in cast(List[Tuple[np.ndarray, str]], interiors)
+            for x in interiors if x is not None
         ]
         return GeoPolygon._from_stored(  # pylint: disable=protected-access
             *exterior, holes=array_holes or None, **kwargs
