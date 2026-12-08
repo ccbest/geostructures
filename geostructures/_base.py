@@ -170,6 +170,7 @@ class BaseShape(ABC):
             'raise an error in a future release, when shapes become immutable. '
             'Create a new shape instead.'
         )
+        self._before_assign((name,))
         self._clear_caches()
         object.__setattr__(self, name, value)
 
@@ -293,6 +294,13 @@ class BaseShape(ABC):
         """
         return f'({",".join(" ".join(coord.to_str()) for coord in ring)})'
 
+    def _before_assign(self, names: Iterable[str]) -> None:
+        """
+        Called with the names about to be assigned, by __setattr__ and
+        _set_attrs. Shapes that store their coordinates in another form
+        override it to drop that form.
+        """
+
     def _clear_caches(self):
         """Discard cached derived values (shapely conversion and cached properties)"""
         self.__dict__.pop('_shapely', None)
@@ -330,6 +338,7 @@ class BaseShape(ABC):
         only: either on a shape that hasn't yet been handed back to the caller, or
         on behalf of a deprecated inplace method that has already warned.
         """
+        self._before_assign(attrs)
         self._clear_caches()
         for name, value in attrs.items():
             object.__setattr__(self, name, value)

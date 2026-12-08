@@ -443,6 +443,21 @@ to [Semantic Versioning](https://semver.org/).
   `linear_rings()` and every other output. The array is left out of pickles,
   and a curved shape redraws it if the geodesic algorithm has changed.
 
+- **Lines read from shapely keep their vertices as an array.** A
+  `GeoLineString` created by `from_shapely`, `from_geopandas` or
+  `from_ragged_array` (directly or as part of a `MultiGeoLineString`) holds
+  one read-only numpy array and builds its `Coordinate` objects only when
+  `vertices` is first read. Equality, hashing, `bounds`, `centroid`, `has_z`,
+  `has_m`, `copy()`, collection bounds and filtering, and conversion to
+  shapely read the array directly. On 1,000 lines of 5,000 vertices, creating
+  every line went from 4.9 s to 0.21 s, memory per line from about 640 KB
+  to 80 KB, and `to_shapely()` of the created lines from 0.61 s to 0.08 s. `vertices` is still a tuple of
+  `Coordinate` objects, the same ones on every read, and every value, hash,
+  pickle and export is unchanged. Lines whose vertices `Coordinate` would
+  store differently from a float array (a NaN Z or M value, or a longitude
+  that `Coordinate` wraps to the integer `-180`) keep their `Coordinate`
+  objects as before.
+
 ## [0.14.0] — 2026-07-12
 
 Headline features: **round-trippable KML/KMZ + shapefile I/O**, a new

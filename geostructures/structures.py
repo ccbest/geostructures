@@ -29,6 +29,10 @@ from geostructures._base import (
     SingleShapeBase, SimpleShapeMixin, _coordinate_arrays
 )
 from geostructures._bounds import circle_bounds, sampled_bounds
+from geostructures._vertex_storage import (
+    ArrayCoordinates, ArrayStorageMixin, checked_array, lon_lat_lists, position_view,
+    value_rows,
+)
 from geostructures.time import GEOTIME_TYPE
 from geostructures.coordinates import Coordinate
 from geostructures.geodesic import (
@@ -1553,13 +1557,16 @@ class GeoRing(PolygonBase):
         return super().to_wkt(**kwargs)
 
 
-class GeoLineString(SingleShapeBase, LineLikeMixin, SimpleShapeMixin):
+class GeoLineString(ArrayStorageMixin, SingleShapeBase, LineLikeMixin, SimpleShapeMixin):
 
     """
     A LineString (or more colloquially, a path) consisting of a series of
     """
 
-    vertices: Tuple[Coordinate, ...]
+    # A tuple of Coordinates. Lines read from arrays (see _from_array) build
+    # it on first read; others hold it from creation
+    vertices = ArrayCoordinates()
+    _coordinate_attr = 'vertices'
 
     @validate_call(config={'arbitrary_types_allowed': True})
     def __init__(
@@ -1575,6 +1582,13 @@ class GeoLineString(SingleShapeBase, LineLikeMixin, SimpleShapeMixin):
         if not isinstance(other, GeoLineString):
             return False
 
+        mine, theirs = self._stored_array(), other._stored_array()
+        if mine is not None and theirs is not None:
+            # Coordinates are equal exactly when their values are, and stored
+            # arrays hold no NaN
+            same = mine[1] == theirs[1] and np.array_equal(mine[0], theirs[0])
+            return same and self.dt == other.dt
+
         return self.vertices == other.vertices and self.dt == other.dt
 
     @property
@@ -1585,35 +1599,40 @@ class GeoLineString(SingleShapeBase, LineLikeMixin, SimpleShapeMixin):
         }
 
     def __hash__(self) -> int:
+        stored = self._stored_array()
+        if stored is not None:
+            # A Coordinate hashes as its (longitude, latitude, z, m) tuple, so
+            # this is the same value as hashing the tuple of Coordinates
+            return hash((tuple(value_rows(*stored)), self.dt))
         return hash((tuple(self.vertices), self.dt))
 
     def __repr__(self) -> str:
-        return f'<GeoLineString with {len(self.vertices)} points>'
+        stored = self._stored_array()
+        count = len(stored[0]) if stored is not None else len(self.vertices)
+        return f'<GeoLineString with {count} points>'
 
     @cached_property
     def bounds(self) -> Tuple[float, float, float, float]:
-        # Slice to lon/lat; to_float() may also carry Z/M values
-        lons, lats = cast(
-            Tuple[List[float], List[float]],
-            zip(*[y.to_float()[:2] for y in self.vertices])
-        )
+        lons, lats = self._lon_lat_lists()
         return min(lons), min(lats), max(lons), max(lats)
 
     @cached_property
     def centroid(self) -> Coordinate:
-        # Slice to lon/lat; to_float() may also carry Z/M values
-        lon, lat = [
-            statistics.mean(x)
-            for x in zip(*[y.to_float()[:2] for y in self.vertices])
-        ]
+        lon, lat = [statistics.mean(x) for x in self._lon_lat_lists()]
         return Coordinate(lon, lat)
 
     @property
     def has_m(self) -> bool:
+        stored = self._stored_array()
+        if stored is not None:
+            return 'm' in stored[1]
         return any(x.m is not None for x in self.vertices)
 
     @property
     def has_z(self) -> bool:
+        stored = self._stored_array()
+        if stored is not None:
+            return 'z' in stored[1]
         return any(x.z is not None for x in self.vertices)
 
     @property
@@ -1634,7 +1653,7 @@ class GeoLineString(SingleShapeBase, LineLikeMixin, SimpleShapeMixin):
         return GeoCircle(*minimum_bounding_circle(self.vertices), dt=self.dt)
 
     def circumscribing_rectangle(self) -> GeoBox:
-        lons, lats = zip(*[y.to_float()[:2] for y in self.vertices])
+        lons, lats = self._lon_lat_lists()
         return GeoBox(
             Coordinate(min(lons), max(lats)),
             Coordinate(max(lons), min(lats)),
@@ -1664,10 +1683,56 @@ class GeoLineString(SingleShapeBase, LineLikeMixin, SimpleShapeMixin):
         return coord in self.vertices
 
     def copy(self) -> 'GeoLineString':
+        stored = self._stored_array()
+        if stored is not None:
+            # The array is read-only, so the copy can share it
+            return GeoLineString._new_with_array(
+                *stored,
+                dt=self.dt.copy() if self.dt else None,
+                properties=copy.deepcopy(self._properties)
+            )
         return GeoLineString(
             list(self.vertices),
             dt=self.dt.copy() if self.dt else None,
             properties=copy.deepcopy(self._properties)
+        )
+
+    @classmethod
+    def _from_array(
+        cls,
+        array: np.ndarray,
+        layout: str,
+        dt: Optional[GEOTIME_TYPE] = None,
+        properties: Optional[Dict] = None,
+    ) -> 'GeoLineString':
+        """
+        Creates a line that stores its vertices as the array and builds their
+        Coordinates only when vertices is first read. For use inside the
+        package only.
+
+        Args:
+            array:
+                An (n, d) float64 array of vertices, its columns named by
+                layout. Values outside Coordinate's range are wrapped as
+                Coordinate wraps them. The array is marked read-only and kept
+                when it needs no wrapping or copying.
+
+            layout:
+                'xy', 'xyz', 'xym' or 'xyzm'
+
+            dt:
+                As for GeoLineString
+
+            properties:
+                As for GeoLineString
+
+        Raises:
+            ValueError: for an array that is not float64 of shape (n, d) with
+                the layout's width, or whose rows a Coordinate could not hold
+                exactly (none, non-finite longitudes or latitudes, NaN Z or M)
+        """
+        return cls._new_with_array(
+            checked_array(array, layout), layout, dt=dt, properties=properties
         )
 
     @classmethod
@@ -1803,6 +1868,18 @@ class GeoLineString(SingleShapeBase, LineLikeMixin, SimpleShapeMixin):
         # because the centroid may fall in a hole
         return o_edges[0][0][0] in self or s_edges[0][0][0] in shape
 
+    def _lon_lat_lists(self) -> Tuple[List[float], List[float]]:
+        """The vertices' longitudes and latitudes, as lists of floats"""
+        stored = self._stored_array()
+        if stored is not None:
+            return lon_lat_lists(stored[0])
+        # Slice to lon/lat; to_float() may also carry Z/M values
+        lons, lats = cast(
+            Tuple[Tuple[float, ...], Tuple[float, ...]],
+            zip(*[y.to_float()[:2] for y in self.vertices])
+        )
+        return list(lons), list(lats)
+
     def to_geo_interface(self, **kwargs):
         return {
             **self.__geo_interface__,
@@ -1907,8 +1984,13 @@ class GeoLineString(SingleShapeBase, LineLikeMixin, SimpleShapeMixin):
         """
         The vertices as a read-only float array holding exactly their
         positions (longitude, latitude, and Z when present; never M), cached.
-        None when the positions are empty or mix 2D and 3D.
+        None when the positions are empty or mix 2D and 3D. For a line that
+        stores an array, a view of it.
         """
+        stored = self._stored_array()
+        if stored is not None:
+            return position_view(*stored)
+
         def compute() -> Optional[np.ndarray]:
             array = _position_array(self.vertices)
             if array is not None:
