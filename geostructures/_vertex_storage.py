@@ -14,7 +14,8 @@ from __future__ import annotations
 
 __all__ = [
     'ArrayCoordinates', 'ArrayStorageMixin', 'checked_array', 'coords_from_array', 'layout_of',
-    'lon_lat_lists', 'position_view', 'prepare_array', 'read_geometry', 'value_rows',
+    'lon_lat_lists', 'position_view', 'prepare_array', 'read_geometry',
+    'ring_is_counter_clockwise', 'value_rows',
 ]
 
 import math
@@ -38,6 +39,10 @@ _LAYOUTS: Dict[str, Tuple[int, bool, bool]] = {
 }
 
 _VALUE_ROW = Tuple[float, float, Optional[float], Optional[float]]
+
+# Rings of at least this many rows are oriented with numpy terms; shorter ones
+# on Python floats (see ring_is_counter_clockwise)
+_NUMPY_ORIENTATION_ROWS = 170
 
 
 def _layout(layout: str) -> Tuple[int, bool, bool]:
@@ -156,6 +161,33 @@ def value_rows(array: np.ndarray, layout: str) -> List[_VALUE_ROW]:
         return [(x, y, None, m) for x, y, m in rows]
     _layout(layout)
     return [cast(_VALUE_ROW, tuple(row)) for row in rows]
+
+
+def ring_is_counter_clockwise(array: np.ndarray) -> bool:
+    """
+    geometry.is_counter_clockwise for the ring of Coordinates the rows hold,
+    decided identically: each term is the same IEEE operations on the same
+    floats, over the same edges (including the one from the last row back to
+    the first, with ensure_edge_bounds' adjustment), and the terms are added
+    by the built-in sum in the same order
+    """
+    if len(array) < _NUMPY_ORIENTATION_ROWS:
+        # numpy's fixed cost per call outweighs its speed on few rows
+        lons, lats = lon_lat_lists(array)
+        terms = []
+        for lon_a, lat_a, lon_b, lat_b in zip(lons, lats, lons[1:] + lons[:1], lats[1:] + lats[:1]):
+            if abs(lon_a - lon_b) > 180:
+                lon_b = lon_b - 360 if lon_a < 0 else lon_b + 360
+            terms.append((lon_b - lon_a) * (lat_b + lat_a))
+        return sum(terms) <= 0
+
+    starts_lon, starts_lat = array[:, 0], array[:, 1]
+    ends_lon, ends_lat = np.roll(starts_lon, -1), np.roll(starts_lat, -1)
+    crosses = np.abs(starts_lon - ends_lon) > 180
+    ends_lon = np.where(
+        crosses, np.where(starts_lon < 0, ends_lon - 360, ends_lon + 360), ends_lon
+    )
+    return sum(((ends_lon - starts_lon) * (ends_lat + starts_lat)).tolist()) <= 0
 
 
 def lon_lat_lists(array: np.ndarray) -> Tuple[List[float], List[float]]:

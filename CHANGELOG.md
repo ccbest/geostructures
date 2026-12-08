@@ -458,6 +458,22 @@ to [Semantic Versioning](https://semver.org/).
   that `Coordinate` wraps to the integer `-180`) keep their `Coordinate`
   objects as before.
 
+  Polygons read the same way do the same: a `GeoPolygon` (directly or as
+  part of a `MultiGeoPolygon`), and each of its holes, holds its outline as
+  one read-only array and builds `outline` only when it is first read. The
+  outline is closed and turned to the right hand rule exactly as the
+  constructor does it, with the same warnings. Equality, hashing, `repr`,
+  `bounds`, `has_z`, `has_m`, `copy()`, collection bounds and filtering, and
+  conversion to shapely (other than a `MultiGeoPolygon`'s own `to_shapely()`)
+  read the arrays directly. On 1,000 polygons of 5,000
+  vertices, creating every polygon went from 6.0 s to 0.41 s, memory per
+  polygon from about 640 KB to 80 KB, and `to_shapely()` of the created
+  polygons from 0.66 s to 0.06 s; on 100,000 polygons of 20 vertices,
+  creation went from 3.3 s to 1.6 s and memory per polygon from about
+  3.0 KB to 0.7 KB. As for lines, every value, hash, pickle and export is
+  unchanged, and a polygon with any ring that cannot be stored exactly keeps
+  its `Coordinate` objects.
+
 ## [0.14.0] — 2026-07-12
 
 Headline features: **round-trippable KML/KMZ + shapefile I/O**, a new
