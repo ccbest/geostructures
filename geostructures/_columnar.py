@@ -418,10 +418,12 @@ class ShapeColumns:
         """(N, 4) array of shape envelopes; see shape_envelope"""
         # Points (usually the bulk of a large collection) come straight from
         # their coordinates; everything else goes through shape_envelope
-        is_point, coords = self._points
+        is_point, lons, lats = self._points
         envelopes = np.empty((len(self._shapes), 4))
-        envelopes[:, :2] = coords - _ENVELOPE_PAD
-        envelopes[:, 2:] = coords + _ENVELOPE_PAD
+        envelopes[:, 0] = lons - _ENVELOPE_PAD
+        envelopes[:, 1] = lats - _ENVELOPE_PAD
+        envelopes[:, 2] = lons + _ENVELOPE_PAD
+        envelopes[:, 3] = lats + _ENVELOPE_PAD
         for i in np.flatnonzero(~is_point):
             envelopes[i] = shape_envelope(self._shapes[int(i)])
         return envelopes
@@ -432,11 +434,10 @@ class ShapeColumns:
         as combining each shape.bounds would give. Points come from their
         coordinate arrays; only other shapes are visited.
         """
-        is_point, coords = self._points
+        is_point, lons, lats = self._points
         all_bounds = [self._shapes[i].bounds for i in np.flatnonzero(~is_point).tolist()]
         if is_point.any():
             # Rows for other shapes hold NaN, which fmin and fmax ignore
-            lons, lats = coords[:, 0], coords[:, 1]
             all_bounds.append((
                 float(np.fmin.reduce(lons)), float(np.fmin.reduce(lats)),
                 float(np.fmax.reduce(lons)), float(np.fmax.reduce(lats)),
@@ -464,6 +465,11 @@ class ShapeColumns:
         """Whether each shape carries time information"""
         return self._times[2]
 
+    @property
+    def starts(self) -> np.ndarray:
+        """Start microseconds (zero for rows without time)"""
+        return self._times[0]
+
     def starts_at_or_after(self, dt: datetime) -> np.ndarray:
         """Rows whose start time is at or after dt. False for rows without time."""
         return (self._times[0] >= _micros(dt)) & self.has_dt
@@ -477,21 +483,25 @@ class ShapeColumns:
         return np.argsort(self._times[0], kind='stable')
 
     @cached_property
-    def _points(self) -> Tuple[np.ndarray, np.ndarray]:
+    def _points(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Whether each shape is a GeoPoint, and GeoPoint longitudes and latitudes (NaN for other shapes)"""
         if isinstance(self._shapes, LazyShapes):
             return self._shapes.point_columns()
 
-        is_point, coords = [], []
+        is_point, lons, lats = [], [], []
         for shape in self._shapes:
             if type(shape) is GeoPoint:  # pylint: disable=unidiomatic-typecheck
                 is_point.append(True)
-                coords.append((shape.coordinate.longitude, shape.coordinate.latitude))
+                lons.append(shape.coordinate.longitude)
+                lats.append(shape.coordinate.latitude)
             else:
                 is_point.append(False)
-                coords.append((math.nan, math.nan))
+                lons.append(math.nan)
+                lats.append(math.nan)
         return (
             np.array(is_point, dtype=bool),
-            np.array(coords, dtype=np.float64).reshape(len(self._shapes), 2),
+            np.array(lons, dtype=np.float64),
+            np.array(lats, dtype=np.float64),
         )
 
     @property
@@ -501,7 +511,17 @@ class ShapeColumns:
 
     @property
     def point_coords(self) -> np.ndarray:
-        """(N, 2) array of GeoPoint longitudes/latitudes (NaN for other shapes)"""
+        """(N, 2) array of GeoPoint longitudes/latitudes (NaN for other shapes), built when asked for"""
+        return np.column_stack(self._points[1:])
+
+    @property
+    def point_lats(self) -> np.ndarray:
+        """GeoPoint latitudes (NaN for other shapes)"""
+        return self._points[2]
+
+    @property
+    def point_lons(self) -> np.ndarray:
+        """GeoPoint longitudes (NaN for other shapes)"""
         return self._points[1]
 
     def take(self, idx: np.ndarray, shapes: Sequence[BaseShape]) -> 'ShapeColumns':

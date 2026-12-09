@@ -490,6 +490,20 @@ to [Semantic Versioning](https://semver.org/).
   unchanged, and a polygon with any ring that cannot be stored exactly keeps
   its `Coordinate` objects.
 
+- **`from_polars` holds its points and times as views of the frame's own
+  columns.** The longitude, latitude and time columns are brought into one
+  chunk (a no-op for a frame that already is one) and read without a copy
+  where their type allows, instead of being copied into new arrays. A time
+  column used for both the start and the end is held once, each endpoint's
+  timezone is held once rather than once per row, and a collection keeps no
+  per-row index or slot for shapes until a subset is taken or a shape is
+  created. On 11 million points read from Parquet, the memory the collection
+  adds went from 65 to 24 bytes a point (0 for a frame already in one
+  chunk), `from_polars` from 0.42 s to 0.11 s, `bounds` from 159 to 24 ms,
+  `filter_by_dt` from 215 to 75 ms, and `Track.from_polars` on rows already
+  in time order from 0.84 s to 0.10 s, as such a track is no longer
+  reordered. Every value and output is unchanged.
+
 ## [0.14.0] — 2026-07-12
 
 Headline features: **round-trippable KML/KMZ + shapefile I/O**, a new

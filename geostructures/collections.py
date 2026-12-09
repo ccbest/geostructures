@@ -324,8 +324,9 @@ class CollectionBase:
         if points_resolvable:
             point_idx = np.flatnonzero(mask & columns.is_point)
             if len(point_idx):
-                coords = columns.point_coords[point_idx]
-                inside = points_in_shape(shape, coords[:, 0], coords[:, 1])
+                inside = points_in_shape(
+                    shape, columns.point_lons[point_idx], columns.point_lats[point_idx]
+                )
                 if inside is not None:
                     mask[point_idx] = inside
                     resolved[point_idx] = True
@@ -1198,6 +1199,11 @@ class Track(CollectionBase):
         columns = ShapeColumns(shapes)
         if not columns.has_dt.all():
             raise ValueError('All track geoshapes must have an associated time value.')
+
+        starts = columns.starts
+        if len(starts) < 2 or bool((starts[1:] >= starts[:-1]).all()):
+            # Already in order, so the stable sort below would change nothing
+            return cls._from_shapes(shapes, columns)
 
         order = columns.start_order()
         ordered = shapes.take(order)
