@@ -119,7 +119,9 @@ _ENVELOPE_FUNCS: Dict[Type, Callable[..., _ENVELOPE]] = {
     GeoLineString: lambda x: _lon_lat_envelope(
         *x._lon_lat_lists()  # pylint: disable=protected-access
     ),
-    GeoPolygon: lambda x: _with_holes(x, _vertex_envelope(x.outline)),
+    GeoPolygon: lambda x: _with_holes(
+        x, _lon_lat_envelope(*x._lon_lat_lists())  # pylint: disable=protected-access
+    ),
     GeoBox: lambda x: _with_holes(x, _vertex_envelope(x.bounding_coords())),
     GeoCircle: lambda x: _with_holes(x, _cap_envelope(x.center, x.radius)),
     GeoEllipse: lambda x: _with_holes(

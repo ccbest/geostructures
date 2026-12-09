@@ -31,7 +31,7 @@ from geostructures._base import (
 from geostructures._bounds import circle_bounds, sampled_bounds
 from geostructures._vertex_storage import (
     ArrayCoordinates, ArrayStorageMixin, checked_array, lon_lat_lists, position_view,
-    value_rows,
+    ring_is_counter_clockwise, value_rows,
 )
 from geostructures.time import GEOTIME_TYPE
 from geostructures.coordinates import Coordinate
@@ -379,7 +379,7 @@ class PolygonBase(SingleShapeBase, PolygonLikeMixin, ABC):
         return f'POLYGON{zm}({bbox_str})'
 
 
-class GeoPolygon(PolygonBase, SimpleShapeMixin):
+class GeoPolygon(ArrayStorageMixin, PolygonBase, SimpleShapeMixin):
 
     """
     A Polygon, as expressed by an ordered list of Coordinates. The final Coordinate
@@ -400,7 +400,10 @@ class GeoPolygon(PolygonBase, SimpleShapeMixin):
 
     """
 
-    outline: Tuple[Coordinate, ...]
+    # A tuple of Coordinates. Polygons read from arrays (see _from_array) build
+    # it on first read; others hold it from creation
+    outline = ArrayCoordinates()
+    _coordinate_attr = 'outline'
 
     @validate_call(config={'arbitrary_types_allowed': True})
     def __init__(
@@ -438,7 +441,7 @@ class GeoPolygon(PolygonBase, SimpleShapeMixin):
 
         # Determine if self.outline matches any (forward or backward) rotation of
         # other.outline
-        if len(self.outline) != len(other.outline):
+        if self._outline_length() != other._outline_length():
             return False  # Can't match if not the same number of points
 
         if self._canonical() != other._canonical():
@@ -454,35 +457,47 @@ class GeoPolygon(PolygonBase, SimpleShapeMixin):
         return hash((self._canonical(), self.dt))
 
     def __repr__(self):
-        return f'<GeoPolygon of {len(self.outline) - 1} coordinates>'
+        return f'<GeoPolygon of {self._outline_length() - 1} coordinates>'
 
     @cached_property
     def bounds(self) -> Tuple[float, float, float, float]:
-        # Slice to lon/lat; to_float() may also carry Z/M values
-        lons, lats = cast(
-            Tuple[List[float], List[float]],
-            zip(*[y.to_float()[:2] for y in self.outline])
-        )
+        lons, lats = self._lon_lat_lists()
         return min(lons), min(lats), max(lons), max(lats)
 
     @cached_property
     def centroid(self):
         # has_z is True when *any* coordinate carries a Z value, so take the first
         # one present - the first coordinate's Z may be None
-        z = next((x.z for x in self.outline if x.z is not None), None)
+        stored = self._stored_array()
+        if stored is not None:
+            # Every row of a stored array has a Z value, or none does
+            z = float(stored[0][0, 2]) if 'z' in stored[1] else None
+        else:
+            z = next((x.z for x in self.outline if x.z is not None), None)
         return Coordinate(*polygon_centroid([self.bounding_coords()]), z=z)
 
     @property
     def has_m(self) -> bool:
+        stored = self._stored_array()
+        if stored is not None:
+            return 'm' in stored[1]
         return any(x.m is not None for x in self.outline)
 
     @property
     def has_z(self) -> bool:
+        stored = self._stored_array()
+        if stored is not None:
+            return 'z' in stored[1]
         return any(x.z is not None for x in self.outline)
 
     def _canonical(self):
         """Return rotation- & orientation-invariant tuple of (lon,lat,z?) tuples."""
-        coords = [c.to_float() for c in self.bounding_coords()[:-1]]  # drop duplicate last
+        stored = self._stored_array()
+        if stored is not None:
+            # The rows are the values of to_float(), in its order
+            coords = [tuple(row) for row in stored[0][:-1].tolist()]
+        else:
+            coords = [c.to_float() for c in self.bounding_coords()[:-1]]  # drop duplicate last
         n = len(coords)
         i0 = min(range(n), key=lambda i: coords[i])  # lexicographically min
         fwd = tuple(coords[(i0 + k) % n] for k in range(n))
@@ -568,6 +583,23 @@ class GeoPolygon(PolygonBase, SimpleShapeMixin):
     def circumscribing_circle(self) -> 'GeoCircle':
         return GeoCircle(*minimum_bounding_circle(self.outline[:-1]), dt=self.dt)
 
+    def _compute_ring_arrays(self, k: Optional[int]) -> Optional[List[np.ndarray]]:
+        stored = self._stored_array()
+        if stored is None:
+            return super()._compute_ring_arrays(k)
+
+        # Views of the stored arrays, so nothing is copied; holes are reversed,
+        # as linear_rings() reverses them
+        kwargs = {'k': k} if k is not None else {}
+        rings: List[Optional[np.ndarray]] = [position_view(*stored)]
+        for hole in self.holes:
+            hole_stored = hole._stored_array() if isinstance(hole, GeoPolygon) else None
+            rings.append(
+                position_view(*hole_stored)[::-1] if hole_stored is not None
+                else _position_array(list(reversed(hole.bounding_coords(**kwargs))))
+            )
+        return _read_only_rings(rings)
+
     def contains_coordinate(self, coord: Coordinate) -> bool:
         # First see if the point even falls inside the circumscribing rectangle
         min_lon, min_lat, max_lon, max_lat = self.bounds
@@ -589,12 +621,99 @@ class GeoPolygon(PolygonBase, SimpleShapeMixin):
         return True
 
     def copy(self):
+        stored = self._stored_array()
+        if stored is not None:
+            # Closed and oriented again, without _is_hole, as the constructor
+            # does below
+            return GeoPolygon._from_array(
+                *stored,
+                holes=self.holes,
+                dt=self.dt.copy() if self.dt else None,
+                properties=copy.deepcopy(self._properties)
+            )
         return GeoPolygon(
             list(self.outline),
             holes=self.holes,
             dt=self.dt.copy() if self.dt else None,
             properties=copy.deepcopy(self._properties)
         )
+
+    @classmethod
+    def _from_array(
+        cls,
+        array: np.ndarray,
+        layout: str,
+        holes: Optional[Sequence[PolygonLikeMixin]] = None,
+        dt: Optional[GEOTIME_TYPE] = None,
+        properties: Optional[Dict] = None,
+        _is_hole: bool = False,
+    ) -> 'GeoPolygon':
+        """
+        Creates a polygon that stores its outline as the array and builds its
+        Coordinates only when outline is first read. The outline is closed and
+        oriented exactly as the constructor closes and orients it, with the
+        same warnings. For use inside the package only.
+
+        Args:
+            array:
+                An (n, d) float64 array of the outline's vertices, its columns
+                named by layout. Values outside Coordinate's range are wrapped
+                as Coordinate wraps them. Its values are never changed: the
+                array is marked read-only, and kept when it needs no wrapping,
+                closing, reversing or copying.
+
+            layout:
+                'xy', 'xyz', 'xym' or 'xyzm'
+
+            holes, dt, properties, _is_hole:
+                As for GeoPolygon
+
+        Raises:
+            ValueError: for an array that is not float64 of shape (n, d) with
+                the layout's width, or whose rows a Coordinate could not hold
+                exactly (none, non-finite longitudes or latitudes, NaN Z or M);
+                and for holes that contain holes
+        """
+        return cls._from_stored(
+            checked_array(array, layout), layout,
+            holes=holes, dt=dt, properties=properties, _is_hole=_is_hole
+        )
+
+    @classmethod
+    def _from_stored(
+        cls,
+        stored: np.ndarray,
+        layout: str,
+        holes: Optional[Sequence[PolygonLikeMixin]] = None,
+        dt: Optional[GEOTIME_TYPE] = None,
+        properties: Optional[Dict] = None,
+        _is_hole: bool = False,
+    ) -> 'GeoPolygon':
+        """
+        _from_array, for an array prepare_array (or read_geometry) has
+        already prepared with this layout; it is not checked again
+        """
+        # Created first, so its checks run before the warnings below, as in
+        # the constructor
+        shape = cls._new_with_array(stored, layout, holes=holes, dt=dt, properties=properties)
+
+        if stored[0].tolist() != stored[-1].tolist():
+            LOGGER.warning(
+                'Polygon outlines must be self-closing; your final point will be '
+                'connected to your starting point.'
+            )
+            stored = np.concatenate([stored, stored[:1]])
+
+        if not ring_is_counter_clockwise(stored) ^ _is_hole:
+            warn_once(
+                'Polygon violates the right hand rule. Inverting coordinate '
+                'order; this warning will not repeat.'
+            )
+            stored = np.ascontiguousarray(stored[::-1])
+
+        stored.flags.writeable = False
+        shape.__dict__['_coords'] = stored
+        return shape
 
     @classmethod
     def from_geojson(
@@ -782,6 +901,23 @@ class GeoPolygon(PolygonBase, SimpleShapeMixin):
             ]
 
         return GeoPolygon(coords, holes=holes or None, dt=dt, properties=properties)
+
+    def _lon_lat_lists(self) -> Tuple[List[float], List[float]]:
+        """The outline's longitudes and latitudes, as lists of floats"""
+        stored = self._stored_array()
+        if stored is not None:
+            return lon_lat_lists(stored[0])
+        # Slice to lon/lat; to_float() may also carry Z/M values
+        lons, lats = cast(
+            Tuple[Tuple[float, ...], Tuple[float, ...]],
+            zip(*[y.to_float()[:2] for y in self.outline])
+        )
+        return list(lons), list(lats)
+
+    def _outline_length(self) -> int:
+        """The number of coordinates in the outline"""
+        stored = self._stored_array()
+        return len(stored[0]) if stored is not None else len(self.outline)
 
     def to_polygon(self, **_):
         return self

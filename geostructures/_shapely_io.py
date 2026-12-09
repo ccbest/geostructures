@@ -108,6 +108,19 @@ def _line(geometry, has_z: bool, has_m: bool, **kwargs) -> GeoLineString:
 
 
 def _polygon(geometry, has_z: bool, has_m: bool, **kwargs) -> GeoPolygon:
+    exterior = read_geometry(geometry.exterior, has_z, has_m)
+    interiors = [read_geometry(ring, has_z, has_m) for ring in geometry.interiors]
+    if exterior is not None and all(x is not None for x in interiors):
+        # read_geometry has already prepared the arrays. Holes are oriented
+        # counter-clockwise, as GeoPolygon(ring) orients them
+        array_holes = [
+            GeoPolygon._from_stored(*x)  # pylint: disable=protected-access
+            for x in interiors if x is not None
+        ]
+        return GeoPolygon._from_stored(  # pylint: disable=protected-access
+            *exterior, holes=array_holes or None, **kwargs
+        )
+
     holes = [GeoPolygon(_coordinates(ring, has_z, has_m)) for ring in geometry.interiors]
     return GeoPolygon(
         _coordinates(geometry.exterior, has_z, has_m),
