@@ -398,6 +398,24 @@ to [Semantic Versioning](https://semver.org/).
   `bounds`, `to_polars()` and the notebook display create none, and Shapely is
   needed only to export them. 25 million points read in ~0.8s. Requires the
   `polars` extra.
+- **`FeatureCollection.from_pandas(df, time_start_field, time_end_field,
+  lon_field, lat_field, crs)`**, and the same on `Track`, reads a pandas
+  `DataFrame` of points with `from_polars`' arguments. Each row becomes a
+  `GeoPoint` at its `longitude` and `latitude` columns (null, NaN or infinite
+  values raise `ValueError`), with times read as `from_geopandas` reads them
+  and every other column a property, valued as `to_dict('records')` gives it;
+  the index is not read. A `geometry` column holding shapes gives those shapes
+  back as they are; any other `geometry` column is dropped. Column names must
+  be unique. The frame is held as it is: float64 coordinates and microsecond
+  time columns without missing values are read without a copy, the other
+  columns share the frame's memory, and a subset (a filter, a slice, a `Track`
+  put in time order) takes its rows from the frame, the points and the times
+  together. Points are created only as they are accessed: reading, filtering
+  and `bounds` create none. Under pandas 2 without copy-on-write (its
+  default), a later in-place write to the frame given is also seen in the
+  collection's properties, as in any pandas view of that frame; under pandas
+  3, or with copy-on-write on, the two stay independent. Needs pandas only,
+  not geopandas or Shapely; requires the `df` extra.
 - **`crs=` on `from_shapely`, `from_polars`, `from_geopandas`, `to_shapely` and
   `to_geopandas`**, on `FeatureCollection` and `Track`. geostructures still
   works in WGS84 throughout; the keyword says what CRS the coordinates are in
