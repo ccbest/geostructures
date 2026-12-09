@@ -397,6 +397,7 @@ def test_lazy_shapes_take_shares_created_shapes():
     assert lazy.created().tolist() == [False, True]
     assert lazy[-1] is lazy[1]
     assert list(lazy[1:]) == [lazy[1]]
+    assert list(lazy.take(np.array([False, True]))) == [lazy[1]]
 
 
 def test_shapes_to_shapely_empty():
