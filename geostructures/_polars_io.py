@@ -140,16 +140,34 @@ def collection_to_html(class_name: str, shapes: Sequence[BaseShape]) -> str:
     return f'<p>{html.escape(header)}</p>\n{table}'
 
 
+def _one_chunk(column: Any) -> Any:
+    """A column in one chunk, so numpy can read it without a copy where its type allows"""
+    return column.rechunk() if column.n_chunks() > 1 else column
+
+
+def _coordinates(pl: Any, column: Any) -> Tuple[np.ndarray, Optional[Any]]:
+    """
+    A coordinate column as float64, and the Series that array is a view of
+    (None where it had to be copied: missing values, another numeric type)
+    """
+    column = _one_chunk(column.cast(pl.Float64))
+    if column.null_count():
+        # Missing values become NaN, which LazyPoints rejects
+        return column.to_numpy(), None
+    return column.to_numpy(allow_copy=False), column
+
+
 def _time_endpoints(pl: Any, frame: Any, field: str):
     """
     Microseconds, presence, and timezone of each row's value for a time
-    field, as CollectionBase.from_geopandas reads them
+    field, as CollectionBase.from_geopandas reads them, and the Series the
+    microseconds are a view of (if they are one). Presence is None when every
+    row has a value, and the timezone is one zone for a datetime column (see
+    _TimeColumns.from_endpoints).
     """
     n = len(frame)
-    micros, present = np.zeros(n, dtype=np.int64), np.zeros(n, dtype=bool)
-    tzs = np.full(n, None, dtype=object)
     if field not in frame.columns:
-        return micros, present, tzs
+        return np.zeros(n, dtype=np.int64), np.zeros(n, dtype=bool), None, None
 
     column = frame.get_column(field)
     if isinstance(column.dtype, pl.Datetime):
@@ -161,17 +179,21 @@ def _time_endpoints(pl: Any, frame: Any, field: str):
             )
         # Polars stores zoned datetimes as UTC microseconds (once cast to
         # microseconds), and gives them back with a ZoneInfo
-        present = column.is_not_null().to_numpy()
-        micros = column.dt.cast_time_unit('us').to_physical().fill_null(0).to_numpy()
-        tzs[:] = ZoneInfo(tz_name) if tz_name is not None else timezone.utc
-        return micros, present, tzs
+        tz = ZoneInfo(tz_name) if tz_name is not None else timezone.utc
+        column = _one_chunk(column.dt.cast_time_unit('us'))
+        if column.null_count():
+            present = column.is_not_null().to_numpy()
+            return column.to_physical().fill_null(0).to_numpy(), present, tz, None
+        return column.to_physical().to_numpy(allow_copy=False), None, tz, column
 
     # Anything other than a datetime (missing values, strings) is treated as absent
+    micros, present = np.zeros(n, dtype=np.int64), np.zeros(n, dtype=bool)
+    tzs = np.full(n, None, dtype=object)
     for i, value in enumerate(column.to_list()):
         if isinstance(value, datetime):
             micros[i], tzs[i] = _endpoint(default_to_zulu(value))
             present[i] = True
-    return micros, present, tzs
+    return micros, present, tzs, None
 
 
 def shapes_from_polars(
@@ -184,6 +206,10 @@ def shapes_from_polars(
 ) -> Union[List[BaseShape], LazyPoints]:
     """
     Read shapes from a Polars frame. See CollectionBase.from_polars.
+
+    The points' longitudes, latitudes and times are held as numpy views of the
+    frame's own columns (each brought into one chunk first) wherever the
+    column's type allows; the frame's other columns are kept as they are.
 
     Args:
         df:
@@ -235,18 +261,31 @@ def shapes_from_polars(
             f'(or a geometry column of shapes); missing {", ".join(map(repr, missing))}'
         )
 
-    # Missing values become NaN, which LazyPoints rejects
-    lons = df.get_column(lon_field).cast(pl.Float64).to_numpy()
-    lats = df.get_column(lat_field).cast(pl.Float64).to_numpy()
+    series: Dict[str, Any] = {}
+    lons, lon_series = _coordinates(pl, df.get_column(lon_field))
+    lats, lat_series = _coordinates(pl, df.get_column(lat_field))
     if not wgs84:
         lons, lats = project_xy(lons, lats, crs, WGS84)
-    times = _TimeColumns.from_endpoints(
-        *_time_endpoints(pl, df, time_start_field), *_time_endpoints(pl, df, time_end_field)
-    )
+    else:
+        series.update({lon_field: lon_series, lat_field: lat_series})
+
+    start = _time_endpoints(pl, df, time_start_field)
+    # One column for both endpoints is read once, so the store holds it once
+    end = start if time_end_field == time_start_field else _time_endpoints(pl, df, time_end_field)
+    series.update({time_start_field: start[3], time_end_field: end[3]})
+    times = _TimeColumns.from_endpoints(*start[:3], *end[:3])
+
     properties = df.drop(
         [x for x in (lon_field, lat_field, time_start_field, time_end_field) if x in df.columns]
     )
-    return LazyPoints(lons, lats, times, _FrameRows(properties, len(df)))
+    columns = {
+        'longitude': lon_field, 'latitude': lat_field,
+        'datetime_start': time_start_field, 'datetime_end': time_end_field,
+    }
+    return LazyPoints(
+        lons, lats, times, _FrameRows(properties, len(df)),
+        columns, {k: v for k, v in series.items() if v is not None},
+    )
 
 
 def shapes_to_polars(

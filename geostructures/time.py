@@ -370,28 +370,118 @@ class TimeInterval:
 GEOTIME_TYPE = Union[datetime, TimeInterval]
 
 
-class _TimeColumns:
+class _Zones:
     """
-    Row-aligned arrays of the TimeInterval each of a sequence of shapes carries:
-    start and end microseconds, whether the row has a time at all, and each
-    endpoint's timezone.
+    One endpoint's timezone for each row of a time store: held once when every
+    row shares it, otherwise as a small integer code per row into a tuple of
+    the distinct zones. Zones are told apart by identity, so a row gives back
+    the very object it was stored with.
     """
 
-    __slots__ = ('starts', 'ends', 'has_dt', 'start_tz', 'end_tz')
+    __slots__ = ('zone', 'codes', 'zones')
+
+    def __init__(
+        self,
+        zone: Optional[tzinfo] = None,
+        codes: Optional[np.ndarray] = None,
+        zones: Tuple[Optional[tzinfo], ...] = (),
+    ):
+        self.zone, self.codes, self.zones = zone, codes, zones
+
+    @classmethod
+    def from_rows(cls, tzs: np.ndarray) -> _Zones:
+        """Compact an object array holding each row's timezone (None where a row has none)"""
+        objects = tzs.tolist()
+        distinct = list({id(x): x for x in objects}.values())
+        if len(distinct) <= 1:
+            return cls(distinct[0] if distinct else None)
+
+        index = {id(x): i for i, x in enumerate(distinct)}
+        dtype = np.uint8 if len(distinct) <= 256 else np.uint32
+        codes = np.fromiter((index[id(x)] for x in objects), dtype=dtype, count=len(objects))
+        return cls(codes=codes, zones=tuple(distinct))
+
+    @property
+    def shared(self) -> bool:
+        """Whether every row has the same zone"""
+        return self.codes is None
+
+    def at(self, row: int) -> Optional[tzinfo]:
+        """The zone of a row"""
+        if self.codes is None:
+            return self.zone
+        return self.zones[int(self.codes[row])]
+
+    def pick(self, use_self: np.ndarray, other: _Zones) -> _Zones:
+        """Each row's zone from self where use_self is True, otherwise from other"""
+        if self.codes is None and other.codes is None and self.zone is other.zone:
+            return self
+        zones = tuple(dict.fromkeys(
+            (self.zones if self.codes is not None else (self.zone,))
+            + (other.zones if other.codes is not None else (other.zone,))
+        ))
+        index = {id(x): i for i, x in enumerate(zones)}
+
+        def _codes(z: _Zones) -> np.ndarray:
+            if z.codes is None:
+                return np.full(len(use_self), index[id(z.zone)], dtype=np.uint32)
+            remap = np.array([index[id(x)] for x in z.zones], dtype=np.uint32)
+            return remap[z.codes]
+
+        codes = np.where(use_self, _codes(self), _codes(other))
+        return _Zones(codes=codes.astype(np.uint8 if len(zones) <= 256 else np.uint32), zones=zones)
+
+    def take(self, idx: np.ndarray) -> _Zones:
+        if self.codes is None:
+            return self
+        return _Zones(codes=self.codes[idx], zones=self.zones)
+
+
+def _zones(tz: Union[np.ndarray, tzinfo, None]) -> _Zones:
+    """An endpoint's zones from a per-row object array, or one zone for every row"""
+    if isinstance(tz, np.ndarray):
+        return _Zones.from_rows(tz)
+    return _Zones(tz)
+
+
+def _all(mask: np.ndarray) -> bool:
+    return bool(mask.all()) if len(mask) else True
+
+
+class _TimeColumns:
+    """
+    Row-aligned time for a sequence of shapes: start and end microseconds,
+    whether each row has a time at all, and each endpoint's timezone.
+
+    Held as small as the rows allow: the end is the very same array as the
+    start when every row's start and end are equal sources (e.g. one time
+    column), "has a time" is a mask only when some row has none, and each
+    endpoint's timezone is held once when every row shares it (see _Zones).
+    Rows without a time hold 0 in starts and ends.
+    """
+
+    __slots__ = ('starts', 'ends', '_has', '_start_zones', '_end_zones')
 
     def __init__(
         self,
         starts: np.ndarray,
         ends: np.ndarray,
-        has_dt: np.ndarray,
-        start_tz: np.ndarray,
-        end_tz: np.ndarray,
+        has: Optional[np.ndarray],
+        start_zones: _Zones,
+        end_zones: _Zones,
     ):
-        self.starts, self.ends, self.has_dt = starts, ends, has_dt
-        self.start_tz, self.end_tz = start_tz, end_tz
+        self.starts, self.ends, self._has = starts, ends, has
+        self._start_zones, self._end_zones = start_zones, end_zones
 
     def __len__(self) -> int:
         return len(self.starts)
+
+    @property
+    def has_dt(self) -> np.ndarray:
+        """Whether each row has a time"""
+        if self._has is None:
+            return np.ones(len(self.starts), dtype=bool)
+        return self._has
 
     @classmethod
     def from_intervals(cls, dts: Sequence[Optional[TimeInterval]]) -> _TimeColumns:
@@ -407,48 +497,93 @@ class _TimeColumns:
         end_tz[idx] = [dt._end_tz for dt in timed]  # type: ignore[union-attr]
         has_dt = np.zeros(n, dtype=bool)
         has_dt[idx] = True
-        return cls(starts, ends, has_dt, start_tz, end_tz)
+        return cls(
+            starts, ends, None if _all(has_dt) else has_dt, _zones(start_tz), _zones(end_tz)
+        )
 
     @classmethod
     def from_endpoints(
         cls,
         starts: np.ndarray,
-        has_start: np.ndarray,
-        start_tz: np.ndarray,
+        has_start: Optional[np.ndarray],
+        start_tz: Union[np.ndarray, tzinfo, None],
         ends: np.ndarray,
-        has_end: np.ndarray,
-        end_tz: np.ndarray,
+        has_end: Optional[np.ndarray],
+        end_tz: Union[np.ndarray, tzinfo, None],
     ) -> _TimeColumns:
         """
         Combine separately-recorded start and end times, either of which may
         be missing. A row with only one endpoint becomes an instant at it.
         Raises ValueError where an end precedes its start, as TimeInterval does.
+
+        Each presence mask may be None, meaning every row has that endpoint,
+        and each timezone may be an object array holding a zone per row, or
+        one zone for every row. Arrays are kept as given where no row needs
+        filling from the other endpoint, so a view of a source column stays a
+        view; passing the same array (and mask) for both endpoints keeps one.
         """
-        both = has_start & has_end
-        if (ends[both] < starts[both]).any():
-            row = np.flatnonzero(both & (ends < starts))[0]
-            raise ValueError(
-                f'end date {_to_datetime(int(ends[row]), end_tz[row])} must not be less '
-                f'than start date {_to_datetime(int(starts[row]), start_tz[row])}'
-            )
+        # An endpoint no row has is the other endpoint, as from_endpoints
+        # fills it row by row; sharing it keeps one array
+        if has_end is not None and len(has_end) and not has_end.any():
+            ends, has_end, end_tz = starts, has_start, start_tz
+        elif has_start is not None and len(has_start) and not has_start.any():
+            starts, has_start, start_tz = ends, has_end, end_tz
+
+        all_start = has_start is None or _all(has_start)
+        all_end = has_end is None or _all(has_end)
+        start_zones, end_zones = _zones(start_tz), _zones(end_tz)
+        same = ends is starts and (has_end is has_start or (all_start and all_end))
+
+        start_mask = np.ones(len(starts), dtype=bool) if has_start is None else has_start
+        end_mask = np.ones(len(ends), dtype=bool) if has_end is None else has_end
+        if not same:
+            late = ends < starts
+            if not all_start:
+                late &= start_mask
+            if not all_end:
+                late &= end_mask
+            if late.any():
+                row = int(np.flatnonzero(late)[0])
+                raise ValueError(
+                    f'end date {_to_datetime(int(ends[row]), end_zones.at(row) or _UTC)} must not '
+                    f'be less than start date {_to_datetime(int(starts[row]), start_zones.at(row) or _UTC)}'
+                )
+
+        if all_start and all_end:
+            return cls(starts, starts if same else ends, None, start_zones, end_zones)
+
+        new_starts = starts if all_start else np.where(start_mask, starts, ends)
+        new_ends = new_starts if same else (ends if all_end else np.where(end_mask, ends, starts))
+        has = start_mask | end_mask
         return cls(
-            np.where(has_start, starts, ends),
-            np.where(has_end, ends, starts),
-            has_start | has_end,
-            np.where(has_start, start_tz, end_tz),
-            np.where(has_end, end_tz, start_tz),
+            new_starts,
+            new_ends,
+            None if _all(has) else has,
+            start_zones if all_start else start_zones.pick(start_mask, end_zones),
+            end_zones if all_end else end_zones.pick(end_mask, start_zones),
         )
 
+    @classmethod
+    def untimed(cls, n: int) -> _TimeColumns:
+        """n rows, none with a time"""
+        zeros = np.zeros(n, dtype=np.int64)
+        return cls(zeros, zeros, np.zeros(n, dtype=bool), _Zones(), _Zones())
+
     def take(self, idx: np.ndarray) -> _TimeColumns:
+        starts = self.starts[idx]
         return _TimeColumns(
-            self.starts[idx], self.ends[idx], self.has_dt[idx],
-            self.start_tz[idx], self.end_tz[idx]
+            starts,
+            starts if self.ends is self.starts else self.ends[idx],
+            None if self._has is None else self._has[idx],
+            self._start_zones.take(idx),
+            self._end_zones.take(idx),
         )
 
     def interval(self, row: int) -> Optional[TimeInterval]:
         """The TimeInterval for a row, or None if it has no time"""
-        if not self.has_dt[row]:
+        if self._has is not None and not self._has[row]:
             return None
         return TimeInterval._from_micros(  # pylint: disable=protected-access
-            int(self.starts[row]), int(self.ends[row]), self.start_tz[row], self.end_tz[row]
+            int(self.starts[row]), int(self.ends[row]),
+            self._start_zones.at(row), self._end_zones.at(row),  # type: ignore[arg-type]
         )
