@@ -398,6 +398,22 @@ to [Semantic Versioning](https://semver.org/).
   `bounds`, `to_polars()` and the notebook display create none, and Shapely is
   needed only to export them. 25 million points read in ~0.8s. Requires the
   `polars` extra.
+- **`crs=` on `from_shapely`, `from_polars`, `from_geopandas`, `to_shapely` and
+  `to_geopandas`**, on `FeatureCollection` and `Track`. geostructures still
+  works in WGS84 throughout; the keyword says what CRS the coordinates are in
+  outside it. On the way in, the source's coordinates are taken to be in `crs`
+  and are projected to WGS84 as they are read (for `from_polars`, the
+  longitude and latitude columns then hold x and y, e.g. easting and
+  northing); reading stays lazy and creates no shapes. On the way out, the
+  returned geometries are projected to `crs`, and `to_geopandas` labels the
+  frame with it. A GeoDataFrame's own CRS takes precedence: `crs` is used only
+  for a frame that has none. Only x and y are projected; Z and M values pass
+  through, and curved shapes are outlined in WGS84 before their vertices are
+  projected. A whole collection is projected in one pyproj call. A point that
+  projects to NaN or infinity raises `ValueError` naming the CRS. The default,
+  `None`, means WGS84, and with it (or `'EPSG:4326'`) every method returns
+  exactly what it did before and does not need pyproj; any other value needs
+  the `proj` extra.
 - **`shape.contains_coordinates(lons, lats)`** tests many coordinates at once
   and returns a numpy boolean array, one value per pair, so a frame of points
   can be filtered by a shape without creating a `Coordinate` per row:

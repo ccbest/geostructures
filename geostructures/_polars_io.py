@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 from geostructures._base import BaseShape
+from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._shapely_io import LazyPoints, LazyShapes
 from geostructures.time import _endpoint, _TimeColumns
 from geostructures.utils.conditional_imports import import_optional
@@ -179,6 +180,7 @@ def shapes_from_polars(
     time_end_field: str = 'datetime_end',
     lon_field: str = 'longitude',
     lat_field: str = 'latitude',
+    crs: Optional[str] = None,
 ) -> Union[List[BaseShape], LazyPoints]:
     """
     Read shapes from a Polars frame. See CollectionBase.from_polars.
@@ -199,10 +201,16 @@ def shapes_from_polars(
         lat_field: (Default 'latitude')
             The column holding each point's latitude
 
+        crs: (Optional)
+            The CRS of the longitude and latitude columns, projected to WGS84
+            as they're read. Not applied to a 'geometry' column of shapes.
+            Defaults to None, meaning WGS84.
+
     Returns:
         The shapes held in a 'geometry' column of shapes, as a list; otherwise
         a LazyPoints with one point per row
     """
+    wgs84 = is_wgs84(crs)
     import_optional('polars')
     import polars as pl
 
@@ -230,6 +238,8 @@ def shapes_from_polars(
     # Missing values become NaN, which LazyPoints rejects
     lons = df.get_column(lon_field).cast(pl.Float64).to_numpy()
     lats = df.get_column(lat_field).cast(pl.Float64).to_numpy()
+    if not wgs84:
+        lons, lats = project_xy(lons, lats, crs, WGS84)
     times = _TimeColumns.from_endpoints(
         *_time_endpoints(pl, df, time_start_field), *_time_endpoints(pl, df, time_end_field)
     )
