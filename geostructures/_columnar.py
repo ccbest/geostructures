@@ -26,7 +26,7 @@ from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, Mul
 from geostructures.structures import (
     GeoBox, GeoCircle, GeoEllipse, GeoLineString, GeoPoint, GeoPolygon, GeoRing
 )
-from geostructures._shapely_io import LazyShapes
+from geostructures._shapely_io import LazyPoints, LazyShapes
 from geostructures.time import TimeInterval, _endpoint, _TimeColumns
 
 
@@ -532,6 +532,10 @@ class ShapeColumns:
         new = ShapeColumns(shapes)
         if 'envelopes' in self.__dict__:
             new.__dict__['envelopes'] = self.envelopes[idx]
+        if isinstance(shapes, LazyPoints):
+            # Its own stores already hold these rows' times and coordinates,
+            # and are read without a copy; taking them again would duplicate them
+            return new
         if '_times' in self.__dict__:
             starts, ends, has_dt = self._times
             new.__dict__['_times'] = starts[idx], ends[idx], has_dt[idx]

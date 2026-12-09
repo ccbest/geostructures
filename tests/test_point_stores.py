@@ -286,7 +286,9 @@ def test_from_polars_parts_stay_matched():
         i = int(point.properties['name'][1:])
         assert point.coordinate.longitude == i - 70.0 and point.coordinate.latitude == i / 10 + 30.0
         assert point.dt.start == T0 + timedelta(hours=i) and point.properties['speed'] == i * 2
-    assert fcol._shapes.created().sum() == len(out)  # pylint: disable=protected-access
+    # A subset holds its own rows (phase 1.3), so the parent created none
+    assert out._shapes.created().sum() == len(out)  # pylint: disable=protected-access
+    assert fcol._shapes.created().sum() == 0  # pylint: disable=protected-access
 
 
 def test_track_already_in_order_is_not_reordered():
@@ -295,7 +297,9 @@ def test_track_already_in_order_is_not_reordered():
 
     reversed_frame = _frame().reverse()
     track = Track.from_polars(reversed_frame)
-    assert track._shapes._rows.tolist() == [5, 4, 3, 2, 1, 0]  # pylint: disable=protected-access
+    # Reordered by taking every part in time order (phase 1.3), not by an index
+    assert track._shapes._rows is None  # pylint: disable=protected-access
+    assert track._shapes._source.properties.frame['name'].to_list() == [f'p{i}' for i in range(6)]  # pylint: disable=protected-access
     assert [x.properties['name'] for x in track] == [f'p{i}' for i in range(6)]
 
     single = Track.from_polars(_frame(1))

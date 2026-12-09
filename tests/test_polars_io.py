@@ -591,10 +591,12 @@ def test_from_polars_modify_pickle_and_slice():
         restored = pickle.loads(pickle.dumps(col))
         assert isinstance(restored._shapes, LazyPoints) and restored._shapes.created().sum() == 0
         _same_points(list(restored), list(reference))
+        made = col._shapes[10]
         sliced = col._shapes[10:20]
         assert isinstance(sliced, LazyPoints)
         _same_points(list(sliced), list(reference)[10:20])
-        assert sliced[0] is col._shapes[10]
+        # A slice carries over the shapes its rows already had
+        assert sliced[0] is made
 
         existing = col[7]
         col.append(extra)

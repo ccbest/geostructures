@@ -1141,6 +1141,13 @@ def test_collection_concatenation_reuses_columns():
     _assert_columns_fresh(combined)
     _assert_columns_fresh(a + points[4])
 
+    # Only the groups already derived are carried over
+    partial = FeatureCollection(points[:3])
+    _ = partial._columns.envelopes
+    combined = partial + b
+    assert '_times' not in combined._columns.__dict__
+    _assert_columns_fresh(combined)
+
     track = _warm(Track(points[:3])) + Track(points[3:])
     assert track.geoshapes == tuple(reversed(points))
     _assert_columns_fresh(track)

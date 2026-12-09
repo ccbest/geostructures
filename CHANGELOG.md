@@ -504,6 +504,30 @@ to [Semantic Versioning](https://semver.org/).
   in time order from 0.84 s to 0.10 s, as such a track is no longer
   reordered. Every value and output is unchanged.
 
+- **A collection read by `from_polars` keeps its data, points and times
+  matched by position, and a `LazyFrame` stays lazy.** A subset (a filter, a
+  slice, a `Track` put in time order) takes its rows from the frame, the
+  points and the times together, instead of keeping an index into the
+  collection it came from. A `LazyFrame` is now run only for the longitude,
+  latitude and time columns; its other columns stay in the plan, subsets are
+  added to the plan, and nothing more is run until a shape's properties are
+  needed (indexing, iterating, `to_polars`, the notebook display, the other
+  exports). `len`, `bounds` and the filters never run it. One visible
+  difference for a `LazyFrame`: an error in the part of its plan not yet run
+  now surfaces when its properties are first read, not in `from_polars`. When
+  the plan is run, its longitude and latitude columns are read again and
+  compared with the stored points, and a `ValueError` is raised if they
+  differ, since a plan can give its rows back in another order on a later run
+  (`unique`, `group_by` or a join without `maintain_order`) and data would
+  otherwise be attached to the wrong point. A subset carries over the shapes
+  its rows already had, but a shape created from a subset is no longer shared
+  with the collection it came from (they are equal, not the same object). On
+  11 million points from Parquet, `from_polars` on a `LazyFrame` went from
+  0.32 s to 0.13 s; on a `DataFrame`, `filter_by_dt` keeping a third of the
+  rows went from 92 to 196 ms and `Track.from_polars` on unsorted rows from
+  1.26 s to 2.24 s, the cost of taking the frame's rows. Every value and
+  output is unchanged.
+
 ## [0.14.0] — 2026-07-12
 
 Headline features: **round-trippable KML/KMZ + shapefile I/O**, a new

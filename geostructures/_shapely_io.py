@@ -9,7 +9,10 @@ WKT text, which GEOS doesn't always write precisely enough to round-trip a
 float.
 """
 
-__all__ = ['LazyPoints', 'LazyShapes', 'as_geometry_array', 'shape_from_shapely', 'shapes_to_shapely']
+__all__ = [
+    'LazyPoints', 'LazyShapes', 'as_geometry_array', 'shape_from_shapely', 'shapes_to_shapely',
+    'stored_coordinates',
+]
 
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union, cast
 
@@ -184,6 +187,42 @@ def _in_coordinate_range(coords: np.ndarray) -> np.ndarray:
 def _lon_lat_in_range(lons: np.ndarray, lats: np.ndarray) -> np.ndarray:
     """Pairs that Coordinate would store unchanged"""
     return (-180 <= lons) & (lons < 180) & (-90 <= lats) & (lats <= 90)
+
+
+def stored_coordinates(
+    longitudes: Any, latitudes: Any
+) -> Tuple[np.ndarray, np.ndarray, bool]:
+    """
+    Longitudes and latitudes as float64 arrays holding what Coordinate would
+    store, and whether they had to be copied to get there. Arrays are kept as
+    given (so a view of a source column stays one) unless a value is outside
+    Coordinate's range; then both are copied and those values wrapped.
+    Raises ValueError for a missing, NaN or infinite value.
+    """
+    lons = np.asarray(longitudes, dtype=np.float64)
+    lats = np.asarray(latitudes, dtype=np.float64)
+    if lons.ndim != 1 or lats.shape != lons.shape:
+        raise ValueError('Expected one longitude and one latitude per point')
+    if not (np.isfinite(lons).all() and np.isfinite(lats).all()):
+        raise ValueError('Longitudes and latitudes may not be missing, NaN or infinite')
+
+    wrap = np.flatnonzero(~_lon_lat_in_range(lons, lats)).tolist()
+    if not wrap:
+        return lons, lats, False
+
+    lons, lats = lons.copy(), lats.copy()
+    for i in wrap:
+        coordinate = Coordinate(float(lons[i]), float(lats[i]))
+        lons[i], lats[i] = coordinate.longitude, coordinate.latitude
+    return lons, lats, True
+
+
+def _carried_shapes(shapes: Dict[int, BaseShape], idx: np.ndarray) -> Dict[int, BaseShape]:
+    """The shapes already created for the rows idx takes, keyed by their new positions"""
+    if not shapes:
+        return {}
+    made = np.fromiter(shapes, dtype=np.intp, count=len(shapes))
+    return {int(i): shapes[int(idx[i])] for i in np.flatnonzero(np.isin(idx, made))}
 
 
 class _Source:  # pylint: disable=too-few-public-methods
@@ -385,6 +424,10 @@ class LazyPoints(LazyShapes):
     latitudes. Behaves as LazyShapes does, but needs shapely only to export
     (see geometries).
 
+    Its three parts (properties, coordinates and times) are matched by
+    position: row i of each belongs to point i. A subset (take) takes its rows
+    from all three, so it never keeps an index into its parent.
+
     The two arrays are kept as given (so a view of a source column stays one)
     unless a value is outside Coordinate's range, when they are copied and
     those values wrapped as Coordinate would store them.
@@ -402,6 +445,10 @@ class LazyPoints(LazyShapes):
         properties: (Optional)
             The properties to construct each point with, indexed by row. Kept
             as given, so may build each row's dict only when it's asked for.
+            An object with a take(idx) method (a frame's rows) takes a
+            subset's rows with it; a plain sequence is taken row by row. One
+            with a match_points(lons, lats) method is given the stored
+            coordinates, to check against the rows it reads later.
 
         columns: (Optional)
             For points read from a frame: the source column of each role
@@ -420,36 +467,32 @@ class LazyPoints(LazyShapes):
         columns: Optional[Dict[str, str]] = None,
         series: Optional[Dict[str, Any]] = None,
     ):
-        lons = np.asarray(longitudes, dtype=np.float64)
-        lats = np.asarray(latitudes, dtype=np.float64)
-        if lons.ndim != 1 or lats.shape != lons.shape:
-            raise ValueError('Expected one longitude and one latitude per point')
-        if not (np.isfinite(lons).all() and np.isfinite(lats).all()):
-            raise ValueError('Longitudes and latitudes may not be missing, NaN or infinite')
-
         # Store what Coordinate would; it wraps values outside its range
-        wrap = np.flatnonzero(~_lon_lat_in_range(lons, lats)).tolist()
-        if wrap:
-            lons, lats = lons.copy(), lats.copy()
-            if series and columns:
-                # The coordinate stores are no longer views of those columns
-                series = {
-                    k: v for k, v in series.items()
-                    if k not in (columns.get('longitude'), columns.get('latitude'))
-                }
-            for i in wrap:
-                coordinate = Coordinate(float(lons[i]), float(lats[i]))
-                lons[i], lats[i] = coordinate.longitude, coordinate.latitude
+        lons, lats, wrapped = stored_coordinates(longitudes, latitudes)
+        if wrapped and series and columns:
+            # The coordinate stores are no longer views of those columns
+            series = {
+                k: v for k, v in series.items()
+                if k not in (columns.get('longitude'), columns.get('latitude'))
+            }
 
         n = len(lons)
-        self._source = _Source(
-            (lons, lats),
-            times if times is not None else _TimeColumns.untimed(n),
-            properties if properties is not None else [None] * n,
-            columns,
-            series,
+        self._set_source(
+            _Source(
+                (lons, lats),
+                times if times is not None else _TimeColumns.untimed(n),
+                properties if properties is not None else [None] * n,
+                columns,
+                series,
+            ),
+            n,
         )
-        self._rows, self._n = None, n
+
+    def _set_source(self, source: _Source, n: int) -> None:
+        self._source, self._rows, self._n = source, None, n
+        match = getattr(source.properties, 'match_points', None)
+        if match is not None:
+            match(*source.geometries)
 
     def _shape(self, row: int) -> BaseShape:
         source = self._source
@@ -463,6 +506,38 @@ class LazyPoints(LazyShapes):
             )
             source.shapes[row] = shape
         return shape
+
+    def take(self, idx: np.ndarray) -> 'LazyPoints':
+        """
+        A subset of these points: the rows idx selects, in its order, taken
+        from the properties, the coordinates and the times alike. Shapes
+        already created for those rows are carried over. Taking every row in
+        order shares this object's parts rather than copying them.
+        """
+        idx = np.asarray(idx)
+        if idx.dtype == bool:
+            idx = np.flatnonzero(idx)
+        idx = idx.astype(np.intp, copy=False)
+
+        source = self._source
+        new = type(self).__new__(type(self))
+        n = len(idx)
+        if n == self._n and bool((idx == np.arange(n)).all()):
+            new._set_source(source, n)
+            return new
+
+        lons, lats = source.geometries
+        properties = source.properties
+        take = getattr(properties, 'take', None)
+        new_source = _Source(
+            (lons[idx], lats[idx]),
+            source.times.take(idx),
+            take(idx) if take is not None else [properties[i] for i in idx.tolist()],
+            source.columns,
+        )
+        new_source.shapes = _carried_shapes(source.shapes, idx)
+        new._set_source(new_source, n)
+        return new
 
     @property
     def geometries(self) -> np.ndarray:
