@@ -23,6 +23,7 @@ from geostructures._base import (
     PolygonLikeMixin, PointLikeMixin, LineLikeMixin, MultiShapeBase, BaseShape,
     _cached_property_names
 )
+from geostructures._crs import WGS84, is_wgs84, project_geometries
 from geostructures._columnar import ShapeColumns, points_in_shape, shape_envelope
 from geostructures._geometry import convex_hull
 from geostructures._polars_io import collection_to_html, shapes_from_polars, shapes_to_polars
@@ -512,6 +513,7 @@ class CollectionBase:
         df,
         time_start_field: str = 'datetime_start',
         time_end_field: str = 'datetime_end',
+        crs: Optional[str] = None,
     ):
         """
         Creates a Track or FeatureCollection from a geopandas dataframe.
@@ -530,10 +532,16 @@ class CollectionBase:
                 The field name for the end time. If a start time is present
                 but an end time is not, this value will default to the
                 start time.
+            crs: (Optional)
+                The CRS of the dataframe's geometries, used only when the
+                dataframe has no CRS of its own (a dataframe's own CRS takes
+                precedence), e.g. 'EPSG:3857'. The geometries are projected
+                to WGS84 as they are read. Defaults to None, meaning WGS84.
 
         Returns:
             An object of this class's type
         """
+        wgs84 = is_wgs84(crs)
         import_optional('geopandas')
         import geopandas as gpd
         import_optional('pandas')
@@ -545,6 +553,8 @@ class CollectionBase:
 
         df = cast(gpd.GeoDataFrame, df)
         geometries = as_geometry_array(df.geometry.values)
+        if df.crs is None and not wgs84:
+            geometries = project_geometries(geometries, crs, WGS84)
         attributes = pd.DataFrame(df.drop(columns=df.geometry.name))
         n = len(df)
 
@@ -597,6 +607,7 @@ class CollectionBase:
         time_end_field: str = 'datetime_end',
         lon_field: str = 'longitude',
         lat_field: str = 'latitude',
+        crs: Optional[str] = None,
     ):
         """
         Creates a Track or FeatureCollection from a Polars frame. A 'geometry'
@@ -620,11 +631,20 @@ class CollectionBase:
                 The field name for each point's longitude
             lat_field:
                 The field name for each point's latitude
+            crs: (Optional)
+                The CRS of the longitude and latitude columns, which then
+                hold each point's x and y in that CRS (for a projected CRS,
+                easting and northing), e.g. 'EPSG:3857'. They are projected
+                to WGS84 as they are read. Shapes in a 'geometry' column are
+                already WGS84 and are not projected. Defaults to None,
+                meaning WGS84.
 
         Returns:
             An object of this class's type
         """
-        shapes = shapes_from_polars(df, time_start_field, time_end_field, lon_field, lat_field)
+        shapes = shapes_from_polars(
+            df, time_start_field, time_end_field, lon_field, lat_field, crs
+        )
         if isinstance(shapes, LazyShapes):
             return cls._from_lazy(shapes)
         return cls(shapes)
@@ -732,7 +752,7 @@ class CollectionBase:
         return cls(shapes)
 
     @classmethod
-    def from_shapely(cls, geometry_collection):
+    def from_shapely(cls, geometry_collection, crs: Optional[str] = None):
         """
         Creates a collection from shapely geometries. Shapes are created from
         the geometries as they're accessed; see CollectionBase.
@@ -741,11 +761,19 @@ class CollectionBase:
             geometry_collection:
                 A shapely GeometryCollection, or any sequence (e.g. a numpy
                 array or GeoSeries) of shapely geometries
+            crs: (Optional)
+                The CRS of the geometries' coordinates, e.g. 'EPSG:3857'.
+                They are projected to WGS84 as they are read. Defaults to
+                None, meaning WGS84.
 
         Returns:
             An object of this class's type
         """
-        return cls._from_lazy(LazyShapes(as_geometry_array(geometry_collection)))
+        wgs84 = is_wgs84(crs)
+        geometries = as_geometry_array(geometry_collection)
+        if not wgs84:
+            geometries = project_geometries(geometries, crs, WGS84)
+        return cls._from_lazy(LazyShapes(geometries))
 
     @cached_property
     def geospan(self) -> float:
@@ -800,7 +828,9 @@ class CollectionBase:
             ]
         }
 
-    def to_geopandas(self, include_properties: Optional[List[str]] = None):
+    def to_geopandas(
+        self, include_properties: Optional[List[str]] = None, crs: Optional[str] = None
+    ):
         """
         Convert the collection to a geopandas GeoDataFrame, with shape
         properties included as columns.
@@ -809,10 +839,15 @@ class CollectionBase:
             include_properties: (Optional)
                 The property keys to include as columns. Defaults to all
                 properties present on any shape.
+            crs: (Optional)
+                The CRS to project the geometries to, which becomes the
+                dataframe's CRS, e.g. 'EPSG:3857'. Defaults to None, meaning
+                WGS84 (EPSG:4326).
 
         Returns:
             geopandas.GeoDataFrame
         """
+        wgs84 = is_wgs84(crs)
         import_optional('pandas')
         import pandas as pd
         import_optional('geopandas')
@@ -830,6 +865,8 @@ class CollectionBase:
         # Shapely geometries can't carry M values; keep them by going via WKT
         for i in self._rows_with_m():
             geometries[i] = shapely.from_wkt(self._shapes[i].to_wkt())
+        if not wgs84:
+            geometries = project_geometries(geometries, WGS84, crs)
 
         return gpd.GeoDataFrame(
             data=pd.DataFrame(
@@ -840,7 +877,7 @@ class CollectionBase:
                 ]
             ),
             geometry=gpd.GeoSeries(geometries),
-            crs='EPSG:4326',
+            crs='EPSG:4326' if wgs84 else crs,
         )
 
     def to_polars(
@@ -1032,16 +1069,23 @@ class CollectionBase:
                     )
                     zip_file.write(prj, prj.name)
 
-    def to_shapely(self) -> np.ndarray:
+    def to_shapely(self, crs: Optional[str] = None) -> np.ndarray:
         """
         Converts the collection to an array of shapely geometries, each the
         equivalent of the shape's to_shapely(), building each geometry type in
         a single vectorized call.
 
+        Args:
+            crs: (Optional)
+                The CRS to project the geometries to, e.g. 'EPSG:3857'.
+                Defaults to None, meaning WGS84.
+
         Returns:
             A numpy object array of shapely geometries
         """
-        return shapes_to_shapely(self._shapes)
+        if is_wgs84(crs):
+            return shapes_to_shapely(self._shapes)
+        return project_geometries(shapes_to_shapely(self._shapes), WGS84, crs)
 
 
 class FeatureCollection(CollectionBase):

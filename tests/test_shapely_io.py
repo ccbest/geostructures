@@ -22,6 +22,7 @@ from geostructures._shapely_io import (
     LazyShapes, as_geometry_array, shape_from_shapely, shapes_to_shapely
 )
 from geostructures.time import TimeInterval, _TimeColumns
+from tests.functions import assert_shape_equivalence
 from tests.test_columnar import _random_shapes
 
 
@@ -858,3 +859,282 @@ def test_ragged_array_include_z():
     assert coords.tolist() == [[1., 2.], [4., 5.]]
 
     assert list(FeatureCollection.from_ragged_array(*fcol.to_ragged_array())) == list(fcol)
+
+
+# crs on from_shapely and to_shapely
+
+def _pyproj(from_crs, to_crs, x, y):
+    """pyproj called directly, independent of geostructures' transformer cache"""
+    from pyproj import Transformer
+    return Transformer.from_crs(from_crs, to_crs, always_xy=True).transform(x, y)
+
+
+def _project_directly(geometries, from_crs, to_crs):
+    """Each geometry's x and y projected by pyproj, keeping Z (no M)"""
+    out = []
+    for geometry in geometries:
+        has_z = bool(shapely.has_z(geometry))
+
+        def _xy(coords):
+            coords = coords.copy()
+            coords[:, 0], coords[:, 1] = _pyproj(from_crs, to_crs, coords[:, 0], coords[:, 1])
+            return coords
+
+        out.append(shapely.transform(geometry, _xy, include_z=has_z))
+    return np.array(out, dtype=object)
+
+
+def _every_shape_type(dt=None):
+    hole = GeoPolygon([Coordinate(-75.8, 37.2), Coordinate(-75.6, 37.2), Coordinate(-75.6, 37.4), Coordinate(-75.8, 37.2)])
+    return [
+        GeoPoint(Coordinate(-76.0, 37.0), dt=dt),
+        GeoPoint(Coordinate(-76.0, 37.0, z=12.5), dt=dt),
+        GeoLineString([Coordinate(-76.0, 37.0), Coordinate(-75.5, 37.5), Coordinate(-75.0, 37.0)], dt=dt),
+        GeoPolygon(
+            [Coordinate(-76.0, 37.0), Coordinate(-75.0, 37.0), Coordinate(-75.0, 38.0), Coordinate(-76.0, 37.0)],
+            holes=[hole], dt=dt,
+        ),
+        GeoBox(Coordinate(-76.0, 38.0), Coordinate(-75.0, 37.0), dt=dt),
+        GeoCircle(Coordinate(-76.0, 37.0), 5_000, dt=dt),
+        GeoEllipse(Coordinate(-76.0, 37.0), 5_000, 2_000, 45, dt=dt),
+        GeoRing(Coordinate(-76.0, 37.0), 1_000, 5_000, 10, 100, dt=dt),
+        MultiGeoPoint([GeoPoint(Coordinate(-76.0, 37.0)), GeoPoint(Coordinate(-75.0, 38.0))], dt=dt),
+        MultiGeoLineString([
+            GeoLineString([Coordinate(-76.0, 37.0), Coordinate(-75.5, 37.5)]),
+            GeoLineString([Coordinate(-75.0, 37.0), Coordinate(-75.2, 37.9)]),
+        ], dt=dt),
+        MultiGeoPolygon([
+            GeoPolygon([Coordinate(-76.0, 37.0), Coordinate(-75.0, 37.0), Coordinate(-75.0, 38.0), Coordinate(-76.0, 37.0)]),
+            GeoPolygon([Coordinate(-74.0, 37.0), Coordinate(-73.0, 37.0), Coordinate(-73.0, 38.0), Coordinate(-74.0, 37.0)]),
+        ], dt=dt),
+    ]
+
+
+def _same_geometries(left, right, tolerance=0.0):
+    assert len(left) == len(right)
+    for a, b in zip(left, right):
+        assert shapely.equals_exact(a, b, tolerance=tolerance), (a, b)
+        assert bool(shapely.has_z(a)) == bool(shapely.has_z(b))
+
+
+@pytest.mark.parametrize('crs', [None, 'EPSG:4326', 'epsg:4326', 'OGC:CRS84'])
+def test_from_shapely_crs_default_unchanged(crs):
+    geometries = _random_geometries(random.Random(0), 100)
+    expected = [_signature(x) for x in FeatureCollection.from_shapely(geometries)]
+
+    assert [_signature(x) for x in FeatureCollection.from_shapely(geometries, crs=crs)] == expected
+    # x stays longitude
+    assert FeatureCollection.from_shapely([shapely.Point(-76.0, 37.0)], crs=crs)[0].centroid.longitude == -76.0
+
+
+def test_from_shapely_crs_default_needs_no_pyproj(monkeypatch):
+    import sys
+
+    geometries = _random_geometries(random.Random(0), 50)
+    expected = [_signature(x) for x in FeatureCollection.from_shapely(geometries)]
+    monkeypatch.setitem(sys.modules, 'pyproj', None)
+    for crs in (None, 'EPSG:4326', 'epsg:4326'):
+        assert [_signature(x) for x in FeatureCollection.from_shapely(geometries, crs=crs)] == expected
+
+
+def test_from_shapely_crs_projects_to_wgs84():
+    rng = np.random.default_rng(0)
+    lon, lat = rng.uniform(-180, 180, 1_000), rng.uniform(-80, 80, 1_000)
+    x, y = _pyproj('EPSG:4326', 'EPSG:3857', lon, lat)
+    source = shapely.points(np.column_stack((x, y)))
+    before = list(shapely.to_wkb(source))
+
+    fcol = FeatureCollection.from_shapely(source, crs='EPSG:3857')
+
+    back_lon, back_lat = _pyproj('EPSG:3857', 'EPSG:4326', x, y)
+    expected = FeatureCollection.from_shapely(shapely.points(np.column_stack((back_lon, back_lat))))
+    assert [_signature(a) for a in fcol] == [_signature(b) for b in expected]
+    # The caller's geometries are unchanged
+    assert list(shapely.to_wkb(source)) == before
+
+
+def test_from_shapely_crs_every_type_with_z_and_m():
+    geometries = np.array(_random_geometries(random.Random(1), 200), dtype=object)
+    source = _project_directly(geometries[:-4], 'EPSG:4326', 'EPSG:3857')
+
+    fcol = FeatureCollection.from_shapely(source, crs='EPSG:3857')
+    expected = FeatureCollection.from_shapely(_project_directly(source, 'EPSG:3857', 'EPSG:4326'))
+    assert [_signature(a) for a in fcol] == [_signature(b) for b in expected]
+
+    if hasattr(shapely, 'has_m'):
+        m_source = np.array([
+            shapely.from_wkt('POINT M (-8460281 4439106 3)'),
+            shapely.from_wkt('LINESTRING ZM (-8460281 4439106 1 2, -8360281 4539106 3 4)'),
+        ], dtype=object)
+        m_col = FeatureCollection.from_shapely(m_source, crs='EPSG:3857')
+        assert m_col[0].coordinate.m == 3.0
+        assert [(c.z, c.m) for c in m_col[1].vertices] == [(1.0, 2.0), (3.0, 4.0)]
+        lon, lat = _pyproj('EPSG:3857', 'EPSG:4326', -8460281.0, 4439106.0)
+        assert (m_col[0].coordinate.longitude, m_col[0].coordinate.latitude) == (lon, lat)
+
+
+def test_from_shapely_crs_creates_no_shapes():
+    rng = np.random.default_rng(2)
+    x, y = rng.uniform(-8.5e6, -8.3e6, 500), rng.uniform(4.4e6, 4.6e6, 500)
+    fcol = FeatureCollection.from_shapely(shapely.points(np.column_stack((x, y))), crs='EPSG:3857')
+    assert fcol._shapes.created().sum() == 0
+
+    fcol.bounds
+    fcol.filter_by_dt(datetime(2020, 1, 1, tzinfo=timezone.utc))
+    assert fcol._shapes.created().sum() == 0
+
+
+def test_from_shapely_crs_empty_and_one_row():
+    assert len(FeatureCollection.from_shapely([], crs='EPSG:3857')) == 0
+
+    x, y = _pyproj('EPSG:4326', 'EPSG:3857', -76.0, 37.0)
+    fcol = FeatureCollection.from_shapely([shapely.Point(x, y)], crs='EPSG:3857')
+    assert fcol[0].coordinate.longitude == pytest.approx(-76.0, abs=1e-9)
+    assert fcol[0].coordinate.latitude == pytest.approx(37.0, abs=1e-9)
+
+
+def test_from_shapely_crs_errors(monkeypatch):
+    import sys
+    from pyproj.exceptions import CRSError
+
+    with pytest.raises(CRSError):
+        FeatureCollection.from_shapely([shapely.Point(0, 0)], crs='not a crs')
+
+    with pytest.raises(ValueError, match='EPSG:27700'):
+        FeatureCollection.from_shapely([shapely.Point(1e12, 1e12)], crs='EPSG:27700')
+
+    # Existing errors, with their existing messages
+    with pytest.raises(ValueError, match='Unrecognized geometry type: LinearRing'):
+        FeatureCollection.from_shapely([shapely.LinearRing([(0, 0), (1, 0), (1, 1)])], crs='EPSG:3857')
+    with pytest.raises(ValueError, match='Empty geometries cannot be converted'):
+        FeatureCollection.from_shapely([shapely.Point()], crs='EPSG:3857')
+    with pytest.raises(ValueError, match='NaN or infinite coordinates'):
+        FeatureCollection.from_shapely([shapely.Point(np.nan, 0)], crs='EPSG:3857')
+
+    monkeypatch.setitem(sys.modules, 'pyproj', None)
+    with pytest.raises(ImportError, match=r'geostructures\[proj\]'):
+        FeatureCollection.from_shapely([shapely.Point(0, 0)], crs='EPSG:3857')
+
+
+@pytest.mark.parametrize('crs', [None, 'EPSG:4326', 'epsg:4326', 'OGC:CRS84'])
+def test_to_shapely_crs_default_unchanged(crs):
+    for cls, dt in ((FeatureCollection, None), (Track, datetime(2020, 1, 1, tzinfo=timezone.utc))):
+        fcol = cls(_every_shape_type(dt))
+        _same_geometries(fcol.to_shapely(crs=crs), fcol.to_shapely())
+
+
+def test_to_shapely_crs_default_needs_no_pyproj(monkeypatch):
+    import sys
+
+    fcol = FeatureCollection(_every_shape_type())
+    expected = fcol.to_shapely()
+    monkeypatch.setitem(sys.modules, 'pyproj', None)
+    for crs in (None, 'EPSG:4326', 'epsg:4326'):
+        _same_geometries(fcol.to_shapely(crs=crs), expected)
+
+
+def test_to_shapely_crs_projects_every_type():
+    fcol = FeatureCollection(_every_shape_type())
+    wgs84 = fcol.to_shapely()
+
+    projected = fcol.to_shapely(crs='EPSG:3857')
+    _same_geometries(projected, _project_directly(wgs84, 'EPSG:4326', 'EPSG:3857'))
+    # Z passes through
+    assert shapely.get_coordinates(projected[1], include_z=True)[0, 2] == 12.5
+
+    # Nothing cached changes: the collection's and each shape's geometries are still WGS84
+    _same_geometries(fcol.to_shapely(), wgs84)
+    _same_geometries([shape.to_shapely() for shape in fcol], wgs84)
+
+
+def test_to_shapely_crs_leaves_lazy_collection_unchanged():
+    geometries = _random_geometries(random.Random(3), 100)[:-4]
+    fcol = FeatureCollection.from_shapely(geometries)
+    wgs84 = fcol.to_shapely()
+    created = [shape.to_shapely() for shape in list(fcol)[:10]]
+
+    projected = fcol.to_shapely(crs='EPSG:3857')
+    _same_geometries(projected, _project_directly(wgs84, 'EPSG:4326', 'EPSG:3857'))
+    _same_geometries(fcol.to_shapely(), wgs84)
+    _same_geometries([shape.to_shapely() for shape in list(fcol)[:10]], created)
+    # The source geometries the collection was read from are untouched
+    _same_geometries(fcol._shapes.geometries, np.array(geometries, dtype=object))
+
+
+def test_to_shapely_crs_curved_outlines(geodesic_algorithm):
+    shapes = [
+        GeoCircle(Coordinate(-76.0, 37.0), 5_000),
+        GeoEllipse(Coordinate(-76.0, 37.0), 5_000, 2_000, 30),
+        GeoRing(Coordinate(-76.0, 37.0), 1_000, 5_000, 20, 200),
+    ]
+    projected = FeatureCollection(shapes).to_shapely(crs='EPSG:3857')
+
+    for shape, geometry in zip(shapes, projected):
+        # The outline is drawn in WGS84 and its vertices projected, same count and order
+        vertices = np.array([[c.longitude, c.latitude] for c in shape.bounding_coords()])
+        x, y = _pyproj('EPSG:4326', 'EPSG:3857', vertices[:, 0], vertices[:, 1])
+        result = shapely.get_coordinates(shapely.get_exterior_ring(geometry))
+        np.testing.assert_array_equal(result, np.column_stack((x, y)))
+
+
+def test_to_shapely_crs_track():
+    times = [datetime(2020, 1, d, tzinfo=timezone.utc) for d in (3, 1, 2)]
+    track = Track([GeoPoint(Coordinate(-76.0 + i, 37.0), dt=t) for i, t in enumerate(times)])
+    projected = track.to_shapely(crs='EPSG:3857')
+    _same_geometries(projected, _project_directly(track.to_shapely(), 'EPSG:4326', 'EPSG:3857'))
+
+
+def test_to_shapely_crs_empty_and_one_row():
+    assert len(FeatureCollection([]).to_shapely(crs='EPSG:3857')) == 0
+
+    projected = FeatureCollection([GeoPoint(Coordinate(-76.0, 37.0))]).to_shapely(crs='EPSG:3857')
+    assert shapely.get_coordinates(projected).tolist() == [list(_pyproj('EPSG:4326', 'EPSG:3857', -76.0, 37.0))]
+
+
+def test_to_shapely_crs_antimeridian_and_poles():
+    shapes = [
+        GeoPoint(Coordinate(179.9, 10.0)), GeoPoint(Coordinate(-180.0, 10.0)),
+        GeoPoint(Coordinate(0.0, 90.0)), GeoPoint(Coordinate(0.0, -90.0)),
+    ]
+    fcol = FeatureCollection(shapes)
+    projected = fcol.to_shapely(crs='EPSG:3857')
+    coords = shapely.get_coordinates(projected)
+    x, y = _pyproj('EPSG:4326', 'EPSG:3857', [179.9, -180.0, 0.0, 0.0], [10.0, 10.0, 90.0, -90.0])
+    np.testing.assert_array_equal(coords, np.column_stack((x, y)))
+
+    # Pyproj holds the antimeridian points in EPSG:3857, so they read back
+    back = FeatureCollection.from_shapely(projected[:2], crs='EPSG:3857')
+    for a, b in zip(back, shapes[:2]):
+        assert_shape_equivalence(a, b)
+
+
+def test_shapely_crs_round_trip():
+    cases = [
+        ('EPSG:3857', FeatureCollection(_every_shape_type())),
+        # Inside the British National Grid's area
+        ('EPSG:27700', FeatureCollection([
+            GeoPoint(Coordinate(-1.5, 52.0)),
+            GeoLineString([Coordinate(-2.0, 51.0), Coordinate(-1.0, 53.0)]),
+            GeoPolygon([Coordinate(-3.0, 51.0), Coordinate(-1.0, 51.0), Coordinate(-1.0, 53.0), Coordinate(-3.0, 51.0)]),
+        ])),
+    ]
+    for crs, fcol in cases:
+        back = FeatureCollection.from_shapely(fcol.to_shapely(crs=crs), crs=crs)
+        expected = FeatureCollection.from_shapely(fcol.to_shapely())
+        for a, b in zip(back, expected):
+            assert_shape_equivalence(a, b)
+
+
+def test_to_shapely_crs_errors(monkeypatch):
+    import sys
+    from pyproj.exceptions import CRSError
+
+    fcol = FeatureCollection([GeoPoint(Coordinate(0.0, 52.0)), GeoPoint(Coordinate(90.0, 0.0))])
+    with pytest.raises(CRSError):
+        fcol.to_shapely(crs='not a crs')
+    with pytest.raises(ValueError, match='EPSG:27700'):
+        fcol.to_shapely(crs='EPSG:27700')
+
+    monkeypatch.setitem(sys.modules, 'pyproj', None)
+    with pytest.raises(ImportError, match=r'geostructures\[proj\]'):
+        fcol.to_shapely(crs='EPSG:3857')

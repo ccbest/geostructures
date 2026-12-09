@@ -15,7 +15,7 @@ from geostructures.time import TimeInterval
 from geostructures.collections import Track, FeatureCollection
 from geostructures.utils.logging import _WARNINGS
 
-from tests.functions import assert_geopolygons_equal
+from tests.functions import assert_geopolygons_equal, assert_shape_equivalence
 
 
 def test_collection_bool():
@@ -373,6 +373,255 @@ def test_collection_from_geopandas_leaves_frame_unchanged():
 
     assert df.crs == 'EPSG:3857'
     assert df.geometry[0].equals(shapely.Point(-8460281.0, 4439106.0))
+
+
+def _pyproj_transformer(from_crs, to_crs):
+    """pyproj called directly, independent of geostructures' transformer cache"""
+    from pyproj import Transformer
+    return Transformer.from_crs(from_crs, to_crs, always_xy=True)
+
+
+def _geopandas_shapes(dt=None):
+    return [
+        GeoPoint(Coordinate(-76.0, 37.0), dt=dt, properties={'name': 'a', 'n': 1}),
+        GeoPoint(Coordinate(-76.0, 37.0, z=4.5), dt=dt, properties={'name': 'b', 'n': 2}),
+        GeoLineString(
+            [Coordinate(-76.0, 37.0), Coordinate(-75.0, 37.5), Coordinate(-75.0, 38.0)],
+            dt=dt, properties={'name': 'c', 'n': 3},
+        ),
+        GeoPolygon(
+            [Coordinate(-76.0, 37.0), Coordinate(-75.0, 37.0), Coordinate(-75.0, 38.0), Coordinate(-76.0, 37.0)],
+            dt=dt, properties={'name': 'd', 'n': 4},
+        ),
+        GeoCircle(Coordinate(-76.0, 37.0), 2_000, dt=dt, properties={'name': 'e', 'n': 5}),
+        MultiGeoPoint(
+            [GeoPoint(Coordinate(-76.0, 37.0)), GeoPoint(Coordinate(-75.0, 38.0))],
+            dt=dt, properties={'name': 'f', 'n': 6},
+        ),
+    ]
+
+
+@pytest.mark.parametrize('crs', [None, 'EPSG:4326', 'epsg:4326', 'OGC:CRS84'])
+def test_collection_to_geopandas_crs_default_unchanged(crs):
+    import pandas as pd
+
+    col = FeatureCollection(_geopandas_shapes())
+    expected = col.to_geopandas()
+    df = col.to_geopandas(crs=crs)
+
+    assert df.crs == 'EPSG:4326'
+    assert list(df.geometry.to_wkb()) == list(expected.geometry.to_wkb())
+    pd.testing.assert_frame_equal(pd.DataFrame(df.drop(columns='geometry')), pd.DataFrame(expected.drop(columns='geometry')))
+
+
+def test_collection_to_geopandas_crs_projects():
+    import pandas as pd
+
+    for cls, dt in ((FeatureCollection, None), (Track, datetime(2020, 1, 1, tzinfo=timezone.utc))):
+        col = cls(_geopandas_shapes(dt))
+        wgs84 = col.to_shapely()
+        df = col.to_geopandas(crs='EPSG:3857')
+        expected = col.to_geopandas().to_crs('EPSG:3857')
+
+        assert df.crs == 'EPSG:3857'
+        # Within 1e-6 of a metre of GeoPandas' own conversion
+        assert df.geometry.geom_equals_exact(expected.geometry, tolerance=1e-6).all()
+        assert list(df.geometry.has_z) == list(expected.geometry.has_z)
+        pd.testing.assert_frame_equal(
+            pd.DataFrame(df.drop(columns='geometry')), pd.DataFrame(expected.drop(columns='geometry'))
+        )
+        # Nothing cached on the collection changes
+        assert all(shapely.equals_exact(a, b, 0) for a, b in zip(col.to_shapely(), wgs84))
+
+
+def test_collection_to_geopandas_crs_include_properties():
+    import pandas as pd
+
+    col = FeatureCollection(_geopandas_shapes())
+    df = col.to_geopandas(include_properties=['n'], crs='EPSG:3857')
+    expected = col.to_geopandas(include_properties=['n'])
+
+    assert list(df.columns) == list(expected.columns)
+    pd.testing.assert_series_equal(df['n'], expected['n'])
+
+
+@pytest.mark.skipif(not hasattr(shapely, 'has_m'), reason='M values need shapely 2.1 or later')
+def test_collection_to_geopandas_crs_keeps_m():
+    col = FeatureCollection([
+        GeoPoint(Coordinate(-76.0, 37.0, m=3.5)),
+        GeoLineString([Coordinate(-76.0, 37.0, z=1.0, m=2.0), Coordinate(-75.0, 38.0, z=3.0, m=4.0)]),
+    ])
+    df = col.to_geopandas(crs='EPSG:3857')
+    transformer = _pyproj_transformer('EPSG:4326', 'EPSG:3857')
+
+    point = shapely.get_coordinates(df.geometry[0], include_m=True)
+    assert point.tolist() == [[*transformer.transform(-76.0, 37.0), 3.5]]
+    line = shapely.get_coordinates(df.geometry[1], include_z=True, include_m=True)
+    x, y = transformer.transform([-76.0, -75.0], [37.0, 38.0])
+    np.testing.assert_array_equal(line, np.column_stack((x, y, [1.0, 3.0], [2.0, 4.0])))
+
+
+def test_collection_to_geopandas_crs_empty_and_one_row():
+    df = FeatureCollection([]).to_geopandas(crs='EPSG:3857')
+    assert len(df) == 0 and df.crs == 'EPSG:3857'
+
+    df = FeatureCollection([GeoPoint(Coordinate(-76.0, 37.0))]).to_geopandas(crs='EPSG:3857')
+    assert shapely.get_coordinates(df.geometry).tolist() == [
+        list(_pyproj_transformer('EPSG:4326', 'EPSG:3857').transform(-76.0, 37.0))
+    ]
+
+
+def test_collection_to_geopandas_crs_errors(monkeypatch):
+    import sys
+    from pyproj.exceptions import CRSError
+
+    col = FeatureCollection([GeoPoint(Coordinate(0.0, 52.0)), GeoPoint(Coordinate(90.0, 0.0))])
+    with pytest.raises(CRSError):
+        col.to_geopandas(crs='not a crs')
+    with pytest.raises(ValueError, match='EPSG:27700'):
+        col.to_geopandas(crs='EPSG:27700')
+
+    monkeypatch.setitem(sys.modules, 'pyproj', None)
+    with pytest.raises(ImportError, match=r'geostructures\[proj\]'):
+        col.to_geopandas(crs='EPSG:3857')
+
+
+@pytest.mark.parametrize('crs', [None, 'EPSG:4326', 'epsg:4326', 'OGC:CRS84'])
+def test_collection_from_geopandas_crs_default_unchanged(crs):
+    import geopandas as gpd
+
+    df = FeatureCollection(_geopandas_shapes()).to_geopandas()
+    for frame in (df, df.set_crs(None, allow_override=True), df.to_crs('EPSG:3857')):
+        assert list(FeatureCollection.from_geopandas(frame, crs=crs)) == list(FeatureCollection.from_geopandas(frame))
+
+    # x stays longitude
+    frame = gpd.GeoDataFrame(geometry=[shapely.Point(-76.0, 37.0)])
+    assert FeatureCollection.from_geopandas(frame, crs=crs)[0].centroid.longitude == -76.0
+
+
+def test_collection_from_geopandas_crs_for_frame_without_crs():
+    projected = FeatureCollection(_geopandas_shapes()).to_geopandas(crs='EPSG:3857')
+    no_crs = projected.set_crs(None, allow_override=True)
+
+    col = FeatureCollection.from_geopandas(no_crs, crs='EPSG:3857')
+    expected = FeatureCollection.from_geopandas(no_crs.set_crs('EPSG:3857'))
+    assert len(col) == len(expected)
+    for a, b in zip(col, expected):
+        assert_shape_equivalence(a, b)
+        assert a.properties == b.properties
+
+    # The caller's frame is unchanged, and still has no CRS
+    assert no_crs.crs is None
+    assert list(no_crs.geometry.to_wkb()) == list(projected.geometry.to_wkb())
+
+
+def test_collection_from_geopandas_crs_frame_crs_wins():
+    projected = FeatureCollection(_geopandas_shapes()).to_geopandas(crs='EPSG:3857')
+    assert list(FeatureCollection.from_geopandas(projected, crs='EPSG:27700')) == list(
+        FeatureCollection.from_geopandas(projected)
+    )
+
+
+def test_collection_from_geopandas_crs_keeps_z_and_m():
+    import geopandas as gpd
+
+    transformer = _pyproj_transformer('EPSG:4326', 'EPSG:3857')
+    x, y = transformer.transform(-76.0, 37.0)
+    geometries = [shapely.Point(x, y, 5.0)]
+    if hasattr(shapely, 'has_m'):
+        geometries.append(shapely.from_wkt(f'POINT ZM ({x!r} {y!r} 1.5 2.5)'))
+    col = FeatureCollection.from_geopandas(gpd.GeoDataFrame(geometry=geometries), crs='EPSG:3857')
+
+    lon, lat = _pyproj_transformer('EPSG:3857', 'EPSG:4326').transform(x, y)
+    assert (col[0].coordinate.longitude, col[0].coordinate.latitude, col[0].coordinate.z) == (lon, lat, 5.0)
+    if hasattr(shapely, 'has_m'):
+        assert (col[1].coordinate.z, col[1].coordinate.m) == (1.5, 2.5)
+
+
+def test_collection_from_geopandas_crs_creates_no_shapes():
+    import geopandas as gpd
+    import pandas as pd
+
+    rng = np.random.default_rng(0)
+    df = gpd.GeoDataFrame(
+        {'datetime_start': pd.Timestamp('2020-01-01', tz='UTC') + pd.to_timedelta(rng.integers(0, 86400, 200), unit='s')},
+        geometry=gpd.points_from_xy(rng.uniform(-8.5e6, -8.3e6, 200), rng.uniform(4.4e6, 4.6e6, 200)),
+    )
+    col = FeatureCollection.from_geopandas(df, crs='EPSG:3857')
+    col.bounds
+    col.filter_by_dt(TimeInterval(datetime(2020, 1, 1, tzinfo=timezone.utc), datetime(2020, 1, 1, 6, tzinfo=timezone.utc)))
+    assert col._shapes.created().sum() == 0
+
+
+def test_collection_from_geopandas_crs_track():
+    import geopandas as gpd
+    import pandas as pd
+
+    starts = pd.to_datetime(['2020-01-03', '2020-01-01', '2020-01-02'], utc=True)
+    transformer = _pyproj_transformer('EPSG:4326', 'EPSG:3857')
+    x, y = transformer.transform([-76.0, -75.0, -74.0], [37.0, 37.0, 37.0])
+    df = gpd.GeoDataFrame({'datetime_start': starts}, geometry=gpd.points_from_xy(x, y))
+
+    track = Track.from_geopandas(df, crs='EPSG:3857')
+    assert [shape.start for shape in track] == sorted(starts.to_pydatetime())
+    assert [round(shape.coordinate.longitude, 9) for shape in track] == [-75.0, -74.0, -76.0]
+
+    df.loc[1, 'datetime_start'] = pd.NaT
+    with pytest.raises(ValueError, match='must have an associated time value'):
+        Track.from_geopandas(df, crs='EPSG:3857')
+
+
+def test_collection_from_geopandas_crs_empty_and_one_row():
+    import geopandas as gpd
+
+    assert len(FeatureCollection.from_geopandas(gpd.GeoDataFrame(geometry=[]), crs='EPSG:3857')) == 0
+
+    x, y = _pyproj_transformer('EPSG:4326', 'EPSG:3857').transform(-76.0, 37.0)
+    col = FeatureCollection.from_geopandas(gpd.GeoDataFrame(geometry=[shapely.Point(x, y)]), crs='EPSG:3857')
+    assert col[0].coordinate.longitude == pytest.approx(-76.0, abs=1e-9)
+
+
+def test_collection_geopandas_crs_round_trip():
+    cases = [
+        ('EPSG:3857', FeatureCollection(_geopandas_shapes())),
+        # Inside the British National Grid's area
+        ('EPSG:27700', FeatureCollection([
+            GeoPoint(Coordinate(-1.5, 52.0), properties={'name': 'a'}),
+            GeoLineString([Coordinate(-2.0, 51.0), Coordinate(-1.0, 53.0)], properties={'name': 'b'}),
+        ])),
+    ]
+    for crs, col in cases:
+        df = col.to_geopandas(crs=crs)
+        assert df.crs == crs
+        back = FeatureCollection.from_geopandas(df)
+        expected = FeatureCollection.from_geopandas(col.to_geopandas())
+        for a, b in zip(back, expected):
+            assert_shape_equivalence(a, b)
+            assert a.properties == b.properties
+
+
+def test_collection_from_geopandas_crs_errors(monkeypatch):
+    import sys
+    import geopandas as gpd
+    from pyproj.exceptions import CRSError
+
+    df = gpd.GeoDataFrame(geometry=[shapely.Point(0, 0)])
+    with pytest.raises(CRSError):
+        FeatureCollection.from_geopandas(df, crs='not a crs')
+    with pytest.raises(ValueError, match='EPSG:27700'):
+        FeatureCollection.from_geopandas(gpd.GeoDataFrame(geometry=[shapely.Point(1e12, 1e12)]), crs='EPSG:27700')
+
+    # Existing errors, with their existing messages
+    with pytest.raises(ValueError, match='Unrecognized geometry type: LinearRing'):
+        FeatureCollection.from_geopandas(
+            gpd.GeoDataFrame(geometry=[shapely.LinearRing([(0, 0), (1, 0), (1, 1)])]), crs='EPSG:3857'
+        )
+    with pytest.raises(ValueError, match='Empty geometries cannot be converted'):
+        FeatureCollection.from_geopandas(gpd.GeoDataFrame(geometry=[shapely.Point()]), crs='EPSG:3857')
+
+    monkeypatch.setitem(sys.modules, 'pyproj', None)
+    with pytest.raises(ImportError, match=r'geostructures\[proj\]'):
+        FeatureCollection.from_geopandas(df, crs='EPSG:3857')
 
 
 def test_collection_from_geojson():

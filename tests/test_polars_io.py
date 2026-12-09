@@ -645,3 +645,120 @@ def test_lazy_points_defaults():
     assert points.type_names() == ['GeoPoint', 'GeoPoint']
     assert [x.dt for x in points] == [None, None] and [x.properties for x in points] == [{}, {}]
     assert list(shapely.to_wkt(points.take(np.array([1])).geometries)) == ['POINT (2 4)']
+
+
+# crs on from_polars
+
+def _to_3857(frame):
+    """The frame with its longitude and latitude columns projected to EPSG:3857 by pyproj directly"""
+    from pyproj import Transformer
+    x, y = Transformer.from_crs('EPSG:4326', 'EPSG:3857', always_xy=True).transform(
+        frame['longitude'].to_numpy(), frame['latitude'].to_numpy()
+    )
+    return frame.with_columns(longitude=pl.Series(x), latitude=pl.Series(y))
+
+
+def _to_4326(frame):
+    from pyproj import Transformer
+    lon, lat = Transformer.from_crs('EPSG:3857', 'EPSG:4326', always_xy=True).transform(
+        frame['longitude'].to_numpy(), frame['latitude'].to_numpy()
+    )
+    return frame.with_columns(longitude=pl.Series(lon), latitude=pl.Series(lat))
+
+
+@pytest.mark.parametrize('crs', [None, 'EPSG:4326', 'epsg:4326', 'OGC:CRS84'])
+def test_from_polars_crs_default_unchanged(crs):
+    frame = _point_frame(300)
+    _same_points(list(FeatureCollection.from_polars(frame, crs=crs)), list(FeatureCollection.from_polars(frame)))
+
+
+def test_from_polars_crs_default_needs_no_pyproj(monkeypatch):
+    import sys
+
+    frame = _point_frame(300)
+    expected = list(FeatureCollection.from_polars(frame))
+    monkeypatch.setitem(sys.modules, 'pyproj', None)
+    for crs in (None, 'EPSG:4326', 'epsg:4326'):
+        _same_points(list(FeatureCollection.from_polars(frame, crs=crs)), expected)
+
+
+def test_from_polars_crs_projects_to_wgs84():
+    projected = _to_3857(_point_frame(1_000))
+    before = projected.clone()
+
+    for source in (projected, projected.lazy()):
+        fcol = FeatureCollection.from_polars(source, crs='EPSG:3857')
+        assert fcol._shapes.created().sum() == 0
+        _same_points(list(fcol), _points_one_at_a_time(_to_4326(projected)))
+
+    # The caller's frame is unchanged
+    assert_frame_equal(projected, before)
+
+
+def test_from_polars_crs_creates_no_shapes():
+    fcol = FeatureCollection.from_polars(_to_3857(_point_frame(500)), crs='EPSG:3857')
+    fcol.bounds
+    fcol.filter_by_dt(TimeInterval(datetime(2024, 1, 1, tzinfo=timezone.utc), datetime(2024, 1, 1, 6, tzinfo=timezone.utc)))
+    assert fcol._shapes.created().sum() == 0
+
+
+def test_from_polars_crs_geometry_column_of_shapes():
+    shapes = [GeoPoint(Coordinate(-76.0, 37.0)), GeoCircle(Coordinate(-75.0, 38.0), 1_000)]
+    frame = pl.DataFrame({'geometry': pl.Series(shapes, dtype=pl.Object)})
+
+    fcol = FeatureCollection.from_polars(frame, crs='EPSG:3857')
+    assert all(a is b for a, b in zip(fcol, shapes))
+
+
+def test_from_polars_crs_track():
+    timed = _to_3857(_point_frame(300).filter(pl.col('datetime_start').is_not_null()))
+
+    track = Track.from_polars(timed, crs='EPSG:3857')
+    assert isinstance(track, Track) and track._shapes.created().sum() == 0
+    expected = sorted(_points_one_at_a_time(_to_4326(timed)), key=lambda x: x.start)
+    _same_points(list(track), expected)
+
+    with pytest.raises(ValueError, match='must have an associated time value'):
+        Track.from_polars(_to_3857(_point_frame(300)), crs='EPSG:3857')
+
+
+def test_from_polars_crs_empty_and_one_row():
+    frame = _to_3857(_point_frame(10))
+    assert len(FeatureCollection.from_polars(frame.head(0), crs='EPSG:3857')) == 0
+    _same_points(
+        list(FeatureCollection.from_polars(frame.head(1), crs='EPSG:3857')),
+        _points_one_at_a_time(_to_4326(frame.head(1))),
+    )
+
+
+def test_from_polars_crs_antimeridian_and_poles():
+    frame = pl.DataFrame({'longitude': [179.9, -180.0, 0.0, 0.0], 'latitude': [10.0, 10.0, 89.0, -89.0]})
+    fcol = FeatureCollection.from_polars(_to_3857(frame), crs='EPSG:3857')
+    for shape, (lon, lat) in zip(fcol, frame.iter_rows()):
+        assert shape.coordinate.longitude == pytest.approx(lon, abs=1e-7)
+        assert shape.coordinate.latitude == pytest.approx(lat, abs=1e-7)
+
+
+def test_from_polars_crs_errors(monkeypatch):
+    import sys
+    from pyproj.exceptions import CRSError
+
+    frame = _point_frame(5)
+    with pytest.raises(CRSError):
+        FeatureCollection.from_polars(frame, crs='not a crs')
+    with pytest.raises(ValueError, match='EPSG:27700'):
+        FeatureCollection.from_polars(pl.DataFrame({'longitude': [1e12], 'latitude': [1e12]}), crs='EPSG:27700')
+
+    # Existing errors, with their existing messages
+    with pytest.raises(TypeError, match='Expected a polars DataFrame or LazyFrame'):
+        FeatureCollection.from_polars(frame.to_dict(as_series=False), crs='EPSG:3857')
+    with pytest.raises(ValueError, match="missing 'latitude'"):
+        FeatureCollection.from_polars(frame.drop('latitude'), crs='EPSG:3857')
+    for value in (None, float('nan'), float('inf')):
+        bad = pl.DataFrame({'longitude': [0.0, 1.0], 'latitude': [0.0, value]}, strict=False)
+        with pytest.raises(ValueError, match='may not be missing, NaN or infinite'):
+            FeatureCollection.from_polars(bad, crs='EPSG:3857')
+
+    monkeypatch.setitem(sys.modules, 'pyproj', None)
+    with pytest.raises(ImportError, match=r'geostructures\[proj\]'):
+        FeatureCollection.from_polars(frame, crs='EPSG:3857')
