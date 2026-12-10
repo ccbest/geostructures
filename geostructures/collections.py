@@ -26,6 +26,7 @@ from geostructures._base import (
 from geostructures._crs import WGS84, is_wgs84, project_geometries
 from geostructures._columnar import ShapeColumns, points_in_shape, shape_envelope
 from geostructures._geometry import convex_hull
+from geostructures._pandas_io import shapes_from_pandas
 from geostructures._polars_io import collection_to_html, shapes_from_polars, shapes_to_polars
 from geostructures._shapely_io import LazyShapes, as_geometry_array, shapes_to_shapely
 from geostructures.geodesic import distance_meters
@@ -599,6 +600,65 @@ class CollectionBase:
             # to_dict returns no records at all for a frame without columns
             properties = [{} for _ in range(n)]
         return cls._from_lazy(LazyShapes(geometries, times, properties))
+
+    @classmethod
+    def from_pandas(
+        cls,
+        df,
+        time_start_field: str = 'datetime_start',
+        time_end_field: str = 'datetime_end',
+        lon_field: str = 'longitude',
+        lat_field: str = 'latitude',
+        crs: Optional[str] = None,
+    ):
+        """
+        Creates a Track or FeatureCollection from a pandas DataFrame. Each row
+        is a GeoPoint at its longitude and latitude, with start and end times
+        read from their columns and every other column stored as a property
+        (the frame's index is not read). A 'geometry' column holding shapes
+        gives those shapes, as they are; any other 'geometry' column is
+        dropped. The points are created as they're accessed (see
+        CollectionBase); neither geopandas nor Shapely is needed to read them.
+
+        The longitude, latitude and time columns are held without a copy
+        where their type allows (float64 coordinates, microsecond datetimes
+        with no missing values), and the other columns share the frame's
+        memory. Under pandas 2 without copy-on-write (its default), a later
+        in-place write to the frame given (df.loc[...] = ...) is therefore
+        also seen in the collection's properties, as it is in any pandas view
+        of that frame; copy the frame first to avoid that. Under pandas 3, or
+        with copy-on-write on, the two stay independent.
+
+        Args:
+            df:
+                A pandas.DataFrame, with unique column names
+            time_start_field:
+                The field name for the start time
+            time_end_field:
+                The field name for the end time. If a start time is present
+                but an end time is not, this value will default to the
+                start time.
+            lon_field:
+                The field name for each point's longitude
+            lat_field:
+                The field name for each point's latitude
+            crs: (Optional)
+                The CRS of the longitude and latitude columns, which then
+                hold each point's x and y in that CRS (for a projected CRS,
+                easting and northing), e.g. 'EPSG:3857'. They are projected
+                to WGS84 as they are read. Shapes in a 'geometry' column are
+                already WGS84 and are not projected. Defaults to None,
+                meaning WGS84.
+
+        Returns:
+            An object of this class's type
+        """
+        shapes = shapes_from_pandas(
+            df, time_start_field, time_end_field, lon_field, lat_field, crs
+        )
+        if isinstance(shapes, LazyShapes):
+            return cls._from_lazy(shapes)
+        return cls(shapes)
 
     @classmethod
     def from_polars(
