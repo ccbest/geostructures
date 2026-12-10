@@ -546,6 +546,19 @@ to [Semantic Versioning](https://semver.org/).
   1.26 s to 2.24 s, the cost of taking the frame's rows. Every value and
   output is unchanged.
 
+### Packaging & Internal
+
+- **A light table for data that does not come from a frame.** A private
+  `LightTable` (`geostructures/_light_table.py`) holds one numpy array per
+  column instead of one dict per row: bool, int64, float64, numpy's
+  `StringDType` or `datetime64[us]` where a column holds one type, and an
+  object array of the values as they came for nested or mixed values. A key
+  some rows lack is a missing value plus a presence mask, so each row read
+  back as a dict is exactly the one it was built from: a missing key is
+  absent, and an explicit `null` is `None`. No reader uses it yet. On 1
+  million GeoJSON-like property dicts it holds 140 bytes a row against 366
+  for the dicts, and is built in 1.8 s.
+
 ## [0.14.0] — 2026-07-12
 
 Headline features: **round-trippable KML/KMZ + shapefile I/O**, a new
