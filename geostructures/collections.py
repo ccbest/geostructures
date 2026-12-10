@@ -27,8 +27,8 @@ from geostructures._base import (
 from geostructures._crs import WGS84, is_wgs84, project_geometries
 from geostructures._columnar import ShapeColumns, points_in_shape, shape_envelope
 from geostructures._frame_calls import (
-    frame_attribute, frame_call, frame_item, frame_names, is_tool_frame, refuse_in_place,
-    takes_frame_calls,
+    frame_assign, frame_attribute, frame_call, frame_item, frame_names, is_tool_frame,
+    refuse_in_place, takes_frame_calls,
 )
 from geostructures._geometry import convex_hull
 from geostructures._pandas_io import shapes_from_pandas
@@ -163,7 +163,14 @@ class CollectionBase:
         raise NotImplementedError  # pragma: no cover
 
     def pop(self, index: int = -1) -> BaseShape:
-        """Remove and return the shape at index (default last)"""
+        """
+        Remove and return the shape at index (default last).
+
+        On a collection holding a frame (see __getattr__), anything other
+        than a position is the frame's own pop: fc.pop('speed') on pandas
+        """
+        if not isinstance(index, (int, np.integer)) and takes_frame_calls(self):
+            return frame_call(self, 'pop', (index,), {})
         return self._modify().pop(index)
 
     def remove(self, *args: Any, **kwargs: Any):
@@ -228,10 +235,12 @@ class CollectionBase:
     def __getattr__(self, name: str):
         """
         Frame calls. A collection read by from_polars (from a DataFrame or a
-        LazyFrame) hands a name it does not have to the frame it holds, so the
-        frame tool's own methods can be called on it in the tool's own syntax:
+        LazyFrame) or from_pandas hands a name it does not have to the frame
+        it holds, so the frame tool's own methods can be called on it in the
+        tool's own syntax:
 
             fc.filter(pl.col('speed') > 5).sort('datetime_start')
+            fc.query('speed > 5').sort_values('datetime_start')
 
         For the length of each call the frame also holds each point's
         longitude and latitude and its start and end times, under the names
@@ -252,6 +261,12 @@ class CollectionBase:
         the data stays in the plan. collect() and lazy() give a collection
         holding the collected or the lazy frame. A collection holding a
         LazyFrame cannot be changed in place.
+
+        On pandas, a call that changes the frame in place (inplace=True, pop,
+        insert, update, fc['knots'] = ..., a write through loc or iloc) changes
+        the collection's frame and returns what pandas returns; the frame
+        given to from_pandas is never changed. loc, iloc, at and iat give a
+        collection for rows and the tool's own result otherwise.
         """
         return frame_attribute(self, name)
 
@@ -1272,6 +1287,13 @@ class FeatureCollection(CollectionBase):
         return self._from_shapes(shapes, self._concat_columns(shapes, other))
 
     def __setitem__(self, index: Union[int, slice], value):
+        """
+        Replace shapes. On a collection holding a frame (see __getattr__), any
+        other key is the frame's own item assignment: fc['knots'] = ... on pandas
+        """
+        if not isinstance(index, (int, np.integer, slice)) and takes_frame_calls(self):
+            frame_assign(self, index, value)
+            return
         if isinstance(index, slice):
             value = list(value)
             _check_shapes(value)
@@ -1296,10 +1318,17 @@ class FeatureCollection(CollectionBase):
         self._modify().extend(shapes)
         return None
 
-    def insert(self, index: int, shape: BaseShape):
-        """Insert a shape before index"""
+    def insert(self, index: int, shape: BaseShape, *args: Any, **kwargs: Any):
+        """
+        Insert a shape before index. On a collection holding a frame (see
+        __getattr__), anything other than a shape is the frame's own insert:
+        fc.insert(0, 'knots', values) on pandas
+        """
+        if not isinstance(shape, BaseShape) and takes_frame_calls(self):
+            return frame_call(self, 'insert', (index, shape, *args), kwargs)
         _check_shapes([shape])
         self._modify().insert(index, shape)
+        return None
 
     def __eq__(self, other):
         """Test equality"""
@@ -1401,7 +1430,14 @@ class Track(CollectionBase):
         return self._from_shapes(ordered, columns.take(order, ordered))
 
     def __setitem__(self, index: Union[int, slice], value):
-        """Replace shapes; the track is then re-ordered by start time"""
+        """
+        Replace shapes; the track is then re-ordered by start time. On a track
+        holding a frame (see CollectionBase.__getattr__), any other key is the
+        frame's own item assignment
+        """
+        if not isinstance(index, (int, np.integer, slice)) and takes_frame_calls(self):
+            frame_assign(self, index, value)
+            return
         value = list(value) if isinstance(index, slice) else [value]
         _check_shapes(value)
         self._check_timed(value)

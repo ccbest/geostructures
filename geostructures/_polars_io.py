@@ -4,6 +4,7 @@ Conversion between a sequence of shapes and a Polars frame
 
 __all__ = ['collection_to_html', 'shapes_from_polars', 'shapes_to_polars']
 
+import contextlib
 from datetime import datetime, timezone
 import html
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -121,6 +122,12 @@ class _PolarsFrameCalls:
 
     tool = 'Polars'
     lazy = False
+
+    # Polars chooses columns with select; fc[['a', 'b']] gives Polars' frame
+    column_lists = False
+
+    # Polars has no indexer properties (pandas' loc and iloc)
+    indexers: frozenset = frozenset()
 
     # Never the collection's rows: they run on the frame without '__row', and
     # what they give back is returned as it is. The first group reduce the
@@ -257,6 +264,11 @@ class _PolarsFrameCalls:
         return frame.with_columns(lent)
 
     @staticmethod
+    def mutates(name: str, kwargs: Dict[str, Any]) -> bool:  # pylint: disable=unused-argument
+        """Whether the method name changes the frame it is called on: no Polars method is treated so"""
+        return False
+
+    @staticmethod
     def positions(frame: Any, row: str) -> Tuple[str, Optional[np.ndarray]]:
         """
         The positions '__row' holds: ('ok', positions); ('nulls', None) where
@@ -295,6 +307,11 @@ class _PolarsFrameCalls:
         except RuntimeError:  # pragma: no cover
             # Polars could not read a chunk without a copy
             return False
+
+    @staticmethod
+    def writing() -> Any:
+        """The context a call that changes the frame in place runs in: none is needed"""
+        return contextlib.nullcontext()
 
 
 _FRAME_CALLS = _PolarsFrameCalls()
@@ -444,6 +461,10 @@ class _LazyPolarsFrameCalls:
     tool = 'Polars'
     lazy = True
 
+    column_lists = False
+
+    indexers: frozenset = frozenset()
+
     # As for a DataFrame: reducers keeping the column names, and the methods
     # that run the plan or describe it, which would show '__row'
     summaries = frozenset({
@@ -553,6 +574,11 @@ class _LazyPolarsFrameCalls:
                     expr = pl.when(_taken(column.has)).then(expr)
             lent.append(expr.alias(column.name))
         return frame.with_columns(lent)
+
+    @staticmethod
+    def mutates(name: str, kwargs: Dict[str, Any]) -> bool:  # pylint: disable=unused-argument
+        """Whether the method name changes the plan it is called on: none does"""
+        return False
 
     @staticmethod
     def numbered(rows: Any, row: str) -> Any:

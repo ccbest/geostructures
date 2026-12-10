@@ -420,7 +420,9 @@ to [Semantic Versioning](https://semver.org/).
   default), a later in-place write to the frame given is also seen in the
   collection's properties, as in any pandas view of that frame; under pandas
   3, or with copy-on-write on, the two stay independent. Needs pandas only,
-  not geopandas or Shapely; requires the `df` extra.
+  not geopandas or Shapely; requires the `pandas` extra. pandas 2 works,
+  with a warning once per session recommending pandas 3 (which needs Python
+  3.11 or later).
 - **Frame calls on a collection read by `from_polars` from a `DataFrame`.**
   A method or attribute the collection does not have is handed to the frame
   it holds, in Polars' own syntax, and a call that gives back the
@@ -445,9 +447,8 @@ to [Semantic Versioning](https://semver.org/).
   boolean mask is true. `filter`, `count` and `remove` are geostructures' own
   when given a function or a shape and Polars' otherwise, `extend` is Polars'
   when given a frame, and `copy`, `clear`, `index`, `first` and `last` stay
-  geostructures'. Collections built from shapes, and those holding a pandas
-  frame, take no frame calls yet. `fc.lazy()` gives a collection holding a
-  `LazyFrame` (see below).
+  geostructures'. Collections built from shapes take no frame calls.
+  `fc.lazy()` gives a collection holding a `LazyFrame` (see below).
 - **Frame calls on a collection read by `from_polars` from a `LazyFrame`.**
   The same calls, in the same syntax, as on a `DataFrame`: each adds to the
   plan and runs nothing. The collection a chain gives works out its rows the
@@ -469,6 +470,29 @@ to [Semantic Versioning](https://semver.org/).
   `pop`, `remove`, `clear`, `del` and item assignment raise `TypeError`;
   `collect()` it first. These worked before, by creating every shape and
   dropping the frame.
+- **Frame calls on a collection read by `from_pandas`.** The same calls as on
+  a Polars `DataFrame`, in pandas' own syntax:
+  `fc.query("kind == 'cargo'").sort_values(['track', 't']).assign(knots=...)`.
+  The lent columns, the results that are pandas' own (a Series, a summary
+  such as `describe()` or `count()`, an export such as `to_csv`), the
+  refusals and the `Track` rule are as for Polars. `fc[['a', 'b']]` keeps the
+  rows, so it is a collection holding only those data columns;
+  `drop_duplicates()` compares every column but the row numbers.
+  `fc['knots'] = fc['speed'] * 1.944` sets a column; assigning to a lent
+  column (`fc['lon'] = ...`) raises `ValueError`, since points and times are
+  changed through geostructures' own methods. Calls that change the frame in
+  place (`inplace=True`, `pop('column')`, `insert(0, 'column', values)`,
+  `update`, and writes through `loc`, `iloc`, `at` and `iat`) change the
+  collection's frame, points and times together and return what pandas
+  returns; one that would leave rows with no point or time is not applied,
+  with a warning, and on a `Track` one that would leave it out of time order
+  is not applied, with a `TrackOrderWarning`. `fc.loc[...]` and `fc.iloc[...]`
+  give a collection for rows and pandas' own result otherwise. The frame
+  given to `from_pandas` and the stored points are never written to, under
+  pandas 3 and under pandas 2 with or without copy-on-write. `pop`, `insert`
+  and item assignment keep their geostructures meaning when given a
+  position, a shape or a slice. Item assignment on a Polars-held collection
+  now raises Polars' own error (use `with_columns`).
 - **`filter_by_predicate(function)`** filters a collection to the shapes for
   which a function returns True: what `filter(function)` did.
 - **`crs=` on `from_shapely`, `from_polars`, `from_geopandas`, `to_shapely` and
@@ -602,6 +626,11 @@ to [Semantic Versioning](https://semver.org/).
   output is unchanged.
 
 ### Packaging & Internal
+
+- **A `pandas` extra.** `pip install geostructures[pandas]` installs pandas
+  alone, which is all `from_pandas` needs, and a missing pandas now points to
+  it. The `df` extra keeps geopandas. Both allow pandas 2 and 3
+  (`pandas>=2,<4`); `df` previously excluded pandas 3.
 
 - **A light table for data that does not come from a frame.** A private
   `LightTable` (`geostructures/_light_table.py`) holds one numpy array per

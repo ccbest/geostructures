@@ -21,24 +21,30 @@ first time something needs them (its length, a shape, geostructures' own
 methods): the plan is run for '__row' alone, and the points and times are
 taken by it (resolve). The data stays in the plan.
 
+A call that changes the frame in place (pandas' inplace=True, pop, insert,
+item assignment, a write through loc or iloc) runs on the lent frame, and the
+collection then takes its points, times and data from that frame by the same
+cycle; the caller's frame and the stored points are never written to.
+
 Everything here is tool-neutral. What differs between tools (building the
-lent columns, reading '__row' back, the tool's summary methods) lives in the
-tool's adapter, reached through the data's `frame_calls`; a collection whose
-data has none takes no frame calls.
+lent columns, reading '__row' back, the tool's summary methods, which calls
+change the frame in place) lives in the tool's adapter, reached through the
+data's `frame_calls`; a collection whose data has none takes no frame calls.
 """
 
 __all__ = [
     'NotACollectionWarning', 'RowsRefusedWarning', 'TrackOrderWarning',
-    'frame_attribute', 'frame_call', 'frame_item', 'frame_names', 'is_tool_frame',
-    'refuse_in_place', 'resolve', 'takes_frame_calls',
+    'frame_assign', 'frame_attribute', 'frame_call', 'frame_item', 'frame_names',
+    'is_tool_frame', 'refuse_in_place', 'resolve', 'takes_frame_calls',
 ]
 
 import inspect
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 import warnings
 
 import numpy as np
 
+from geostructures._base import _cached_property_names
 from geostructures._shapely_io import LazyPoints, _Source
 from geostructures.time import _TimeColumns
 from geostructures.utils.logging import warn_once
@@ -300,7 +306,9 @@ def _not_a_collection(calls: Any, result: Any, lent: _Lent, stacklevel: int) -> 
     return calls.drop(result, [lent.row])
 
 
-def _rewrap(fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent) -> Any:
+def _rewrap(  # pylint: disable=too-many-arguments
+    fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent, stacklevel: int = 4
+) -> Any:
     """
     What a frame call returns, from what the tool gave back: a collection when
     the result is rows of this one ('__row' as lent, without missing values,
@@ -320,18 +328,18 @@ def _rewrap(fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent) -> A
             'concat, for instance), so it was refused; the collection is returned '
             'unchanged.',
             RowsRefusedWarning,
-            stacklevel=4,
+            stacklevel=stacklevel,
         )
         return fc
     if status != 'ok':
-        return _not_a_collection(calls, result, lent, 4)
+        return _not_a_collection(calls, result, lent, stacklevel)
 
     if calls.unchanged(result, lent_frame, lent.row):
         idx = None
     data = calls.held(calls.data(result, lent.names), n if idx is None else len(idx))
     source = _state(fc)
     assert source is not None
-    return _collection(fc, _points(source, idx, data), idx is not None, 4)
+    return _collection(fc, _points(source, idx, data), idx is not None, stacklevel)
 
 
 def _rewrap_lazy(fc: Any, calls: Any, result: Any, lent: _Lent) -> Any:
@@ -448,10 +456,134 @@ def _changed_kind(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> An
     return _collection(fc, points, idx is not None, 4)
 
 
+def _replace(fc: Any, points: LazyPoints) -> None:
+    """fc holds points from now on, forgetting what it worked out from the old ones"""
+    for name in _cached_property_names(type(fc)):  # type: ignore[arg-type]
+        fc.__dict__.pop(name, None)
+    fc.__dict__['_shapes'] = points
+
+
+def _apply(fc: Any, calls: Any, frame: Any, lent: _Lent, stacklevel: int) -> None:
+    """
+    After a call changed the lent frame in place: fc takes its rows from it,
+    the points and times by '__row' and the data without the lent columns.
+    Refused, with a warning and fc unchanged, where the frame is no longer
+    the collection's rows, or a Track's rows are no longer in time order (an
+    object cannot change its class in place)
+    """
+    n = len(fc)
+    status, idx = _positions(calls, frame, lent.row, n)
+    if status != 'ok':
+        cause = (
+            'rows that have no point or time' if status == 'nulls'
+            else f"a frame whose {ROW!r} column is gone or was changed"
+        )
+        warnings.warn(
+            f'The in-place call left {cause}, so it was not applied; the collection '
+            'is unchanged.',
+            RowsRefusedWarning if status == 'nulls' else NotACollectionWarning,
+            stacklevel=stacklevel + 1,
+        )
+        return
+    assert idx is not None
+    idx = _identity(idx, n)
+    source = _state(fc)
+    assert source is not None
+    data = calls.held(calls.data(frame, lent.names), n if idx is None else len(idx))
+    points = _points(source, idx, data)
+
+    from geostructures.collections import Track  # pylint: disable=import-outside-toplevel,cyclic-import
+
+    if isinstance(fc, Track) and idx is not None and not _ordered(points._source.times):  # pylint: disable=protected-access
+        warnings.warn(
+            'The in-place call left rows that are not in time order, so it was not '
+            'applied: a Track cannot become a FeatureCollection in place. The track '
+            'is unchanged; make the call without inplace to get a FeatureCollection.',
+            TrackOrderWarning,
+            stacklevel=stacklevel + 1,
+        )
+        return
+    _replace(fc, points)
+
+
+def _in_place(fc: Any, act: Callable[[Any], Any], stacklevel: int) -> Any:
+    """
+    A call that changes the frame in place: act is run on the lent frame (in
+    the tool's safe mode for writes), fc takes its rows from the changed
+    frame, and what act gave is returned. stacklevel counts from here
+    """
+    refuse_in_place(fc)
+    lent_frame, lent, calls = _lend(fc)
+    with calls.writing():
+        value = act(lent_frame)
+    _apply(fc, calls, lent_frame, lent, stacklevel + 1)
+    return value
+
+
+class Indexer:
+    """
+    A frame tool's indexer (pandas' loc, iloc, at, iat) on a collection: the
+    key goes to the indexer of the lent frame. What it gives is treated as a
+    call's result (fc.loc[mask] is a collection, fc.loc[mask, 'speed'] a
+    Series), and a write through it changes the collection's frame in place.
+    """
+
+    __slots__ = ('_fc', '_name')
+
+    def __init__(self, fc: Any, name: str):
+        self._fc = fc
+        self._name = name
+
+    def __getitem__(self, key: Any) -> Any:
+        fc = self._fc
+        lent_frame, lent, calls = _lend(fc)
+        result = getattr(lent_frame, self._name)[key]
+        return _rewrap(fc, calls, result, lent_frame, lent, 3)
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        def _act(frame: Any) -> None:
+            getattr(frame, self._name)[key] = value
+
+        _in_place(self._fc, _act, 2)
+
+
+def frame_assign(fc: Any, key: Any, value: Any) -> None:
+    """
+    fc[key] = value on a collection that takes frame calls, for a key other
+    than a position or a slice: handed to the frame's own item assignment
+    (pandas sets a column; Polars raises its own error), and the collection
+    takes the changed frame. A lent column's name is refused: points and times
+    are changed through geostructures' own methods.
+    """
+    refuse_in_place(fc)
+    source = _state(fc)
+    assert source is not None
+    calls = _calls(source)
+    lent = _Lent(source, calls.columns(_frame(source)))
+    keys = [key] if isinstance(key, str) else key if isinstance(key, list) else []
+    taken = [x for x in keys if isinstance(x, str) and x in lent.names]
+    if taken:
+        raise ValueError(
+            f'{", ".join(map(repr, taken))} is lent by geostructures for the length of a '
+            "call (each row's point, time or position), and cannot be assigned to; "
+            "change points and times through geostructures' own methods."
+        )
+
+    def _act(frame: Any) -> None:
+        frame[key] = value
+
+    _in_place(fc, _act, 3)
+
+
 def frame_call(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> Any:
     """Call the held frame's method name, through the cycle above"""
     if name in ('collect', 'lazy'):
         return _changed_kind(fc, name, args, kwargs)
+
+    source = _state(fc)
+    assert source is not None
+    if _calls(source).mutates(name, kwargs):
+        return _in_place(fc, lambda frame: getattr(frame, name)(*args, **kwargs), 3)
 
     lent_frame, lent, calls = _lend(fc)
     if name in calls.summaries or name.startswith(_EXPORT_PREFIXES):
@@ -493,11 +625,15 @@ def frame_attribute(fc: Any, name: str) -> Any:
         )
 
     calls = _calls(source)
+    if name in calls.indexers:
+        return Indexer(fc, name)
     frame = _frame(source)
     static = inspect.getattr_static(frame, name, None)
     if static is None:
         # The tool's own AttributeError, unless the frame makes the name itself
-        getattr(frame, name)
+        # (pandas gives its columns, the lent ones included, as attributes)
+        empty, lent, _ = _lend(fc, empty=True)
+        getattr(empty, name)
     elif callable(static) or isinstance(static, (classmethod, staticmethod)):
         def _call(*args: Any, **kwargs: Any) -> Any:
             return frame_call(fc, name, args, kwargs)
@@ -520,8 +656,10 @@ def frame_item(fc: Any, key: Any) -> Any:
     """
     fc[key] on a collection that takes frame calls, for a key other than a
     position or a slice: a column for a string (the lent columns included), the
-    rows where a boolean mask the length of the collection is True, and
-    anything else handed to the frame's own [] and treated as a call's result
+    rows where a boolean mask the length of the collection is True, the
+    collection with only those data columns for a list of column names where
+    that is how the tool chooses columns (pandas), and anything else handed to
+    the frame's own [] and treated as a call's result
     """
     if hasattr(key, 'dtype') and not isinstance(key, str):
         mask = np.asarray(key)
@@ -531,6 +669,9 @@ def frame_item(fc: Any, key: Any) -> Any:
     lent_frame, lent, calls = _lend(fc)
     if isinstance(key, str):
         return lent_frame[key]
+    if calls.column_lists and isinstance(key, list) and key and all(isinstance(x, str) for x in key):
+        # '__row' and the lent columns stay, as with Polars' select
+        key = key + [x for x in lent.names if x not in key]
     # (A Polars LazyFrame takes no key but a slice, which a collection takes
     # itself, so it raises its own TypeError here)
     result = lent_frame[key]
