@@ -333,8 +333,6 @@ def test_summaries_are_the_tools_own(fcol, strict):
     assert fcol.row(0) == bare.row(0)
     assert fcol.rows()[-1] == bare.rows()[-1]
     assert not fcol.is_duplicated().any()
-    assert isinstance(fcol.lazy(), pl.LazyFrame)
-    _no_row(fcol.lazy().collect())
 
 
 def test_unique_ignores_the_row_numbers(strict):
@@ -587,7 +585,3 @@ def test_collections_without_a_frame_take_no_frame_calls():
         col.sort('x')
     assert 'with_columns' not in dir(col)
     assert not hasattr(col, 'columns')
-
-    # Data held in a LazyFrame: frame calls come in phase 2.3
-    lazy = _read(_frame().lazy())
-    assert not hasattr(lazy, 'with_columns')

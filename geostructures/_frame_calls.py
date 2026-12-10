@@ -13,6 +13,14 @@ One cycle per call:
             (nothing is taken when '__row' comes back as it was lent)
     drop    '__row' and the lent columns, so the data holds only its own
 
+On a lazy frame (a Polars LazyFrame) the cycle is built into the plan and
+nothing runs: '__row' is numbered on the plan, the lent columns are taken from
+the points by it before every call, and the collection the call gives holds
+the plan in place of its points ('_pending'). Its rows are worked out the
+first time something needs them (its length, a shape, geostructures' own
+methods): the plan is run for '__row' alone, and the points and times are
+taken by it (resolve). The data stays in the plan.
+
 Everything here is tool-neutral. What differs between tools (building the
 lent columns, reading '__row' back, the tool's summary methods) lives in the
 tool's adapter, reached through the data's `frame_calls`; a collection whose
@@ -22,7 +30,7 @@ data has none takes no frame calls.
 __all__ = [
     'NotACollectionWarning', 'RowsRefusedWarning', 'TrackOrderWarning',
     'frame_attribute', 'frame_call', 'frame_item', 'frame_names', 'is_tool_frame',
-    'takes_frame_calls',
+    'refuse_in_place', 'resolve', 'takes_frame_calls',
 ]
 
 import inspect
@@ -135,34 +143,59 @@ def _zone_name(zones: Any) -> str:
     return getattr(zone, 'key', None) or 'UTC'
 
 
-def _held(fc: Any) -> Optional[LazyPoints]:
-    """The collection's points, if they are held beside a frame that takes frame calls"""
+def _state(fc: Any) -> Optional[_Source]:
+    """
+    What a frame call on fc lends from: the source of its points, when they
+    are held beside a frame that takes frame calls; or, for a collection made
+    by a call on a lazy frame whose rows are not yet known, the points its
+    plan's '__row' counts in, with that plan (the tool's pending rows) as
+    the data. None for a collection that takes no frame calls.
+    """
+    pending = fc.__dict__.get('_pending')
+    if pending is not None:
+        return pending
     held = fc.__dict__.get('_shapes')
-    if isinstance(held, LazyPoints) and _calls(held) is not None:
-        return held
+    if isinstance(held, LazyPoints):
+        source = held._source  # pylint: disable=protected-access
+        if _calls(source) is not None:
+            return source
     return None
 
 
-def _calls(points: LazyPoints) -> Any:
+def _calls(source: _Source) -> Any:
     """The adapter of the tool holding the data, or None"""
-    return getattr(points._source.properties, 'frame_calls', None)  # pylint: disable=protected-access
+    return getattr(source.properties, 'frame_calls', None)
 
 
-def _frame(points: LazyPoints) -> Any:
+def _frame(source: _Source) -> Any:
     """The held frame"""
-    data: Any = points._source.properties  # pylint: disable=protected-access
+    data: Any = source.properties
     return data.frame
 
 
 def takes_frame_calls(fc: Any) -> bool:
     """Whether a collection holds a frame that takes frame calls"""
-    return _held(fc) is not None
+    return _state(fc) is not None
 
 
 def is_tool_frame(fc: Any, value: Any) -> bool:
     """Whether a collection takes frame calls and value is a frame of its tool"""
-    held = _held(fc)
-    return held is not None and bool(_calls(held).is_frame(value))
+    source = _state(fc)
+    return source is not None and bool(_calls(source).is_frame(value))
+
+
+def refuse_in_place(fc: Any) -> None:
+    """
+    Raise TypeError if fc holds a lazy frame: a plan's rows are not known
+    until it runs, so rows cannot be added to it or removed in place
+    """
+    source = _state(fc)
+    if source is not None and _calls(source).lazy:
+        raise TypeError(
+            f'A {type(fc).__name__} holding a lazy {_calls(source).tool} frame cannot be '
+            'changed in place (append, extend, insert, pop, remove, clear, del or item '
+            'assignment); collect() it first.'
+        )
 
 
 def _lend(fc: Any, empty: bool = False) -> Tuple[Any, _Lent, Any]:
@@ -171,19 +204,21 @@ def _lend(fc: Any, empty: bool = False) -> Tuple[Any, _Lent, Any]:
     were lent under, and the tool's adapter. With empty, the same columns
     without rows (for the column names and types).
     """
-    points = _held(fc)
-    assert points is not None
-    source = points._source  # pylint: disable=protected-access
-    calls = _calls(points)
-    frame = _frame(points)
+    source = _state(fc)
+    assert source is not None
+    calls = _calls(source)
+    frame = _frame(source)
     lent = _Lent(source, calls.columns(frame))
 
     lons, lats = source.geometries
     times: _TimeColumns = source.times
     has = times._has  # pylint: disable=protected-access
-    n = 0 if empty else len(lons)
+    # A lazy frame's lent columns are taken from every point by '__row'
+    # inside the plan (where '__row' is numbered too); a frame's are the
+    # points as they are
+    n = 0 if empty and not calls.lazy else len(lons)
     columns = [
-        LentColumn(lent.row, 'row', np.arange(n, dtype=np.int64)),
+        LentColumn(lent.row, 'row', np.arange(0 if calls.lazy else n, dtype=np.int64)),
         LentColumn(lent.longitude, 'number', lons[:n]),
         LentColumn(lent.latitude, 'number', lats[:n]),
     ]
@@ -196,6 +231,9 @@ def _lend(fc: Any, empty: bool = False) -> Tuple[Any, _Lent, Any]:
                 name, 'time', micros[:n], None if has is None else has[:n], _zone_name(zones)
             ))
 
+    if calls.lazy:
+        plan = calls.lend(calls.numbered(source.properties, lent.row), lent.row, columns[1:])
+        return (calls.empty(plan) if empty else plan), lent, calls
     return calls.lend(calls.empty(frame) if empty else frame, columns), lent, calls
 
 
@@ -208,33 +246,58 @@ def _ordered(times: _TimeColumns) -> bool:
     return len(starts) < 2 or bool((starts[1:] >= starts[:-1]).all())
 
 
-def _collection(fc: Any, idx: Optional[np.ndarray], data: Any) -> Any:
+def _points(source: _Source, idx: Optional[np.ndarray], data: Any) -> LazyPoints:
+    """Points holding data, with source's points and times taken by idx (all, in order, if None)"""
+    (lons, lats), times = source.geometries, source.times
+    if idx is not None:
+        lons, lats, times = lons[idx], lats[idx], times.take(idx)
+    return LazyPoints._from_stores(  # pylint: disable=protected-access
+        lons, lats, times, data, source.columns, source.crs
+    )
+
+
+def _collection(fc: Any, points: LazyPoints, reordered: bool, stacklevel: int) -> Any:
     """
-    A collection of fc's class (a FeatureCollection, with a warning, where a
-    Track's rows would be out of time order) of data, with fc's points and
-    times taken by idx (all of them, in order, when idx is None)
+    A collection of fc's class holding points: a FeatureCollection instead,
+    with a warning, where a Track's rows were reordered out of time order
     """
     # Imported here: collections imports this module
     from geostructures.collections import FeatureCollection, Track  # pylint: disable=import-outside-toplevel,cyclic-import
 
-    source = fc._shapes._source  # pylint: disable=protected-access
-    (lons, lats), times = source.geometries, source.times
-    if idx is not None:
-        lons, lats, times = lons[idx], lats[idx], times.take(idx)
-    points = LazyPoints._from_stores(  # pylint: disable=protected-access
-        lons, lats, times, data, source.columns, source.crs
-    )
-
     cls = type(fc)
-    if isinstance(fc, Track) and idx is not None and not _ordered(times):
+    if isinstance(fc, Track) and reordered and not _ordered(points._source.times):  # pylint: disable=protected-access
         warnings.warn(
             'The call gave rows that are not in time order, so the result is a '
             'FeatureCollection, not a Track. The original track is unchanged.',
             TrackOrderWarning,
-            stacklevel=5,
+            stacklevel=stacklevel + 1,
         )
         cls = FeatureCollection
     return cls._from_shapes(points)
+
+
+def _positions(calls: Any, frame: Any, row: str, n: int) -> Tuple[str, Optional[np.ndarray]]:
+    """
+    The positions frame's '__row' holds, and whether they are the rows of a
+    collection of n: 'ok'; 'nulls' where some are missing; 'changed' where
+    '__row' is gone, of another type or out of range
+    """
+    status, idx = calls.positions(frame, row)
+    if status == 'ok' and len(idx) and (idx.min() < 0 or idx.max() >= n):
+        return 'changed', None
+    return status, idx
+
+
+def _not_a_collection(calls: Any, result: Any, lent: _Lent, stacklevel: int) -> Any:
+    """The tool's frame result without '__row', with the warning that it is not a collection"""
+    warnings.warn(
+        "The call gave back a frame that is not the collection's rows (its "
+        f"{ROW!r} column is gone or was changed), so it is returned as "
+        f'a plain {calls.tool} frame, not a collection.',
+        NotACollectionWarning,
+        stacklevel=stacklevel + 1,
+    )
+    return calls.drop(result, [lent.row])
 
 
 def _rewrap(fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent) -> Any:
@@ -249,7 +312,8 @@ def _rewrap(fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent) -> A
         # A Series, a scalar, a dict, a group_by object...
         return result
 
-    status, idx = calls.positions(result, lent.row)
+    n = len(fc)
+    status, idx = _positions(calls, result, lent.row, n)
     if status == 'nulls':
         warnings.warn(
             'The call gave rows that have no point or time (an outer join or a '
@@ -259,31 +323,143 @@ def _rewrap(fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent) -> A
             stacklevel=4,
         )
         return fc
-
-    n = len(fc)
-    if status != 'ok' or (len(idx) and (idx.min() < 0 or idx.max() >= n)):
-        warnings.warn(
-            "The call gave back a frame that is not the collection's rows (its "
-            f"{ROW!r} column is gone or was changed), so it is returned as "
-            f'a plain {calls.tool} frame, not a collection.',
-            NotACollectionWarning,
-            stacklevel=4,
-        )
-        return calls.drop(result, [lent.row])
+    if status != 'ok':
+        return _not_a_collection(calls, result, lent, 4)
 
     if calls.unchanged(result, lent_frame, lent.row):
         idx = None
     data = calls.held(calls.data(result, lent.names), n if idx is None else len(idx))
-    return _collection(fc, idx, data)
+    source = _state(fc)
+    assert source is not None
+    return _collection(fc, _points(source, idx, data), idx is not None, 4)
+
+
+def _rewrap_lazy(fc: Any, calls: Any, result: Any, lent: _Lent) -> Any:
+    """
+    What a frame call on a lazy frame returns: a collection whose rows are not
+    yet known when the plan still holds '__row' as lent, and anything else as
+    the tool gave it. A Track's rows are resolved at once, to know whether
+    they are still in time order.
+    """
+    if not calls.is_frame(result):
+        return result
+
+    source = _state(fc)
+    assert source is not None
+    rows = calls.pending(result, lent.row, lent.names[1:], source.properties)
+    if rows is None:
+        return _not_a_collection(calls, result, lent, 4)
+
+    cls: Any = type(fc)
+    new = cls.__new__(cls)
+    new.__dict__['_pending'] = _Source(
+        source.geometries, source.times, rows, source.columns, crs=source.crs
+    )
+
+    from geostructures.collections import Track  # pylint: disable=import-outside-toplevel,cyclic-import
+
+    if isinstance(fc, Track):
+        return _collection(fc, resolve(new), True, 4)
+    return new
+
+
+def _identity(idx: np.ndarray, n: int) -> Optional[np.ndarray]:
+    """idx, or None where it is every one of n positions in order"""
+    if len(idx) == n and bool((idx == np.arange(n)).all()):
+        return None
+    return idx
+
+
+def _matched(calls: Any, frame: Any, row: str, n: int) -> Optional[np.ndarray]:
+    """
+    The positions in n points a run plan's '__row' holds (None for all of
+    them, in order). Raises ValueError where they cannot be the collection's
+    rows: on a lazy frame that is found only when the plan runs, too late to
+    refuse the call or hand back the tool's frame, as on an eager one.
+    """
+    status, idx = _positions(calls, frame, row, n)
+    if status == 'ok':
+        assert idx is not None
+        return _identity(idx, n)
+    cause = (
+        'it gave rows that have no point or time (an outer join or a concat, for instance)'
+        if status == 'nulls' else f'its {ROW!r} column was changed'
+    )
+    raise ValueError(
+        f"The lazy chain's rows cannot be matched to points: {cause}. On a lazy frame "
+        'this is found only when the plan runs. Make the call on the collected '
+        'collection (collect() first), where it is refused or gives the tool\'s own frame.'
+    )
+
+
+def resolve(fc: Any) -> LazyPoints:
+    """
+    The points of a collection made by a call on a lazy frame, worked out the
+    first time they are needed: its plan is run for '__row' (and the
+    row-order check's columns) alone, the points and times are taken by it,
+    and the data stays in the plan. The collection then holds them as any
+    collection does. Raises ValueError where the rows cannot be matched.
+    """
+    source: _Source = fc.__dict__['_pending']
+    calls = _calls(source)
+    rows: Any = source.properties
+    lons, _ = source.geometries
+    frame = calls.resolve(rows)
+    idx = _matched(calls, frame, rows.row, len(lons))
+    n = len(lons) if idx is None else len(idx)
+    points = _points(source, idx, calls.resolved(rows, n))
+    calls.check_guard(rows, frame, *points._source.geometries)  # pylint: disable=protected-access
+
+    fc.__dict__['_shapes'] = points
+    del fc.__dict__['_pending']
+    return points
+
+
+def _changed_kind(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> Any:
+    """
+    lazy() and collect(): a collection holding the frame as the tool's
+    method gives it, a lazy frame or a collected one, with the same rows
+    """
+    source = _state(fc)
+    assert source is not None
+    calls = _calls(source)
+    rows: Any = source.properties
+    lons, _ = source.geometries
+
+    if not calls.lazy:
+        frame = rows.frame
+        data = calls.lazied(getattr(frame, name)(*args, **kwargs), frame.columns, len(lons))
+        return _collection(fc, _points(source, None, data), False, 4)
+
+    if name == 'lazy':
+        # Already lazy: the same rows, known or not
+        cls: Any = type(fc)
+        new = cls.__new__(cls)
+        new.__dict__.update(fc.__dict__)
+        return new
+
+    # collect(): the whole plan run once, '__row' with it
+    lent = _Lent(source, rows.columns)
+    frame = calls.collected(calls.numbered(rows, lent.row), kwargs)
+    idx = _matched(calls, frame, lent.row, len(lons))
+    n = len(lons) if idx is None else len(idx)
+    points = _points(source, idx, calls.eager(frame, rows.columns, n))
+    calls.check_guard(rows, frame, *points._source.geometries)  # pylint: disable=protected-access
+    return _collection(fc, points, idx is not None, 4)
 
 
 def frame_call(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> Any:
     """Call the held frame's method name, through the cycle above"""
+    if name in ('collect', 'lazy'):
+        return _changed_kind(fc, name, args, kwargs)
+
     lent_frame, lent, calls = _lend(fc)
     if name in calls.summaries or name.startswith(_EXPORT_PREFIXES):
         # Never rows of the collection: run without '__row', returned as the tool's own
         return getattr(calls.drop(lent_frame, [lent.row]), name)(*args, **kwargs)
     result = calls.call(lent_frame, lent.row, name, args, kwargs)
+    if calls.lazy:
+        return _rewrap_lazy(fc, calls, result, lent)
     return _rewrap(fc, calls, result, lent_frame, lent)
 
 
@@ -292,8 +468,12 @@ def frame_attribute(fc: Any, name: str) -> Any:
     CollectionBase.__getattr__: the held frame's attribute name. A method is
     returned as a function making the call through the cycle above; any other
     attribute is read from the frame with the lent columns, without '__row'.
+    A collection whose rows are not yet known works them out (resolve) when
+    its points are first asked for.
     """
     cls = type(fc)
+    if name == '_shapes' and '_pending' in fc.__dict__:
+        return resolve(fc)
     if name.startswith('_'):
         # Private and special names are never handed on: pickling, copy,
         # numpy's and the frame interchange hooks, and an object being unpickled
@@ -305,15 +485,15 @@ def frame_attribute(fc: Any, name: str) -> Any:
         # Python looked here: let its own error through
         return own.__get__(fc, cls)  # pylint: disable=unnecessary-dunder-call
 
-    points = _held(fc)
-    if points is None:
+    source = _state(fc)
+    if source is None:
         raise AttributeError(
             f'{cls.__name__!r} object has no attribute {name!r} (it holds no frame, '
             'so it takes no frame calls)'
         )
 
-    calls = _calls(points)
-    frame = _frame(points)
+    calls = _calls(source)
+    frame = _frame(source)
     static = inspect.getattr_static(frame, name, None)
     if static is None:
         # The tool's own AttributeError, unless the frame makes the name itself
@@ -327,7 +507,9 @@ def frame_attribute(fc: Any, name: str) -> Any:
         return _call
 
     empty, lent, _ = _lend(fc, empty=True)
-    found, value = calls.described(name, calls.drop(empty, [lent.row]), len(fc))
+    # A lazy frame's height is not known without running it
+    n = None if calls.lazy else len(fc)
+    found, value = calls.described(name, calls.drop(empty, [lent.row]), n)
     if found:
         return value
     lent_frame, lent, _ = _lend(fc)
@@ -349,13 +531,19 @@ def frame_item(fc: Any, key: Any) -> Any:
     lent_frame, lent, calls = _lend(fc)
     if isinstance(key, str):
         return lent_frame[key]
-    return _rewrap(fc, calls, lent_frame[key], lent_frame, lent)
+    # (A Polars LazyFrame takes no key but a slice, which a collection takes
+    # itself, so it raises its own TypeError here)
+    result = lent_frame[key]
+    return (
+        _rewrap_lazy(fc, calls, result, lent) if calls.lazy
+        else _rewrap(fc, calls, result, lent_frame, lent)
+    )
 
 
 def frame_names(fc: Any) -> List[str]:
     """The public names of the held frame, for dir(); none without one"""
-    points = _held(fc)
-    if points is None:
+    source = _state(fc)
+    if source is None:
         return []
-    frame = _frame(points)
+    frame = _frame(source)
     return [x for x in dir(frame) if not x.startswith('_')]

@@ -22,6 +22,11 @@ from geostructures.utils.logging import warn_once
 
 _TIME_KEYS = ('datetime_start', 'datetime_end')
 
+# The hidden names a LazyFrame-held collection's plan keeps the source's own
+# longitude and latitude columns under, for the row-order check (see
+# _LazyFrameRows); never in anything handed to the user
+_GUARD = ('__gs_lon', '__gs_lat')
+
 # Collections longer than this show only their first and last _HTML_EDGE shapes
 _HTML_MAX_ROWS = 10
 _HTML_EDGE = 5
@@ -43,6 +48,11 @@ def _column(pl: Any, name: str, values: List[Any]):
         return pl.Series(name, values)
     except TypeError:
         return pl.Series(name, values, dtype=pl.Object)
+
+
+def _collect(plan: Any, **kwargs: Any) -> Any:
+    """Run a plan: every LazyFrame a collection holds is run here, and nowhere else"""
+    return plan.collect(**kwargs)
 
 
 def _default_keys(rows: Sequence[Dict]) -> List[str]:
@@ -110,6 +120,7 @@ class _PolarsFrameCalls:
     """
 
     tool = 'Polars'
+    lazy = False
 
     # Never the collection's rows: they run on the frame without '__row', and
     # what they give back is returned as it is. The first group reduce the
@@ -121,7 +132,7 @@ class _PolarsFrameCalls:
         'mean_horizontal', 'median', 'min', 'min_horizontal', 'n_unique', 'null_count',
         'product', 'quantile', 'std', 'sum', 'sum_horizontal', 'var',
         'equals', 'estimated_size', 'get_columns', 'glimpse', 'hash_rows', 'is_duplicated',
-        'is_unique', 'item', 'iter_columns', 'iter_rows', 'iter_slices', 'lazy',
+        'is_unique', 'item', 'iter_columns', 'iter_rows', 'iter_slices',
         'partition_by', 'row', 'rows', 'rows_by_key', 'serialize', 'transpose',
     })
 
@@ -213,6 +224,15 @@ class _PolarsFrameCalls:
 
         return isinstance(value, pl.DataFrame)
 
+    @staticmethod
+    def lazied(plan: Any, columns: List[str], n: int) -> '_LazyFrameRows':
+        """
+        The data of a collection of n rows held in plan, a LazyFrame made from
+        the held frame (whose columns are columns). Its rows are the frame's,
+        so there is nothing for the row-order check to compare
+        """
+        return _LazyFrameRows(plan, n, columns, None, None, None)
+
     def lend(self, frame: Any, columns: List[Any]) -> Any:
         """
         The frame with the lent columns added, none of them copied. Each is
@@ -286,12 +306,14 @@ class _LazyFrameRows(Sequence[Dict]):
     until a row is asked for; a subset adds its rows to the plan (as a
     gather) rather than collecting.
 
-    The plan also yields the source's longitude and latitude columns. When it
-    is collected they are read as from_polars read them and compared with the
+    The plan also yields the source's longitude and latitude columns (under
+    the hidden names in _GUARD, for a plan from_polars made). When it is
+    collected they are read as from_polars read them and compared with the
     stored points (see match_points): a plan that gives its rows back in
     another order on a later run (unique, group_by or a join without
     maintain_order, for instance) would otherwise attach each row's data to
-    another row's point, silently.
+    another row's point, silently. A plan made from a DataFrame (lazy() on a
+    collection holding one) has no such columns and is not checked.
     """
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -299,8 +321,8 @@ class _LazyFrameRows(Sequence[Dict]):
         plan: Any,
         n: int,
         columns: List[str],
-        lon_field: str,
-        lat_field: str,
+        lon_field: Optional[str],
+        lat_field: Optional[str],
         crs: Optional[str],
     ):
         self._plan = plan
@@ -325,9 +347,30 @@ class _LazyFrameRows(Sequence[Dict]):
         return list(self._columns)
 
     @property
+    def crs(self) -> Optional[str]:
+        """The CRS the checked columns are in (None for WGS84)"""
+        return self._read[2]
+
+    @property
     def frame(self) -> Any:
         """The data, as a polars.LazyFrame"""
         return self._plan.select(self._columns)
+
+    @property
+    def frame_calls(self) -> '_LazyPolarsFrameCalls':
+        """What frame calls need to know about Polars (see geostructures._frame_calls)"""
+        return _LAZY_FRAME_CALLS
+
+    @property
+    def guard(self) -> Tuple[str, ...]:
+        """The plan's columns the row-order check reads (none if it is not checked)"""
+        lon_field, lat_field, _ = self._read
+        return () if lon_field is None or lat_field is None else (lon_field, lat_field)
+
+    @property
+    def plan(self) -> Any:
+        """The plan: the data columns and the checked columns"""
+        return self._plan
 
     def collect(self) -> Any:
         """
@@ -335,34 +378,12 @@ class _LazyFrameRows(Sequence[Dict]):
         for. Raises ValueError if the plan's points are not the stored ones.
         """
         if self._collected is None:
-            import polars as pl  # pylint: disable=import-outside-toplevel
-
-            frame = self._plan.collect()
-            self._check(pl, frame)
+            frame = _collect(self._plan)
+            stored = self._points
+            if stored is not None:
+                check_guard(frame, self.guard, self.crs, *stored)
             self._collected = frame.select(self._columns)
         return self._collected
-
-    def _check(self, pl: Any, frame: Any) -> None:
-        stored = self._points
-        if stored is None:  # pragma: no cover
-            return
-        same = len(frame) == self._n
-        if same:
-            lon_field, lat_field, crs = self._read
-            lons, lats = _points(pl, frame.get_column(lon_field), frame.get_column(lat_field), crs)
-            same = (
-                bool(np.isfinite(lons).all() and np.isfinite(lats).all())
-                and _same_points(lons, lats, *stored)
-            )
-        if not same:
-            raise ValueError(
-                'The LazyFrame gave back different points, or the same points in '
-                'another order, from when the collection was read, so its rows '
-                'can no longer be matched to the points. A plan can return rows '
-                'in a different order on each run (unique, group_by or a join '
-                'without maintain_order, for instance) or its source may have '
-                'changed. Collect the frame, or keep its order, before reading it.'
-            )
 
     def match_points(self, lons: np.ndarray, lats: np.ndarray) -> None:
         """The stored points the plan's rows must match when collected"""
@@ -374,6 +395,249 @@ class _LazyFrameRows(Sequence[Dict]):
 
         plan = self._plan.select(pl.all().gather(pl.Series(idx, dtype=pl.Int64)))
         return _LazyFrameRows(plan, len(idx), self._columns, *self._read)
+
+
+class _PendingRows:  # pylint: disable=too-few-public-methods
+    """
+    The data of a collection made by a frame call on a LazyFrame, before its
+    rows are known: the call's plan, holding the data columns, '__row' (each
+    row's position in the points the chain of calls started from) and the
+    row-order check's columns. See geostructures._frame_calls.resolve.
+    """
+
+    def __init__(  # pylint: disable=too-many-arguments
+        self,
+        plan: Any,
+        row: str,
+        columns: List[str],
+        guard: Tuple[str, ...],
+        crs: Optional[str],
+    ):
+        self.plan = plan
+        self.row = row
+        self.columns = columns
+        self.guard = guard
+        self.crs = crs
+
+    @property
+    def frame(self) -> Any:
+        """The data, as a polars.LazyFrame"""
+        return self.plan.select(self.columns)
+
+    @property
+    def frame_calls(self) -> '_LazyPolarsFrameCalls':
+        """What frame calls need to know about Polars (see geostructures._frame_calls)"""
+        return _LAZY_FRAME_CALLS
+
+
+class _LazyPolarsFrameCalls:
+    """
+    The Polars part of frame calls on a collection holding a polars.LazyFrame
+    (see geostructures._frame_calls). A call adds to the plan and runs
+    nothing. '__row' is numbered on the plan as it stands, and before every
+    call the lent columns are taken from the points by it, inside the plan,
+    so a change a call makes to one is not seen by the next, as with a
+    DataFrame. The collection a call gives knows its rows only once its plan
+    has been run for '__row' (resolve).
+    """
+
+    tool = 'Polars'
+    lazy = True
+
+    # As for a DataFrame: reducers keeping the column names, and the methods
+    # that run the plan or describe it, which would show '__row'
+    summaries = frozenset({
+        'count', 'describe', 'max', 'mean', 'median', 'min', 'null_count', 'quantile',
+        'std', 'sum', 'var',
+        'collect_async', 'collect_batches', 'collect_schema', 'explain', 'profile',
+        'serialize', 'show_graph',
+    })
+
+    @staticmethod
+    def call(  # pylint: disable=too-many-arguments
+        frame: Any, row: str, name: str, args: Tuple, kwargs: Dict[str, Any]
+    ) -> Any:
+        """The plan's method name, called on the lent plan"""
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        names = frame.collect_schema().names()
+        if name in ('select', 'select_seq'):
+            # Choosing columns keeps the rows, as with a DataFrame. A plan's
+            # height is not known before it runs, so the call is tried on no
+            # rows: an aggregate gives a row there, and the call is then run
+            # as written (no '__row': the tool's own frame)
+            chosen = getattr(pl.LazyFrame(schema=frame.collect_schema()), name)(*args, **kwargs)
+            if chosen.collect().height:
+                return getattr(frame, name)(*args, **kwargs)
+            kept = chosen.collect_schema().names()
+            keep = [x for x in (row, *_GUARD) if x in names and x not in kept]
+            return getattr(frame, name)(*keep, *args, **kwargs)
+        if name == 'unique' and not args and kwargs.get('subset') is None:
+            # Unique over every column but '__row' and the hidden ones
+            hidden = {row, *_GUARD}
+            kwargs = {**kwargs, 'subset': [x for x in names if x not in hidden]}
+        return getattr(frame, name)(*args, **kwargs)
+
+    @staticmethod
+    def check_guard(
+        rows: Any, frame: Any, lons: np.ndarray, lats: np.ndarray
+    ) -> None:
+        """Raise ValueError unless frame's checked columns are the points lons, lats"""
+        check_guard(frame, rows.guard, rows.crs, lons, lats)
+
+    @staticmethod
+    def collected(plan: Any, kwargs: Dict[str, Any]) -> Any:
+        """The plan run, as collect(**kwargs) would run it"""
+        return _collect(plan, **kwargs)
+
+    @staticmethod
+    def columns(frame: Any) -> List[str]:
+        """The plan's column names"""
+        return frame.collect_schema().names()
+
+    @staticmethod
+    def described(name: str, empty: Any, n: int) -> Tuple[bool, Any]:  # pylint: disable=unused-argument
+        """
+        An attribute read from the names and types alone (empty is the lent
+        plan without rows and without '__row'), so that reading it runs
+        nothing. Every attribute of a LazyFrame that is not a method
+        (columns, dtypes, schema, width) is one of those
+        """
+        return True, getattr(empty, name)
+
+    @staticmethod
+    def drop(frame: Any, names: List[str]) -> Any:
+        """A plan handed to the user, without the columns names or the hidden ones"""
+        present = frame.collect_schema().names()
+        return frame.drop([x for x in (*names, *_GUARD) if x in present])
+
+    @staticmethod
+    def eager(frame: Any, columns: List[str], n: int) -> _FrameRows:
+        """The data of a collection of n rows, the columns of a collected plan"""
+        return _FrameRows(frame.select(columns), n)
+
+    @staticmethod
+    def empty(frame: Any) -> Any:
+        """The plan's columns, without rows"""
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        return pl.LazyFrame(schema=frame.collect_schema())
+
+    @staticmethod
+    def is_frame(value: Any) -> bool:
+        """Whether value is a polars.LazyFrame"""
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        return isinstance(value, pl.LazyFrame)
+
+    @staticmethod
+    def lend(frame: Any, row: str, columns: List[Any]) -> Any:
+        """
+        The plan with the lent columns added, each taken from the points by
+        '__row' inside the plan; nothing is copied or run
+        """
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        idx = pl.col(row).struct.field('i')
+
+        def _taken(values: np.ndarray) -> Any:
+            return pl.lit(pl.Series(values)).gather(idx)
+
+        lent = []
+        for column in columns:
+            expr = _taken(column.values)
+            if column.kind == 'time':
+                expr = expr.cast(pl.Datetime('us', column.zone))
+                if column.has is not None:
+                    # Rows without a time hold 0 in the store; lent as missing
+                    expr = pl.when(_taken(column.has)).then(expr)
+            lent.append(expr.alias(column.name))
+        return frame.with_columns(lent)
+
+    @staticmethod
+    def numbered(rows: Any, row: str) -> Any:
+        """The data's plan with '__row': numbered here on the plan as it stands
+        (after any subset's gather), unless a call has already numbered it"""
+        if isinstance(rows, _PendingRows):
+            return rows.plan
+
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        return rows.plan.with_row_index(row).with_columns(
+            pl.struct(pl.col(row).cast(pl.Int64).alias('i')).alias(row)
+        )
+
+    @staticmethod
+    def pending(result: Any, row: str, lent: List[str], rows: Any) -> Optional[_PendingRows]:
+        """
+        The data of the collection a call gave, from its plan: without the
+        lent columns lent, keeping '__row' and the checked columns. None
+        where the plan no longer holds '__row' as it was lent (rows is the
+        data the call was made on)
+        """
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        schema = result.collect_schema()
+        if schema.get(row) != pl.Struct({'i': pl.Int64}):
+            return None
+        names = schema.names()
+        drop = [x for x in lent if x in names]
+        guard = rows.guard if all(x in names for x in rows.guard) else ()
+        hidden = {row, *drop, *_GUARD}
+        return _PendingRows(
+            result.drop(drop), row, [x for x in names if x not in hidden], guard, rows.crs
+        )
+
+    @staticmethod
+    def positions(frame: Any, row: str) -> Tuple[str, Optional[np.ndarray]]:
+        """'__row' in a collected plan: see _PolarsFrameCalls.positions"""
+        return _PolarsFrameCalls.positions(frame, row)
+
+    @staticmethod
+    def resolve(rows: _PendingRows) -> Any:
+        """The plan run for '__row' and the checked columns alone"""
+        return _collect(rows.plan.select(rows.row, *rows.guard))
+
+    @staticmethod
+    def resolved(rows: _PendingRows, n: int) -> _LazyFrameRows:
+        """The data of the collection rows becomes once it has n known rows"""
+        lon_field, lat_field = rows.guard or (None, None)
+        return _LazyFrameRows(
+            rows.plan.drop(rows.row), n, rows.columns, lon_field, lat_field, rows.crs
+        )
+
+
+_LAZY_FRAME_CALLS = _LazyPolarsFrameCalls()
+
+
+def check_guard(
+    frame: Any, guard: Tuple[str, ...], crs: Optional[str], lons: np.ndarray, lats: np.ndarray
+) -> None:
+    """
+    Raise ValueError unless frame's columns guard (the source's own longitude
+    and latitude, in crs), read as from_polars read them, are lons and lats
+    """
+    if not guard:
+        return
+
+    import polars as pl  # pylint: disable=import-outside-toplevel
+
+    same = len(frame) == len(lons)
+    if same:
+        x, y = _points(pl, frame.get_column(guard[0]), frame.get_column(guard[1]), crs)
+        same = (
+            bool(np.isfinite(x).all() and np.isfinite(y).all())
+            and _same_points(x, y, lons, lats)
+        )
+    if not same:
+        raise ValueError(
+            'The LazyFrame gave back different points, or the same points in '
+            'another order, from when the collection was read, so its rows '
+            'can no longer be matched to the points. A plan can return rows '
+            'in a different order on each run (unique, group_by or a join '
+            'without maintain_order, for instance) or its source may have '
+            'changed. Collect the frame, or keep its order, before reading it.'
+        )
 
 
 def _same_points(lons: np.ndarray, lats: np.ndarray, *stored: np.ndarray) -> bool:
@@ -587,7 +851,7 @@ def shapes_from_polars(
     ))
     # A LazyFrame's plan is run here for the columns the stores hold, and
     # nothing else; the rest of its data stays in the plan
-    stores = df.select(store_fields).collect() if lazy else df
+    stores = _collect(df.select(store_fields)) if lazy else df
 
     series: Dict[str, Any] = {}
     lons, lon_series = _coordinates(pl, stores.get_column(lon_field))
@@ -610,9 +874,14 @@ def shapes_from_polars(
     data_columns = [x for x in names if x not in store_fields]
     rows: Union[_FrameRows, _LazyFrameRows]
     if lazy:
-        # The plan keeps the coordinate columns, for the row-order check
-        plan = df.select(list(dict.fromkeys([lon_field, lat_field, *data_columns])))
-        rows = _LazyFrameRows(plan, n, data_columns, lon_field, lat_field, crs)
+        # The plan keeps the coordinate columns, under hidden names, for the
+        # row-order check
+        plan = df.select(
+            *data_columns,
+            pl.col(lon_field).alias(_GUARD[0]),
+            pl.col(lat_field).alias(_GUARD[1]),
+        )
+        rows = _LazyFrameRows(plan, n, data_columns, *_GUARD, crs)
     else:
         rows = _FrameRows(df.drop(store_fields), n)
 

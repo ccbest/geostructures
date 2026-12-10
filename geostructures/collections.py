@@ -27,7 +27,8 @@ from geostructures._base import (
 from geostructures._crs import WGS84, is_wgs84, project_geometries
 from geostructures._columnar import ShapeColumns, points_in_shape, shape_envelope
 from geostructures._frame_calls import (
-    frame_attribute, frame_call, frame_item, frame_names, is_tool_frame, takes_frame_calls
+    frame_attribute, frame_call, frame_item, frame_names, is_tool_frame, refuse_in_place,
+    takes_frame_calls,
 )
 from geostructures._geometry import convex_hull
 from geostructures._pandas_io import shapes_from_pandas
@@ -132,8 +133,10 @@ class CollectionBase:
     def _modify(self) -> List[BaseShape]:
         """
         The shapes as a list to modify in place, discarding values cached from
-        the current contents. Creates any shapes not yet created.
+        the current contents. Creates any shapes not yet created. Refused
+        (TypeError) on a collection holding a lazy frame.
         """
+        refuse_in_place(self)
         shapes = self._shapes
         if isinstance(shapes, LazyShapes):
             shapes = list(shapes)
@@ -175,6 +178,7 @@ class CollectionBase:
             return frame_call(self, 'remove', args, kwargs)
         if shape is _MISSING:
             raise TypeError('remove() takes one argument, the shape to remove')
+        refuse_in_place(self)
         del self[self._shapes.index(shape)]
         return None
 
@@ -223,9 +227,9 @@ class CollectionBase:
 
     def __getattr__(self, name: str):
         """
-        Frame calls. A collection read by from_polars from a DataFrame hands a
-        name it does not have to the frame it holds, so the frame tool's own
-        methods can be called on it in the tool's own syntax:
+        Frame calls. A collection read by from_polars (from a DataFrame or a
+        LazyFrame) hands a name it does not have to the frame it holds, so the
+        frame tool's own methods can be called on it in the tool's own syntax:
 
             fc.filter(pl.col('speed') > 5).sort('datetime_start')
 
@@ -241,6 +245,13 @@ class CollectionBase:
 
         Exports (to_..., write_...) and summaries run on the frame with the
         lent columns. A collection built from shapes takes no frame calls.
+
+        On a LazyFrame a call adds to the plan and runs nothing; the rows are
+        worked out (the plan run for them alone) the first time something
+        needs them, such as len(), a shape or geostructures' own methods, and
+        the data stays in the plan. collect() and lazy() give a collection
+        holding the collected or the lazy frame. A collection holding a
+        LazyFrame cannot be changed in place.
         """
         return frame_attribute(self, name)
 

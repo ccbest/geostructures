@@ -207,6 +207,16 @@ def test_copy_pickle_and_in_place_methods(source):
     _same(restored, reference.filter_by_dt(WINDOW))
 
     extra = GeoPoint(Coordinate(1., 1.), dt=T0)
+    if isinstance(source, pl.LazyFrame):
+        # A plan's rows cannot be changed in place (step 2, phase 2.3); once
+        # collected they can
+        for change in (
+            lambda x: x.append(extra), lambda x: x.insert(2, extra),
+            lambda x: x.__delitem__(10), lambda x: x.pop(0),
+        ):
+            with pytest.raises(TypeError, match='cannot be changed in place'):
+                change(copied)
+        copied = copied.collect()
     for col in (copied, reference):
         col.append(extra)
         col.insert(2, extra)

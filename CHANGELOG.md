@@ -445,8 +445,30 @@ to [Semantic Versioning](https://semver.org/).
   boolean mask is true. `filter`, `count` and `remove` are geostructures' own
   when given a function or a shape and Polars' otherwise, `extend` is Polars'
   when given a frame, and `copy`, `clear`, `index`, `first` and `last` stay
-  geostructures'. Collections built from shapes, and those holding a
-  `LazyFrame` or a pandas frame, take no frame calls yet.
+  geostructures'. Collections built from shapes, and those holding a pandas
+  frame, take no frame calls yet. `fc.lazy()` gives a collection holding a
+  `LazyFrame` (see below).
+- **Frame calls on a collection read by `from_polars` from a `LazyFrame`.**
+  The same calls, in the same syntax, as on a `DataFrame`: each adds to the
+  plan and runs nothing. The collection a chain gives works out its rows the
+  first time something needs them (`len()`, a shape, iteration, `bounds`,
+  geostructures' own filters, an export), by running the plan for those rows
+  alone; the data columns stay in the plan until a row's properties are read.
+  The lent columns are taken from the points again before every call, so a
+  change made to one in one call is not seen by the next, as on a
+  `DataFrame`. `fc.collect()` gives a collection holding the collected
+  `DataFrame` (the plan run once) and `fc.lazy()` one holding a `LazyFrame`.
+  Summaries and exports (`describe()`, `min()`, `sink_parquet`, `explain()`)
+  give Polars' own result. Some checks can only be made when the plan runs: a
+  chain that added rows with no point or time (a full join, `shift`), or
+  changed the lent row numbers, raises `ValueError` when its rows are first
+  needed, where a `DataFrame` refuses the call or returns Polars' frame;
+  collect first to get those. A call on a `Track` works out its rows at once,
+  to know whether they are still in time order. A collection holding a
+  `LazyFrame` cannot be changed in place: `append`, `extend`, `insert`,
+  `pop`, `remove`, `clear`, `del` and item assignment raise `TypeError`;
+  `collect()` it first. These worked before, by creating every shape and
+  dropping the frame.
 - **`filter_by_predicate(function)`** filters a collection to the shapes for
   which a function returns True: what `filter(function)` did.
 - **`crs=` on `from_shapely`, `from_polars`, `from_geopandas`, `to_shapely` and
