@@ -1198,13 +1198,28 @@ def test_track_mutation():
 def test_collection_filter():
     shapes = [GeoPoint(Coordinate(float(i), 0.0), dt=datetime(2020, 1, i + 1)) for i in range(4)]
     fcol = FeatureCollection(shapes)
-    assert fcol.filter(lambda x: x.centroid.longitude > 1) == FeatureCollection(shapes[2:])
+    with pytest.warns(DeprecationWarning, match=r'use filter_by_predicate\(function\)'):
+        assert fcol.filter(lambda x: x.centroid.longitude > 1) == FeatureCollection(shapes[2:])
+    with pytest.warns(DeprecationWarning):
+        assert fcol.filter(predicate=lambda x: x.centroid.longitude > 1) == FeatureCollection(shapes[2:])
+
+    # Anything but one function behaves as before on a collection built from shapes
+    with pytest.warns(DeprecationWarning), pytest.raises(TypeError):
+        fcol.filter(1)
+    with pytest.warns(DeprecationWarning), pytest.raises(TypeError):
+        fcol.filter()
+
+
+def test_collection_filter_by_predicate():
+    shapes = [GeoPoint(Coordinate(float(i), 0.0), dt=datetime(2020, 1, i + 1)) for i in range(4)]
+    fcol = FeatureCollection(shapes)
+    assert fcol.filter_by_predicate(lambda x: x.centroid.longitude > 1) == FeatureCollection(shapes[2:])
 
     track = Track(shapes)
-    filtered = track.filter(lambda x: x.centroid.longitude % 2 == 0)
+    filtered = track.filter_by_predicate(lambda x: x.centroid.longitude % 2 == 0)
     assert isinstance(filtered, Track)
     assert filtered == Track([shapes[0], shapes[2]])
-    assert track.filter(lambda x: False) == Track([])
+    assert track.filter_by_predicate(lambda x: False) == Track([])
 
 
 def test_featurecollection_eq():

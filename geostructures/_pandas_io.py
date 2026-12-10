@@ -236,4 +236,5 @@ def shapes_from_pandas(
     }
     return LazyPoints(
         lons, lats, times, rows, columns, {k: v for k, v in series.items() if v is not None},
+        None if wgs84 else crs,
     )

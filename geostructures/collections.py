@@ -13,6 +13,7 @@ from typing import (
     Callable, cast, Any, List, Dict, Iterable, Optional, Union, Sequence, Tuple, Type,
     TypedDict, TypeVar
 )
+import warnings
 from zipfile import ZipFile
 
 import numpy as np
@@ -25,6 +26,9 @@ from geostructures._base import (
 )
 from geostructures._crs import WGS84, is_wgs84, project_geometries
 from geostructures._columnar import ShapeColumns, points_in_shape, shape_envelope
+from geostructures._frame_calls import (
+    frame_attribute, frame_call, frame_item, frame_names, is_tool_frame, takes_frame_calls
+)
 from geostructures._geometry import convex_hull
 from geostructures._pandas_io import shapes_from_pandas
 from geostructures._polars_io import collection_to_html, shapes_from_polars, shapes_to_polars
@@ -48,6 +52,19 @@ def _intersects_time_rule(columns: ShapeColumns, dt: TimeInterval) -> np.ndarray
     via shape.contains, or for a GeoPoint query, equality - which compares dt)
     """
     return columns.time_intersects(dt) & (~columns.is_point | columns.time_within(dt))
+
+
+# No argument given (see _single_argument)
+_MISSING = object()
+
+
+def _single_argument(args: Tuple, kwargs: Dict[str, Any], keyword: str) -> Any:
+    """The one argument given, by position or as keyword; _MISSING otherwise"""
+    if len(args) == 1 and not kwargs:
+        return args[0]
+    if not args and list(kwargs) == [keyword]:
+        return kwargs[keyword]
+    return _MISSING
 
 
 def _check_shapes(shapes: Sequence[Any]) -> None:
@@ -146,9 +163,20 @@ class CollectionBase:
         """Remove and return the shape at index (default last)"""
         return self._modify().pop(index)
 
-    def remove(self, shape: BaseShape):
-        """Remove the first occurrence of shape; raises ValueError if absent"""
+    def remove(self, *args: Any, **kwargs: Any):
+        """
+        Remove the first occurrence of shape; raises ValueError if absent.
+
+        On a collection holding a frame (see __getattr__), anything other than
+        a shape is the frame's own remove: fc.remove(pl.col('speed') > 40)
+        """
+        shape = _single_argument(args, kwargs, 'shape')
+        if not isinstance(shape, BaseShape) and takes_frame_calls(self):
+            return frame_call(self, 'remove', args, kwargs)
+        if shape is _MISSING:
+            raise TypeError('remove() takes one argument, the shape to remove')
         del self[self._shapes.index(shape)]
+        return None
 
     def clear(self):
         """Remove every shape"""
@@ -158,8 +186,18 @@ class CollectionBase:
         """The position of the first occurrence of shape; raises ValueError if absent"""
         return self.geoshapes.index(shape)
 
-    def count(self, shape: BaseShape) -> int:
-        """The number of occurrences of shape"""
+    def count(self, *args: Any, **kwargs: Any) -> Any:
+        """
+        The number of occurrences of shape.
+
+        On a collection holding a frame (see __getattr__), anything other
+        than a shape is the frame's own count: fc.count()
+        """
+        shape = _single_argument(args, kwargs, 'shape')
+        if not isinstance(shape, BaseShape) and takes_frame_calls(self):
+            return frame_call(self, 'count', args, kwargs)
+        if shape is _MISSING:
+            raise TypeError('count() takes one argument, the shape to count')
         return self.geoshapes.count(shape)
 
     def __iadd__(self, other):
@@ -179,6 +217,32 @@ class CollectionBase:
     def __len__(self):
         """The number of shapes"""
         return len(self._shapes)
+
+    def __dir__(self):
+        return sorted(set(super().__dir__()) | set(frame_names(self)))
+
+    def __getattr__(self, name: str):
+        """
+        Frame calls. A collection read by from_polars from a DataFrame hands a
+        name it does not have to the frame it holds, so the frame tool's own
+        methods can be called on it in the tool's own syntax:
+
+            fc.filter(pl.col('speed') > 5).sort('datetime_start')
+
+        For the length of each call the frame also holds each point's
+        longitude and latitude and its start and end times, under the names
+        the source gave them (a source read with a crs lends 'longitude' and
+        'latitude', in WGS84), so they can be used in the call; a change made
+        to one of them is not kept. The result is a collection again when it
+        is the collection's rows (filtered, reordered or repeated), with each
+        row's point and time kept with it. Anything else is the tool's own
+        result: a Series, a summary such as describe(), or a frame that no
+        longer has the collection's rows (with a warning).
+
+        Exports (to_..., write_...) and summaries run on the frame with the
+        lent columns. A collection built from shapes takes no frame calls.
+        """
+        return frame_attribute(self, name)
 
     @cached_property
     def bounds(self) -> Tuple[float, float, float, float]:
@@ -341,9 +405,38 @@ class CollectionBase:
 
         return mask
 
-    def filter(self: _COL_TYPE, predicate: Callable[[BaseShape], bool]) -> _COL_TYPE:
+    def filter(self, *args: Any, **kwargs: Any):
+        """
+        Filter the collection to the shapes for which a function returns True.
+        Deprecated in this form: use filter_by_predicate.
+
+        On a collection holding a frame (see __getattr__), anything other
+        than one function is the frame's own filter:
+        fc.filter(pl.col('speed') > 5)
+
+        Args:
+            predicate:
+                A function accepting a shape and returning a bool
+
+        Returns:
+            A shape collection of the same type as the original
+        """
+        predicate = _single_argument(args, kwargs, 'predicate')
+        if not callable(predicate) and takes_frame_calls(self):
+            return frame_call(self, 'filter', args, kwargs)
+        warnings.warn(
+            'filter(function) is deprecated; use filter_by_predicate(function)',
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.filter_by_predicate(*args, **kwargs)
+
+    def filter_by_predicate(
+        self: _COL_TYPE, predicate: Callable[[BaseShape], bool]
+    ) -> _COL_TYPE:
         """
         Filter the collection to the shapes for which predicate returns True.
+        Creates every shape.
 
         Args:
             predicate:
@@ -1181,10 +1274,16 @@ class FeatureCollection(CollectionBase):
         self._modify().append(shape)
 
     def extend(self, shapes: Iterable[BaseShape]):
-        """Add shapes to the end of the collection"""
+        """
+        Add shapes to the end of the collection. On a collection holding a
+        frame (see __getattr__), a frame is the frame's own extend.
+        """
+        if is_tool_frame(self, shapes):
+            return frame_call(self, 'extend', (shapes,), {})
         shapes = list(shapes)
         _check_shapes(shapes)
         self._modify().extend(shapes)
+        return None
 
     def insert(self, index: int, shape: BaseShape):
         """Insert a shape before index"""
@@ -1202,9 +1301,16 @@ class FeatureCollection(CollectionBase):
         return True
 
     def __getitem__(self, item):
-        """Indexing returns a shape; slicing returns a FeatureCollection"""
+        """
+        Indexing returns a shape; slicing returns a FeatureCollection. On a
+        collection holding a frame (see __getattr__), a column name gives the
+        column, a boolean mask the rows where it is True, and any other key
+        goes to the frame's own [].
+        """
         if isinstance(item, slice):
             return self._subset(np.arange(len(self))[item])
+        if not isinstance(item, (int, np.integer)) and takes_frame_calls(self):
+            return frame_item(self, item)
         return self._shapes[item]
 
     def __repr__(self):
@@ -1304,7 +1410,12 @@ class Track(CollectionBase):
         shapes.insert(_insertion_point(shapes, shape), shape)
 
     def extend(self, shapes: Iterable[BaseShape]):
-        """Add shapes, keeping the track ordered by start time"""
+        """
+        Add shapes, keeping the track ordered by start time. On a track
+        holding a frame (see __getattr__), a frame is the frame's own extend.
+        """
+        if is_tool_frame(self, shapes):
+            return frame_call(self, 'extend', (shapes,), {})
         shapes = list(shapes)
         _check_shapes(shapes)
         self._check_timed(shapes)
@@ -1312,6 +1423,7 @@ class Track(CollectionBase):
         current.extend(shapes)
         # Stable, as Track(old + new) would order them
         current.sort(key=_start_micros)
+        return None
 
     def __eq__(self, other):
         """Test equality"""
@@ -1345,6 +1457,10 @@ class Track(CollectionBase):
             track[0]
             ```
 
+        On a track holding a frame (see CollectionBase.__getattr__), a
+        column name gives the column, a boolean mask the rows where it is
+        True, and any other key goes to the frame's own [].
+
         Returns:
             Track, or a single geoshape when indexed by integer
         """
@@ -1369,6 +1485,9 @@ class Track(CollectionBase):
             if val.stop:
                 mask &= columns.ends_before(default_to_zulu(val.stop))
             return self._subset(mask)
+
+        if not isinstance(val, np.integer) and takes_frame_calls(self):
+            return frame_item(self, val)
 
         raise TypeError(f'Tracks cannot be indexed by {type(val)}')
 

@@ -231,19 +231,21 @@ class _Source:  # pylint: disable=too-few-public-methods
     from. For a LazyPoints, geometries is a (longitudes, latitudes) pair of
     arrays. shapes maps a source row to its shape, once created. columns, for
     a collection read from a frame, maps each role ('longitude', 'latitude',
-    'datetime_start', 'datetime_end') to the source column that filled it, and
-    series holds each source column a store is a view of.
+    'datetime_start', 'datetime_end') to the source column that filled it,
+    series holds each source column a store is a view of, and crs is the CRS
+    the source's coordinates were projected from (None for WGS84).
     """
 
-    __slots__ = ('geometries', 'times', 'properties', 'shapes', 'columns', 'series')
+    __slots__ = ('geometries', 'times', 'properties', 'shapes', 'columns', 'series', 'crs')
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments
         self,
         geometries: Any,
         times: _TimeColumns,
         properties: Sequence,
         columns: Optional[Dict[str, str]] = None,
         series: Optional[Dict[str, Any]] = None,
+        crs: Optional[str] = None,
     ):
         self.geometries = geometries
         self.times = times
@@ -251,6 +253,7 @@ class _Source:  # pylint: disable=too-few-public-methods
         self.shapes: Dict[int, BaseShape] = {}
         self.columns = columns
         self.series = series
+        self.crs = crs
 
 
 class LazyShapes(Sequence[BaseShape]):
@@ -456,6 +459,10 @@ class LazyPoints(LazyShapes):
 
         series: (Optional)
             For points read from a frame: each source column a store is a view of
+
+        crs: (Optional)
+            For points read from a frame: the CRS their coordinates were
+            projected from, if not WGS84
     """
 
     def __init__(  # pylint: disable=super-init-not-called,too-many-arguments
@@ -466,6 +473,7 @@ class LazyPoints(LazyShapes):
         properties: Optional[Sequence[Optional[Dict]]] = None,
         columns: Optional[Dict[str, str]] = None,
         series: Optional[Dict[str, Any]] = None,
+        crs: Optional[str] = None,
     ):
         # Store what Coordinate would; it wraps values outside its range
         lons, lats, wrapped = stored_coordinates(longitudes, latitudes)
@@ -484,9 +492,28 @@ class LazyPoints(LazyShapes):
                 properties if properties is not None else [None] * n,
                 columns,
                 series,
+                crs,
             ),
             n,
         )
+
+    @classmethod
+    def _from_stores(  # pylint: disable=too-many-arguments
+        cls,
+        longitudes: np.ndarray,
+        latitudes: np.ndarray,
+        times: _TimeColumns,
+        properties: Sequence,
+        columns: Optional[Dict[str, str]],
+        crs: Optional[str],
+    ) -> 'LazyPoints':
+        """Points from stores already checked and wrapped (taken from another LazyPoints)"""
+        new = cls.__new__(cls)
+        new._set_source(
+            _Source((longitudes, latitudes), times, properties, columns, crs=crs),
+            len(longitudes),
+        )
+        return new
 
     def _set_source(self, source: _Source, n: int) -> None:
         self._source, self._rows, self._n = source, None, n
@@ -534,6 +561,7 @@ class LazyPoints(LazyShapes):
             source.times.take(idx),
             take(idx) if take is not None else [properties[i] for i in idx.tolist()],
             source.columns,
+            crs=source.crs,
         )
         new_source.shapes = _carried_shapes(source.shapes, idx)
         new._set_source(new_source, n)

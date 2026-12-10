@@ -169,7 +169,7 @@ def test_same_answers_as_points_built_one_at_a_time(held):
     _same([fcol[0], fcol[-1], fcol[3]], [reference[0], reference[-1], reference[3]])
     assert fcol[3] is fcol[3]
     _same(fcol.filter_by_property('speed', lambda x: x > 50), reference.filter_by_property('speed', lambda x: x > 50))
-    _same(fcol.filter(lambda x: x.properties['id'] % 3 == 0), reference.filter(lambda x: x.properties['id'] % 3 == 0))
+    _same(fcol.filter_by_predicate(lambda x: x.properties['id'] % 3 == 0), reference.filter_by_predicate(lambda x: x.properties['id'] % 3 == 0))
     _same(fcol, reference)
     _same(fcol.geoshapes, reference.geoshapes)
     assert fcol == reference
