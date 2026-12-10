@@ -88,6 +88,11 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Deprecated
 
+- **`filter(function)` is deprecated; use `filter_by_predicate(function)`.**
+  It still works and gives a `DeprecationWarning`. On a collection holding a
+  frame, `filter` with anything other than one function is the frame's own
+  filter.
+
 - **Mutating shapes is deprecated; shapes will become immutable.** Immutable
   shapes keep cached values (bounds, area, shapely conversion) and hashes
   correct, and are a prerequisite for planned array-backed collections. During
@@ -416,6 +421,34 @@ to [Semantic Versioning](https://semver.org/).
   collection's properties, as in any pandas view of that frame; under pandas
   3, or with copy-on-write on, the two stay independent. Needs pandas only,
   not geopandas or Shapely; requires the `df` extra.
+- **Frame calls on a collection read by `from_polars` from a `DataFrame`.**
+  A method or attribute the collection does not have is handed to the frame
+  it holds, in Polars' own syntax, and a call that gives back the
+  collection's rows (filtered, reordered or repeated) is a collection again,
+  of the same class, with each row's point and time kept with it:
+  `fc.filter(pl.col('speed') > 5).sort('t').with_columns(knots=pl.col('speed') * 1.944)`.
+  For the length of each call the frame also holds each point's longitude
+  and latitude and its times, under the names the source gave them, so they
+  can be used in the call; a change made to one of them is not kept (move a
+  point or change its time with geostructures' own methods). A source read
+  with a `crs` lends `longitude` and `latitude`, in WGS84. Frame calls and
+  geostructures' own methods mix in one chain. What is not the collection's
+  rows comes back as Polars gave it: a Series (`fc['speed']`), a summary
+  (`describe()`, `min()`, `count()`), an export (`write_parquet`, `to_dict`),
+  or, with a `NotACollectionWarning`, a frame that no longer has the rows
+  (`fc.select(pl.col('speed').mean())`). A call that adds rows with no point
+  or time (a full join, `shift`) is refused with a `RowsRefusedWarning`, and
+  the collection is returned unchanged; a left join repeats points. A frame
+  call on a `Track` whose result is out of time order gives a
+  `FeatureCollection`, with a `TrackOrderWarning`; the track itself is never
+  changed. `fc['column']` gives a column and `fc[mask]` the rows where a
+  boolean mask is true. `filter`, `count` and `remove` are geostructures' own
+  when given a function or a shape and Polars' otherwise, `extend` is Polars'
+  when given a frame, and `copy`, `clear`, `index`, `first` and `last` stay
+  geostructures'. Collections built from shapes, and those holding a
+  `LazyFrame` or a pandas frame, take no frame calls yet.
+- **`filter_by_predicate(function)`** filters a collection to the shapes for
+  which a function returns True: what `filter(function)` did.
 - **`crs=` on `from_shapely`, `from_polars`, `from_geopandas`, `to_shapely` and
   `to_geopandas`**, on `FeatureCollection` and `Track`. geostructures still
   works in WGS84 throughout; the keyword says what CRS the coordinates are in

@@ -87,10 +87,197 @@ class _FrameRows(Sequence[Dict]):
         """The data, as a polars.DataFrame"""
         return self._frame
 
+    @property
+    def frame_calls(self) -> '_PolarsFrameCalls':
+        """What frame calls need to know about Polars (see geostructures._frame_calls)"""
+        return _FRAME_CALLS
+
     def take(self, idx: np.ndarray) -> '_FrameRows':
         """The rows idx selects, in its order"""
         frame = self._frame
         return _FrameRows(frame[idx] if frame.width else frame, len(idx))
+
+
+class _PolarsFrameCalls:
+    """
+    The Polars part of frame calls on a collection holding a polars.DataFrame
+    (see geostructures._frame_calls): lending columns, reading '__row' back,
+    and the methods that summarise a frame rather than give its rows.
+
+    '__row' is lent as a one-field struct, Struct({'i': Int64}), so that
+    Polars' numeric and integer selectors (cs.numeric(), cs.integer()) pass
+    it by; anything that does change it is caught by positions().
+    """
+
+    tool = 'Polars'
+
+    # Never the collection's rows: they run on the frame without '__row', and
+    # what they give back is returned as it is. The first group reduce the
+    # frame keeping its column names (so they would give a '__row' of
+    # statistics); the rest read rows or compare whole rows, which '__row'
+    # would make all different.
+    summaries = frozenset({
+        'approx_n_unique', 'corr', 'count', 'describe', 'max', 'max_horizontal', 'mean',
+        'mean_horizontal', 'median', 'min', 'min_horizontal', 'n_unique', 'null_count',
+        'product', 'quantile', 'std', 'sum', 'sum_horizontal', 'var',
+        'equals', 'estimated_size', 'get_columns', 'glimpse', 'hash_rows', 'is_duplicated',
+        'is_unique', 'item', 'iter_columns', 'iter_rows', 'iter_slices', 'lazy',
+        'partition_by', 'row', 'rows', 'rows_by_key', 'serialize', 'transpose',
+    })
+
+    @staticmethod
+    def _series(pl: Any, column: Any) -> Any:
+        """A lent column as a Series, sharing the store's memory"""
+        if column.kind == 'row':
+            return pl.Series('i', column.values).to_frame().to_struct(column.name)
+        series = pl.Series(column.name, column.values)
+        if column.kind == 'time':
+            series = series.cast(pl.Datetime('us', column.zone))
+            if column.has is not None:
+                # Rows without a time hold 0 in the store; lent as missing,
+                # which adds a validity mask and copies nothing else
+                series = pl.select(
+                    pl.when(pl.Series(column.has)).then(series).alias(column.name)
+                ).to_series()
+        return series
+
+    @staticmethod
+    def columns(frame: Any) -> List[str]:
+        """The frame's column names"""
+        return frame.columns
+
+    @staticmethod
+    def call(  # pylint: disable=too-many-arguments
+        frame: Any, row: str, name: str, args: Tuple, kwargs: Dict[str, Any]
+    ) -> Any:
+        """The frame's method name, called on the lent frame"""
+        if name == 'select':
+            # Choosing columns keeps the rows. Not select('__row', ...):
+            # Polars broadcasts an aggregate beside it, giving every row the
+            # aggregate. A result as tall as the frame is its rows, and gets
+            # '__row' back; any other is the tool's own frame
+            result = frame.select(*args, **kwargs)
+            if result.height == frame.height and row not in result.columns:
+                result = result.with_columns(frame.get_column(row))
+            return result
+        if name == 'unique' and not args and kwargs.get('subset') is None:
+            # Unique over every column but '__row', which differs on every row
+            kwargs = {**kwargs, 'subset': [x for x in frame.columns if x != row]}
+        return getattr(frame, name)(*args, **kwargs)
+
+    @staticmethod
+    def data(frame: Any, names: List[str]) -> Any:
+        """
+        The frame without the columns names. Not frame.drop, which brings
+        every column into one chunk where they are chunked differently (as
+        after a join)
+        """
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        drop = set(names)
+        return pl.DataFrame([frame.get_column(x) for x in frame.columns if x not in drop])
+
+    @staticmethod
+    def described(name: str, empty: Any, n: int) -> Tuple[bool, Any]:
+        """
+        An attribute read from the names and types alone (empty is the lent
+        frame without rows and without '__row'), so that reading it lends nothing
+        """
+        if name in ('columns', 'dtypes', 'schema', 'width'):
+            return True, getattr(empty, name)
+        if name == 'height':
+            return True, n
+        if name == 'shape':
+            return True, (n, empty.width)
+        return False, None
+
+    @staticmethod
+    def drop(frame: Any, names: List[str]) -> Any:
+        """A frame handed to the user, without the columns names"""
+        return frame.drop([x for x in names if x in frame.columns])
+
+    @staticmethod
+    def empty(frame: Any) -> Any:
+        """The frame's columns, without rows"""
+        return frame.clear()
+
+    @staticmethod
+    def held(frame: Any, n: int) -> _FrameRows:
+        """The data of a collection of n rows"""
+        return _FrameRows(frame, n)
+
+    @staticmethod
+    def is_frame(value: Any) -> bool:
+        """Whether value is a polars.DataFrame"""
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        return isinstance(value, pl.DataFrame)
+
+    def lend(self, frame: Any, columns: List[Any]) -> Any:
+        """
+        The frame with the lent columns added, none of them copied. Each is
+        cut into the chunks the frame's own columns have: a frame read from
+        Parquet comes in many, and Polars would otherwise bring every column
+        into one chunk on every call
+        """
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        lent = [self._series(pl, x) for x in columns]
+        if not frame.width:
+            return pl.DataFrame(lent)
+
+        first = frame.get_column(frame.columns[0])
+        if first.n_chunks() > 1:
+            lengths = [len(x) for x in first.get_chunks()]
+            offsets = np.cumsum([0] + lengths[:-1]).tolist()
+            lent = [
+                pl.concat([x.slice(o, k) for o, k in zip(offsets, lengths)], rechunk=False)
+                for x in lent
+            ]
+        return frame.with_columns(lent)
+
+    @staticmethod
+    def positions(frame: Any, row: str) -> Tuple[str, Optional[np.ndarray]]:
+        """
+        The positions '__row' holds: ('ok', positions); ('nulls', None) where
+        some are missing; ('changed', None) where '__row' is gone or no longer
+        the type it was lent as
+        """
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        if row not in frame.columns:
+            return 'changed', None
+        column = frame.get_column(row)
+        if column.dtype != pl.Struct({'i': pl.Int64}):
+            return 'changed', None
+        field = column.struct.field('i')
+        if column.null_count() or field.null_count():
+            return 'nulls', None
+        return 'ok', field.to_numpy()
+
+    @staticmethod
+    def unchanged(result: Any, lent: Any, row: str) -> bool:
+        """
+        Whether '__row' in the result is the very memory lent, so no row was
+        dropped, added or moved (as after with_columns). Compared by address,
+        which costs nothing; a copy of the same values reads as changed,
+        which only costs taking every row
+        """
+        def _chunks(frame: Any) -> List[Tuple[int, int]]:
+            field = frame.get_column(row).struct.field('i')
+            return [
+                (x.to_numpy(allow_copy=False).__array_interface__['data'][0], len(x))
+                for x in field.get_chunks()
+            ]
+
+        try:
+            return _chunks(result) == _chunks(lent)
+        except RuntimeError:  # pragma: no cover
+            # Polars could not read a chunk without a copy
+            return False
+
+
+_FRAME_CALLS = _PolarsFrameCalls()
 
 
 class _LazyFrameRows(Sequence[Dict]):
@@ -435,6 +622,7 @@ def shapes_from_polars(
     }
     return LazyPoints(
         lons, lats, times, rows, columns, {k: v for k, v in series.items() if v is not None},
+        None if wgs84 else crs,
     )
 
 
