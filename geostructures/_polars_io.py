@@ -165,6 +165,26 @@ class _PolarsFrameCalls:
         return frame.columns
 
     @staticmethod
+    def concat(frame: Any, n: int, other: Any, k: int) -> Any:
+        """
+        The n rows of frame followed by the k rows of other, matched by
+        column name; a column one of them lacks is missing in its rows.
+        Columns of the same name and different types raise Polars' own error
+        """
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        if not frame.width and not other.width:
+            return frame
+
+        def _filled(part: Any, height: int, add: Any) -> Any:
+            missing = [(x, y) for x, y in add.schema.items() if x not in part.columns]
+            nulls = [pl.repeat(None, height, dtype=y, eager=True).alias(x) for x, y in missing]
+            return part.hstack(nulls) if part.width else pl.DataFrame(nulls)
+
+        frame, other = _filled(frame, n, other), _filled(other, k, frame)
+        return pl.concat([frame, other.select(frame.columns)], how='vertical', rechunk=False)
+
+    @staticmethod
     def call(  # pylint: disable=too-many-arguments
         frame: Any, row: str, name: str, args: Tuple, kwargs: Dict[str, Any]
     ) -> Any:
@@ -286,6 +306,29 @@ class _PolarsFrameCalls:
         if column.null_count() or field.null_count():
             return 'nulls', None
         return 'ok', field.to_numpy()
+
+    @staticmethod
+    def rows_frame(frame: Any, rows: List[Dict]) -> Any:
+        """
+        A frame of rows (each a shape's properties) to add to frame: its
+        columns, each with frame's type, then any key frame lacks. A value a
+        column's type cannot hold raises Polars' own error
+        """
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        schema = frame.schema
+        keys = list(dict.fromkeys([*schema.names(), *(key for row in rows for key in row)]))
+        columns = []
+        for key in keys:
+            values = [row.get(key) for row in rows]
+            if key in schema:
+                columns.append(pl.Series(key, values, dtype=schema[key], strict=True))
+                continue
+            try:
+                columns.append(pl.Series(key, values))
+            except TypeError:
+                columns.append(pl.Series(key, values, dtype=pl.Object))
+        return pl.DataFrame(columns)
 
     @staticmethod
     def unchanged(result: Any, lent: Any, row: str) -> bool:

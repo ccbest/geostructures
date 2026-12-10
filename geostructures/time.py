@@ -431,6 +431,31 @@ class _Zones:
         codes = np.where(use_self, _codes(self), _codes(other))
         return _Zones(codes=codes.astype(np.uint8 if len(zones) <= 256 else np.uint32), zones=zones)
 
+    def concat(self, other: _Zones, n: int, k: int, timed: Tuple[bool, bool]) -> _Zones:
+        """
+        The zones of self's n rows followed by other's k. timed says whether
+        any row of each has a time: the zone of a row without one is never
+        read, so a side with no time takes the other's zone
+        """
+        if not timed[1] and self.codes is None:
+            return self
+        if not timed[0] and other.codes is None:
+            return other
+        if self.codes is None and other.codes is None and self.zone is other.zone:
+            return self
+        both = np.concatenate([np.ones(n, dtype=bool), np.zeros(k, dtype=bool)])
+        return _Zones.pick(self._padded(0, k), both, other._padded(n, 0))
+
+    def _padded(self, before: int, after: int) -> _Zones:
+        """These zones with rows added before and after them (their zone is never read)"""
+        if self.codes is None:
+            return self
+        codes = np.concatenate([
+            np.zeros(before, dtype=self.codes.dtype), self.codes,
+            np.zeros(after, dtype=self.codes.dtype),
+        ])
+        return _Zones(codes=codes, zones=self.zones)
+
     def take(self, idx: np.ndarray) -> _Zones:
         if self.codes is None:
             return self
@@ -568,6 +593,27 @@ class _TimeColumns:
         """n rows, none with a time"""
         zeros = np.zeros(n, dtype=np.int64)
         return cls(zeros, zeros, np.zeros(n, dtype=bool), _Zones(), _Zones())
+
+    def concat(self, other: _TimeColumns) -> _TimeColumns:
+        """These rows followed by other's"""
+        n, k = len(self), len(other)
+        timed = (
+            n > 0 and (self._has is None or bool(self._has.any())),
+            k > 0 and (other._has is None or bool(other._has.any())),
+        )
+        starts = np.concatenate([self.starts, other.starts])
+        one = self.ends is self.starts and other.ends is other.starts
+        ends = starts if one else np.concatenate([self.ends, other.ends])
+        has = None
+        if self._has is not None or other._has is not None:
+            has = np.concatenate([self.has_dt, other.has_dt])
+            if _all(has):
+                has = None
+        return _TimeColumns(
+            starts, ends, has,
+            self._start_zones.concat(other._start_zones, n, k, timed),
+            self._end_zones.concat(other._end_zones, n, k, timed),
+        )
 
     def take(self, idx: np.ndarray) -> _TimeColumns:
         starts = self.starts[idx]
