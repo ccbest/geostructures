@@ -171,6 +171,18 @@ class _PandasFrameCalls:
         return list(frame.columns)
 
     @staticmethod
+    def concat(frame: Any, n: int, other: Any, k: int) -> Any:  # pylint: disable=unused-argument
+        """
+        The rows of frame followed by those of other, matched by column name,
+        as pandas.concat gives them: a column one of them lacks is missing in
+        its rows, and a column's type widens to hold both (int64 with a
+        missing value becomes float64)
+        """
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        return pd.concat([frame, other])
+
+    @staticmethod
     def data(frame: Any, names: List[str]) -> Any:
         """
         The frame without the columns names, sharing the others' memory. Not
@@ -286,6 +298,22 @@ class _PandasFrameCalls:
             if integer:
                 return 'ok', column.to_numpy(dtype=np.int64)
         return 'changed', None
+
+    @staticmethod
+    def rows_frame(frame: Any, rows: List[Dict]) -> Any:
+        """
+        A frame of rows (each a shape's properties) to add to frame, labelled
+        after frame's largest label where its index is of integers (from 0
+        otherwise)
+        """
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        _warn_old(pd)
+        index = frame.index
+        start = 0
+        if len(index) and pd.api.types.is_integer_dtype(index.dtype):
+            start = int(index.max()) + 1
+        return pd.DataFrame(rows, index=pd.RangeIndex(start, start + len(rows)))
 
     @staticmethod
     def unchanged(result: Any, lent: Any, row: str) -> bool:

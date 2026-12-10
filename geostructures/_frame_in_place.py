@@ -1,0 +1,258 @@
+"""
+geostructures' own in-place methods on a collection that holds a frame (see
+geostructures._frame_calls): append, extend, insert, pop, remove, clear,
+del fc[i], fc[i] = shape, the geoshapes setter, + and +=. Each adds or removes
+the same rows in the data, the points and the times, and the collection
+keeps holding its frame; no shape is built for the rows already there.
+
+An added shape's properties are matched to the frame's columns by name: a
+column the shape lacks is missing in its row, and a property the frame lacks
+becomes a new column, missing in every other row. A value a column's type
+cannot hold raises the tool's own error, and the collection is unchanged.
+
+A shape the points cannot hold (anything but a GeoPoint without Z or M) is
+not added this way: with a FrameDroppedWarning, the collection builds every
+shape and becomes a list of shapes, as one built from shapes is, and takes
+no frame calls. A collection holding a lazy frame refuses every one of these
+(TypeError), as its rows are not known until the plan runs.
+
+Each function returns False (or None) for a collection that holds no frame,
+which then does what it does today.
+"""
+
+__all__ = [
+    'FrameDroppedWarning', 'frame_added', 'frame_clear', 'frame_delete', 'frame_extend',
+    'frame_insert', 'frame_pop', 'frame_set',
+]
+
+from typing import Any, Callable, Iterable, List, Optional, Tuple, Union
+import warnings
+
+import numpy as np
+
+from geostructures._base import BaseShape
+from geostructures._frame_calls import _calls, _frame, _replace, _state, refuse_in_place
+from geostructures._shapely_io import LazyPoints, _Source
+from geostructures.structures import GeoPoint
+from geostructures.time import _TimeColumns
+
+
+class FrameDroppedWarning(UserWarning):
+    """A shape the frame's points cannot hold was added, so the collection no longer holds a frame"""
+
+
+# The rows a change adds: longitudes, latitudes, times and the data frame
+_Rows = Tuple[np.ndarray, np.ndarray, _TimeColumns, Any]
+
+
+def _held(fc: Any) -> Optional[_Source]:
+    """
+    What fc's points and data are, where it holds a frame (TypeError where
+    the frame is lazy); None otherwise
+    """
+    source = _state(fc)
+    if source is not None:
+        refuse_in_place(fc)
+    return source
+
+
+def _holdable(shape: BaseShape) -> bool:
+    """Whether the points can hold shape: a GeoPoint without Z or M"""
+    return type(shape) is GeoPoint and not shape.has_z and not shape.has_m  # pylint: disable=unidiomatic-typecheck
+
+
+def _is_track(fc: Any) -> bool:
+    # Imported here: collections imports this module
+    from geostructures.collections import Track  # pylint: disable=import-outside-toplevel,cyclic-import
+
+    return isinstance(fc, Track)
+
+
+def _position(index: Any, n: int, message: str) -> int:
+    """index as a position in n rows, as a list reads it; IndexError(message) outside them"""
+    i = int(index)
+    if i < 0:
+        i += n
+    if not 0 <= i < n:
+        raise IndexError(message)
+    return i
+
+
+def _added(source: _Source, other: Any, stacklevel: int) -> Optional[_Rows]:
+    """
+    The rows other adds to the collection source belongs to: another
+    collection holding a frame of the same tool gives its own rows as they
+    are; shapes give a row each. None, after a FrameDroppedWarning, where a
+    shape cannot be held
+    """
+    calls = _calls(source)
+    from geostructures.collections import CollectionBase  # pylint: disable=import-outside-toplevel,cyclic-import
+
+    theirs = _state(other) if isinstance(other, CollectionBase) else None
+    if theirs is not None and type(_calls(theirs)) is type(calls):
+        lons, lats = theirs.geometries
+        return lons, lats, theirs.times, _frame(theirs)
+
+    shapes: List[BaseShape] = list(other)
+    if not all(_holdable(x) for x in shapes):
+        warnings.warn(
+            'A shape that is not a point (or has Z or M values) was added to a collection '
+            "holding a frame's points, which cannot hold it; every shape has been built and "
+            'the collection holds a list of shapes from now on, so it takes no frame calls.',
+            FrameDroppedWarning,
+            stacklevel=stacklevel + 1,
+        )
+        return None
+
+    lons = np.array([x.coordinate.longitude for x in shapes], dtype=np.float64)  # type: ignore[attr-defined]
+    lats = np.array([x.coordinate.latitude for x in shapes], dtype=np.float64)  # type: ignore[attr-defined]
+    times = _TimeColumns.from_intervals([x.dt for x in shapes])
+    data = calls.rows_frame(_frame(source), [dict(x._properties) for x in shapes])  # pylint: disable=protected-access
+    return lons, lats, times, data
+
+
+def _settle(fc: Any, points: LazyPoints, order: np.ndarray) -> None:
+    """fc holds points' rows in order (a Track's then ordered by start time, stably)"""
+    if _is_track(fc):
+        starts = points._source.times.starts  # pylint: disable=protected-access
+        order = order[np.argsort(starts[order], kind='stable')]
+    _replace(fc, points.take(order))
+
+
+def _add(
+    fc: Any, other: Any, place: Callable[[int, int], np.ndarray], stacklevel: int
+) -> bool:
+    """
+    Add other's rows to fc, which then holds the rows place(n, k) gives, in
+    its order: positions below n are fc's n rows, the rest other's k. False
+    where fc holds no frame, or a shape could not be held
+    """
+    source = _held(fc)
+    if source is None:
+        return False
+    added = _added(source, other, stacklevel + 1)
+    if added is None:
+        return False
+
+    calls = _calls(source)
+    lons, lats = source.geometries
+    new_lons, new_lats, new_times, new_data = added
+    n, k = len(lons), len(new_lons)
+    order = place(n, k)  # before anything changes, as it may raise as a list would
+    frame = calls.concat(_frame(source), n, new_data, k)
+    points = LazyPoints._from_stores(  # pylint: disable=protected-access
+        np.concatenate([lons, new_lons]),
+        np.concatenate([lats, new_lats]),
+        source.times.concat(new_times),
+        calls.held(frame, n + k),
+        source.columns,
+        source.crs,
+    )
+    if calls.columns(frame) == calls.columns(_frame(source)):
+        # The shapes already created are still their rows' (a new column
+        # would be missing from their properties)
+        points._source.shapes = dict(source.shapes)  # pylint: disable=protected-access
+    _settle(fc, points, order)
+    return True
+
+
+def _remove(fc: Any, keep: Callable[[int], np.ndarray]) -> bool:
+    """fc keeps the rows keep(n) gives. False where it holds no frame"""
+    if _held(fc) is None:
+        return False
+    points = fc._shapes  # pylint: disable=protected-access
+    _replace(fc, points.take(keep(len(points))))
+    return True
+
+
+def frame_added(fc: Any, other: Union[BaseShape, Iterable[BaseShape]]) -> Any:
+    """
+    fc + other on a collection holding a frame: a new collection holding a
+    frame, fc's rows then other's (a Track's ordered by start time). None
+    where fc holds no frame, or a shape could not be held (after a warning)
+    """
+    if _held(fc) is None:
+        return None
+    new = fc._subset(np.arange(len(fc)))  # pylint: disable=protected-access
+    if frame_extend(new, [other] if isinstance(other, BaseShape) else other, 3):
+        return new
+    return None
+
+
+def frame_clear(fc: Any) -> bool:
+    """fc.clear(): every row removed"""
+    return _remove(fc, lambda n: np.arange(0))
+
+
+def frame_delete(fc: Any, index: Any) -> bool:
+    """del fc[index], for a position or a slice"""
+    if _state(fc) is not None and not isinstance(index, (int, np.integer, slice)):
+        raise TypeError(f'list indices must be integers or slices, not {type(index).__name__}')
+
+    def _keep(n: int) -> np.ndarray:
+        if isinstance(index, slice):
+            return np.delete(np.arange(n), np.arange(n)[index])
+        return np.delete(np.arange(n), _position(index, n, 'list assignment index out of range'))
+
+    return _remove(fc, _keep)
+
+
+def frame_extend(fc: Any, other: Iterable[BaseShape], stacklevel: int = 2) -> bool:
+    """fc.append(shape) (as [shape]), fc.extend(shapes) and fc += shapes: added at the end"""
+    return _add(fc, other, lambda n, k: np.arange(n + k), stacklevel + 1)
+
+
+def frame_insert(fc: Any, index: int, shape: BaseShape) -> bool:
+    """fc.insert(index, shape): added before index, as list.insert places it"""
+    def _place(n: int, k: int) -> np.ndarray:
+        i = int(index)
+        i = max(i + n, 0) if i < 0 else min(i, n)
+        return np.concatenate([np.arange(i), np.arange(n, n + k), np.arange(i, n)])
+
+    return _add(fc, [shape], _place, 3)
+
+
+def frame_pop(fc: Any, index: Any) -> Optional[BaseShape]:
+    """fc.pop(index): the shape at index, its row removed. None where fc holds no frame"""
+    if _held(fc) is None:
+        return None
+    n = len(fc)
+    if not n:
+        raise IndexError('pop from empty list')
+    i = _position(index, n, 'pop index out of range')
+    shape = fc._shapes[i]  # pylint: disable=protected-access
+    _remove(fc, lambda n: np.delete(np.arange(n), i))
+    return shape
+
+
+def frame_set(fc: Any, index: Union[int, slice], value: Any) -> bool:
+    """
+    fc[index] = value, for a position and a shape or a slice and a list of
+    shapes: the rows replaced, as a list replaces its items (a Track's then
+    ordered by start time)
+    """
+    def _place(n: int, k: int) -> np.ndarray:
+        added = np.arange(n, n + k)
+        if not isinstance(index, slice):
+            i = _position(index, n, 'list assignment index out of range')
+            if _is_track(fc):
+                # As a Track does it: the shape removed, and the new one
+                # placed after any starting at or before it
+                return np.append(np.delete(np.arange(n), i), n)
+            order = np.arange(n)
+            order[i] = n
+            return order
+        if index.step is None or index.step == 1:
+            start, stop, _ = index.indices(n)
+            stop = max(stop, start)
+            return np.concatenate([np.arange(start), added, np.arange(stop, n)])
+        replaced = np.arange(n)[index]
+        if len(replaced) != k:
+            raise ValueError(
+                f'attempt to assign sequence of size {k} to extended slice of size {len(replaced)}'
+            )
+        order = np.arange(n)
+        order[replaced] = added
+        return order
+
+    return _add(fc, [value] if isinstance(value, BaseShape) else value, _place, 3)

@@ -30,6 +30,9 @@ from geostructures._frame_calls import (
     frame_assign, frame_attribute, frame_call, frame_item, frame_names, is_tool_frame,
     refuse_in_place, takes_frame_calls,
 )
+from geostructures._frame_in_place import (
+    frame_added, frame_clear, frame_delete, frame_extend, frame_insert, frame_pop, frame_set,
+)
 from geostructures._geometry import convex_hull
 from geostructures._pandas_io import shapes_from_pandas
 from geostructures._polars_io import collection_to_html, shapes_from_polars, shapes_to_polars
@@ -156,6 +159,8 @@ class CollectionBase:
         raise NotImplementedError  # pragma: no cover
 
     def __delitem__(self, index: Union[int, slice]):
+        if frame_delete(self, index):
+            return
         del self._modify()[index]
 
     def extend(self, shapes: Iterable[BaseShape]):
@@ -171,6 +176,9 @@ class CollectionBase:
         """
         if not isinstance(index, (int, np.integer)) and takes_frame_calls(self):
             return frame_call(self, 'pop', (index,), {})
+        shape = frame_pop(self, index)
+        if shape is not None:
+            return shape
         return self._modify().pop(index)
 
     def remove(self, *args: Any, **kwargs: Any):
@@ -191,6 +199,8 @@ class CollectionBase:
 
     def clear(self):
         """Remove every shape"""
+        if frame_clear(self):
+            return
         self._modify().clear()
 
     def index(self, shape: BaseShape) -> int:
@@ -1283,6 +1293,9 @@ class FeatureCollection(CollectionBase):
                 'or a shape'
             )
 
+        new = frame_added(self, other)
+        if new is not None:
+            return new
         shapes = [*self.geoshapes, *other]
         return self._from_shapes(shapes, self._concat_columns(shapes, other))
 
@@ -1299,11 +1312,15 @@ class FeatureCollection(CollectionBase):
             _check_shapes(value)
         else:
             _check_shapes([value])
+        if frame_set(self, index, value):
+            return
         self._modify()[index] = value
 
     def append(self, shape: BaseShape):
         """Add a shape to the end of the collection"""
         _check_shapes([shape])
+        if frame_extend(self, [shape]):
+            return
         self._modify().append(shape)
 
     def extend(self, shapes: Iterable[BaseShape]):
@@ -1313,8 +1330,12 @@ class FeatureCollection(CollectionBase):
         """
         if is_tool_frame(self, shapes):
             return frame_call(self, 'extend', (shapes,), {})
+        if isinstance(shapes, CollectionBase) and frame_extend(self, shapes):
+            return None
         shapes = list(shapes)
         _check_shapes(shapes)
+        if frame_extend(self, shapes):
+            return None
         self._modify().extend(shapes)
         return None
 
@@ -1327,6 +1348,8 @@ class FeatureCollection(CollectionBase):
         if not isinstance(shape, BaseShape) and takes_frame_calls(self):
             return frame_call(self, 'insert', (index, shape, *args), kwargs)
         _check_shapes([shape])
+        if frame_insert(self, index, shape):
+            return None
         self._modify().insert(index, shape)
         return None
 
@@ -1422,6 +1445,9 @@ class Track(CollectionBase):
         elif not isinstance(other, Track):
             raise ValueError('You can only combine a Track with another Track or a shape')
 
+        new = frame_added(self, other)
+        if new is not None:
+            return new
         shapes = [*self.geoshapes, *other]
         columns = self._concat_columns(shapes, other) or ShapeColumns(shapes)
         # Stable, so shapes starting at the same time keep self's first
@@ -1441,6 +1467,8 @@ class Track(CollectionBase):
         value = list(value) if isinstance(index, slice) else [value]
         _check_shapes(value)
         self._check_timed(value)
+        if frame_set(self, index, value if isinstance(index, slice) else value[0]):
+            return
         shapes = self._modify()
         if isinstance(index, slice):
             shapes[index] = value
@@ -1453,6 +1481,8 @@ class Track(CollectionBase):
         """Add a shape, placed after any shapes starting at or before it"""
         _check_shapes([shape])
         self._check_timed([shape])
+        if frame_extend(self, [shape]):
+            return
         shapes = self._modify()
         shapes.insert(_insertion_point(shapes, shape), shape)
 
@@ -1466,6 +1496,8 @@ class Track(CollectionBase):
         shapes = list(shapes)
         _check_shapes(shapes)
         self._check_timed(shapes)
+        if frame_extend(self, shapes):
+            return None
         current = self._modify()
         current.extend(shapes)
         # Stable, as Track(old + new) would order them

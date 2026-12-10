@@ -222,8 +222,9 @@ def test_copy_pickle_and_in_place_methods(source):
         col.insert(2, extra)
         del col[10]
         col.pop(0)
-    assert isinstance(copied._shapes, list)
-    _same([x for x in copied if x is not extra], [x for x in reference if x is not extra])
+    # They keep the frame (step 2, phase 2.5)
+    assert isinstance(copied._shapes, LazyPoints)
+    _same([x for x in copied if x != extra], [x for x in reference if x != extra])
     assert len(fcol) == N
 
 

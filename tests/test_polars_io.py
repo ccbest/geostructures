@@ -601,12 +601,12 @@ def test_from_polars_modify_pickle_and_slice():
         existing = col[7]
         col.append(extra)
         reference.append(extra)
-        # Modifying creates every shape, keeping those already created
-        assert isinstance(col._shapes, list)
+        # Modifying keeps the frame (step 2, phase 2.5) and the shapes already created
+        assert isinstance(col._shapes, LazyPoints)
         assert any(x is existing for x in col)
         del col[5]
         del reference[5]
-        _same_points([x for x in col if x is not extra], [x for x in reference if x is not extra])
+        _same_points([x for x in col if x != extra], [x for x in reference if x != extra])
         assert [x.dt for x in col.filter_by_intersection(box)] == [x.dt for x in reference.filter_by_intersection(box)]
 
 

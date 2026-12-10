@@ -493,6 +493,25 @@ to [Semantic Versioning](https://semver.org/).
   and item assignment keep their geostructures meaning when given a
   position, a shape or a slice. Item assignment on a Polars-held collection
   now raises Polars' own error (use `with_columns`).
+- **geostructures' own in-place methods keep a collection's frame.** On a
+  collection read by `from_polars` or `from_pandas`, `append`, `extend`,
+  `insert`, `pop`, `remove`, `clear`, `del fc[i]`, `fc[i] = shape`, the
+  `geoshapes` setter, `+` and `+=` add or remove the same rows in the data,
+  the points and the times, without creating the shapes already there, and
+  the result still takes frame calls. They behave as on a collection built
+  from shapes (a `Track` keeps its time order). An added point's properties
+  are matched to the frame's columns by name: a column the point lacks is
+  missing in its row, and a property the frame lacks becomes a new column,
+  missing in the other rows. In Polars a value a column's type cannot hold
+  raises Polars' own error and the collection is unchanged; pandas widens
+  the column as `pandas.concat` does (an integer column with a missing value
+  becomes float). Adding another collection holding a frame of the same tool
+  adds its rows as they are. Adding a shape the points cannot hold (anything
+  but a `GeoPoint` without Z or M) creates every shape and leaves a list of
+  shapes, as before, with a `FrameDroppedWarning`. These used to create
+  every shape and drop the frame. On a collection holding a `LazyFrame`, `+`
+  now raises `TypeError` like the in-place methods (`collect()` first), and
+  `del fc['column']` raises `TypeError` without dropping the frame.
 - **`filter_by_predicate(function)`** filters a collection to the shapes for
   which a function returns True: what `filter(function)` did.
 - **`crs=` on `from_shapely`, `from_polars`, `from_geopandas`, `to_shapely` and
