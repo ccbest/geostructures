@@ -4,6 +4,7 @@ Reading a pandas DataFrame of points into a collection
 
 __all__ = ['shapes_from_pandas']
 
+import contextlib
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -42,6 +43,9 @@ class _PandasRows(Sequence[Dict]):
 
     def __init__(self, frame: Any):
         self._frame = frame
+        # The Series a lent coordinate column is made from, kept for as long
+        # as these rows are (see _PandasFrameCalls.lend)
+        self._kept: Dict[int, Tuple[np.ndarray, Any]] = {}
 
     def __len__(self) -> int:
         return len(self._frame)
@@ -62,17 +66,253 @@ class _PandasRows(Sequence[Dict]):
         """The data, as a pandas.DataFrame"""
         return self._frame
 
+    @property
+    def frame_calls(self) -> '_PandasFrameCalls':
+        """What frame calls need to know about pandas (see geostructures._frame_calls)"""
+        return _PandasFrameCalls(self)
+
+    def kept(self, pd: Any, values: np.ndarray, index: Any) -> Any:
+        """
+        A Series over values that pandas cannot write to, the same one every
+        time these rows lend values. See _PandasFrameCalls.lend
+        """
+        found = self._kept.get(id(values))
+        if found is not None and found[0] is values:
+            return found[1]
+        view = values.view()
+        view.flags.writeable = False
+        series = pd.Series(view, index=index, copy=False)
+        self._kept[id(values)] = (values, series)
+        return series
+
     def take(self, idx: np.ndarray) -> '_PandasRows':
         """The rows idx selects, in its order"""
         return _PandasRows(self._frame.take(idx))
 
 
+def _major(pd: Any) -> int:
+    """pandas' major version"""
+    return int(pd.__version__.split('.', maxsplit=1)[0])
+
+
 def _copy_on_write(pd: Any) -> bool:
     """Whether pandas copies a column before writing to one a frame shares"""
-    if int(pd.__version__.split('.', maxsplit=1)[0]) >= 3:
+    if _major(pd) >= 3:
         return True
     # pandas 2 has False (its default), True or 'warn'; 'warn' does not copy
     return pd.get_option('mode.copy_on_write') is True
+
+
+def _warn_old(pd: Any) -> None:
+    """Once per session, on pandas 2: pandas 3 is recommended"""
+    if _major(pd) < 3:
+        warn_once(
+            f'pandas {pd.__version__} is installed. geostructures works with pandas 2, '
+            'but pandas 3 is recommended (it needs Python 3.11 or later). '
+            '(this warning will not repeat)'
+        )
+
+
+class _PandasFrameCalls:
+    """
+    The pandas part of frame calls on a collection holding a pandas.DataFrame
+    (see geostructures._frame_calls): lending columns, reading '__row' back,
+    the methods that summarise a frame rather than give its rows, and the
+    calls that change the frame in place.
+
+    '__row' is lent as an int64 column; anything that changes it is caught by
+    positions(). Bound to the rows it lends from, which keep the Series their
+    lent coordinates are made from.
+    """
+
+    tool = 'pandas'
+    lazy = False
+
+    # fc[['a', 'b']] is how pandas chooses columns, so it keeps the rows
+    column_lists = True
+
+    # Read through a proxy (see _frame_calls.Indexer): what they give is
+    # treated as a call's result, and a write through them is a change in place
+    indexers = frozenset({'at', 'iat', 'iloc', 'loc'})
+
+    # Never the collection's rows: they run on the frame without '__row', and
+    # what they give back is returned as it is. The first group reduce the
+    # frame keeping its column names (so they would give a '__row' of
+    # statistics); the rest read or compare whole rows, which '__row' would
+    # make all different, or draw them
+    summaries = frozenset({
+        'agg', 'aggregate', 'all', 'any', 'corr', 'corrwith', 'count', 'cov', 'describe',
+        'idxmax', 'idxmin', 'kurt', 'kurtosis', 'max', 'mean', 'median', 'memory_usage',
+        'min', 'mode', 'nunique', 'prod', 'product', 'quantile', 'sem', 'skew', 'std',
+        'sum', 'value_counts', 'var',
+        'boxplot', 'duplicated', 'equals', 'hist', 'info', 'items', 'iterrows',
+        'itertuples', 'transpose',
+    })
+
+    # Methods that change the frame they are called on, rather than give a new one
+    _in_place = frozenset({'insert', 'pop', 'update'})
+
+    def __init__(self, rows: _PandasRows):
+        self._rows = rows
+
+    @staticmethod
+    def call(  # pylint: disable=too-many-arguments
+        frame: Any, row: str, name: str, args: Tuple, kwargs: Dict[str, Any]
+    ) -> Any:
+        """The frame's method name, called on the lent frame"""
+        if name == 'drop_duplicates' and not args and kwargs.get('subset') is None:
+            # Over every column but '__row', which differs on every row
+            kwargs = {**kwargs, 'subset': [x for x in frame.columns if x != row]}
+        return getattr(frame, name)(*args, **kwargs)
+
+    @staticmethod
+    def columns(frame: Any) -> List[str]:
+        """The frame's column names"""
+        return list(frame.columns)
+
+    @staticmethod
+    def data(frame: Any, names: List[str]) -> Any:
+        """
+        The frame without the columns names, sharing the others' memory. Not
+        frame.drop, which copies every column under pandas 2 without
+        copy-on-write
+        """
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        drop = set(names)
+        if frame.columns.has_duplicates:
+            return frame.loc[:, [x not in drop for x in frame.columns]]
+        keep = [x for x in frame.columns if x not in drop]
+        if not keep:
+            return pd.DataFrame(index=frame.index)
+        return pd.DataFrame({x: frame[x] for x in keep}, copy=False)
+
+    @staticmethod
+    def described(name: str, empty: Any, n: int) -> Tuple[bool, Any]:
+        """
+        An attribute read from the names and types alone (empty is the lent
+        frame without rows and without '__row'), so that reading it lends nothing
+        """
+        if name in ('columns', 'dtypes'):
+            return True, getattr(empty, name)
+        if name == 'shape':
+            return True, (n, empty.shape[1])
+        return False, None
+
+    def drop(self, frame: Any, names: List[str]) -> Any:
+        """A frame handed to the user, without the columns names"""
+        return self.data(frame, names)
+
+    @staticmethod
+    def empty(frame: Any) -> Any:
+        """The frame's columns, without rows"""
+        return frame.iloc[:0]
+
+    @staticmethod
+    def held(frame: Any, n: int) -> _PandasRows:  # pylint: disable=unused-argument
+        """The data of a collection of n rows"""
+        return _PandasRows(frame)
+
+    @staticmethod
+    def is_frame(value: Any) -> bool:
+        """Whether value is a pandas.DataFrame"""
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        return isinstance(value, pd.DataFrame)
+
+    def lend(self, frame: Any, columns: List[Any]) -> Any:
+        """
+        The frame with the lent columns added. The data columns and the
+        coordinates are not copied; a time column is (pandas has no public
+        way to give an array a zone without a copy).
+
+        A coordinate is lent from a Series that these rows keep and pandas
+        cannot write to. pandas does not track an array it was handed, so a
+        call that writes to the frame in place (loc, update, fillna with
+        inplace=True) would otherwise write into the stored coordinates; with
+        the Series kept, pandas copies the column first, and the change is
+        discarded with the other lent columns. Should it ever lose track, the
+        write raises rather than move a point.
+        """
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        _warn_old(pd)
+        index = frame.index
+        lent: Dict[str, Any] = {}
+        for column in columns:
+            values = column.values
+            if column.kind == 'number':
+                series = self._rows.kept(pd, values, index)
+            elif column.kind == 'time':
+                series = pd.Series(
+                    values.view('datetime64[us]'), index=index, copy=False
+                ).dt.tz_localize('UTC')
+                if column.zone != 'UTC':
+                    series = series.dt.tz_convert(column.zone)
+                if column.has is not None:
+                    # Rows without a time hold 0 in the store; lent as missing
+                    series = series.where(column.has)
+            else:
+                series = pd.Series(values, index=index, copy=False)
+            lent[column.name] = series
+
+        if frame.columns.has_duplicates:
+            return pd.concat([frame, pd.DataFrame(lent)], axis=1)
+        return pd.DataFrame({**{x: frame[x] for x in frame.columns}, **lent}, copy=False)
+
+    def mutates(self, name: str, kwargs: Dict[str, Any]) -> bool:
+        """Whether the method name changes the frame it is called on"""
+        return name in self._in_place or kwargs.get('inplace') is True
+
+    @staticmethod
+    def positions(frame: Any, row: str) -> Tuple[str, Optional[np.ndarray]]:
+        """
+        The positions '__row' holds: ('ok', positions); ('nulls', None) where
+        some are missing; ('changed', None) where '__row' is gone or no longer
+        a column of integers
+        """
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        if row not in frame.columns:
+            return 'changed', None
+        column = frame[row]
+        if not isinstance(column, pd.Series):
+            # More than one column of that name
+            return 'changed', None
+        integer = pd.api.types.is_integer_dtype(column.dtype)
+        if integer or pd.api.types.is_float_dtype(column.dtype):
+            if column.hasnans:
+                return 'nulls', None
+            if integer:
+                return 'ok', column.to_numpy(dtype=np.int64)
+        return 'changed', None
+
+    @staticmethod
+    def unchanged(result: Any, lent: Any, row: str) -> bool:
+        """
+        Whether '__row' in the result is the very memory lent, so no row was
+        dropped, added or moved (as after assign). Compared by address, which
+        costs nothing; a copy of the same values reads as changed, which only
+        costs taking every row
+        """
+        def _where(frame: Any) -> Tuple[int, Any, int]:
+            values = frame[row].to_numpy()
+            return values.__array_interface__['data'][0], values.strides, len(values)
+
+        return _where(result) == _where(lent)
+
+    @staticmethod
+    def writing() -> Any:
+        """
+        The context a call that changes the frame in place runs in. pandas 2
+        without copy-on-write writes into memory the frame shares (the
+        caller's own frame, the stored points), so the call runs with it on
+        """
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        if _copy_on_write(pd):
+            return contextlib.nullcontext()
+        return pd.option_context('mode.copy_on_write', True)
 
 
 def _data(pd: Any, df: Any, columns: List[str]) -> Any:
@@ -185,6 +425,7 @@ def shapes_from_pandas(
     import_optional('pandas')
     import pandas as pd
 
+    _warn_old(pd)
     if not isinstance(df, pd.DataFrame):
         raise TypeError(f'Expected a pandas DataFrame, not {type(df).__name__}')
     if df.columns.has_duplicates:

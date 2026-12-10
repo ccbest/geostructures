@@ -14,7 +14,7 @@ _PACKAGE_EXTRAS = {
     'geopandas': 'df',
     'h3': 'h3',
     'mgrs': 'mgrs',
-    'pandas': 'df',
+    'pandas': 'pandas',
     'polars': 'polars',
     'pyproj': 'proj',
     'shapefile': 'shapefile',
