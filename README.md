@@ -35,8 +35,17 @@ the installation command needed to proceed.
 We try to keep pace with all optional dependencies' most recent major versions, however
 installing these dependencies using the below commands will ensure the correct version is used.
 
+* `pip install geostructures[all]`
+  * Install every optional dependency below
+
 * `pip install geostructures[df]`
   * Add dataframe support for geopandas and pandas
+
+* `pip install geostructures[pandas]`
+  * Add support for reading pandas DataFrames into collections, and frame calls on them (pandas only, without geopandas)
+
+* `pip install geostructures[polars]`
+  * Add support for reading Polars DataFrames and LazyFrames into collections (`from_polars`, `to_polars`), and frame calls on them
 
 * `pip install geostructures[karney]`
   * Add support for Karney geodesic measures 
@@ -385,6 +394,359 @@ collection.from_shapefile('shapefile_name.zip')
 # Shapefiles may contain multiple feature layers, so you can control which ones get read 
 collection.from_shapefile('shapefile_name.zip', read_layers=['layer1', 'layer2'])
 ```
+
+#### Frame calls on a collection
+A collection read from a Polars or pandas frame keeps that frame, and you can call the
+frame's own methods on the collection, in that tool's own syntax. When the call gives back
+the collection's rows (filtered, sorted, with new columns), the result is a collection again,
+and each row keeps its point and its time. Frame calls and geostructures' own methods mix in
+one chain.
+
+Only a collection read by `from_polars` (from a `DataFrame` or a `LazyFrame`) or
+`from_pandas` takes frame calls (`pip install geostructures[polars]` or
+`geostructures[pandas]`). The syntax is always the held tool's: `fc.sort_values(...)` works on
+a pandas-held collection and raises Polars' own error on a Polars-held one. A collection built
+from a list of shapes, or read any other way (GeoJSON, shapefile, `from_geopandas`, ...), takes
+none: an unknown name raises `AttributeError`, as before, saying it holds no frame.
+
+```python
+from datetime import datetime, timezone
+import polars as pl
+from geostructures import Coordinate, FeatureCollection, GeoBox, GeoPoint, Track
+
+df = pl.DataFrame({
+    'vessel': ['a', 'a', 'b', 'b'],
+    'speed': [3.0, 7.5, 12.0, 0.5],  # metres per second
+    'lon': [-0.12, -0.11, -0.10, -0.09],
+    'lat': [51.50, 51.51, 51.52, 51.53],
+    't': [datetime(2025, 1, 1, h, tzinfo=timezone.utc) for h in range(4)],
+})
+fc = FeatureCollection.from_polars(
+    df, time_start_field='t', time_end_field='t', lon_field='lon', lat_field='lat'
+)
+
+out = (
+    fc.filter(pl.col('speed') > 1)                     # Polars' own filter
+      .sort('t', descending=True)                      # 't' is the time, lent to the call
+      .with_columns(knots=pl.col('speed') * 1.944)     # a new data column
+      .filter_by_intersection(                         # geostructures' own
+          GeoBox(Coordinate(-0.115, 51.53), Coordinate(-0.095, 51.505))
+      )
+)
+type(out).__name__       # 'FeatureCollection'
+len(out)                 # 2
+out[0]                   # <GeoPoint at (-0.1, 51.52)>
+out[0].properties['knots']   # 23.328
+```
+
+The same chain on pandas:
+
+```python
+import pandas as pd
+from geostructures import FeatureCollection
+
+pdf = pd.DataFrame({
+    'vessel': ['a', 'a', 'b', 'b'],
+    'speed': [3.0, 7.5, 12.0, 0.5],
+    'lon': [-0.12, -0.11, -0.10, -0.09],
+    'lat': [51.50, 51.51, 51.52, 51.53],
+    't': pd.date_range('2025-01-01', periods=4, freq='h', tz='UTC'),
+})
+pfc = FeatureCollection.from_pandas(
+    pdf, time_start_field='t', time_end_field='t', lon_field='lon', lat_field='lat'
+)
+out = (
+    pfc.query('speed > 1')
+       .sort_values('t', ascending=False)
+       .assign(knots=lambda d: d['speed'] * 1.944)
+)
+len(out)                 # 3
+out[0]                   # <GeoPoint at (-0.1, 51.52)>
+```
+
+The examples below carry on from these two (`fc` is Polars-held, `pfc` pandas-held).
+
+##### The lent columns
+For the length of each call, geostructures adds each row's point and time to the frame as
+columns, so the call can use them: it *lends* them. They take the names the source gave them
+(`lon`, `lat` and `t` above), or `longitude`, `latitude`, `datetime_start` and `datetime_end`
+when the reader was given no names. A time column used for both the start and the end is
+lent once, and a source with no time column lends none. A source read with `crs=` lends
+`longitude` and `latitude`, holding WGS84 degrees, not its own x and y columns. A lent time
+carries the zone every row shares, and UTC when the rows' zones differ.
+
+They can be read in any call (filters, sorts, expressions, joins), and `fc.columns` lists
+them with the data columns:
+
+```python
+fc.columns                                  # ['vessel', 'speed', 'lon', 'lat', 't']
+len(fc.filter(pl.col('lon') > -0.115))      # 3
+```
+
+**A change to a lent column does not take effect.** The points and times are geostructures',
+and the lent columns are dropped after every call, so a change made to one is discarded,
+without a warning, and the next call sees the true values again. To move a point or change
+its time, replace the shape with geostructures' own methods:
+
+```python
+moved = fc.with_columns(lon=pl.col('lon') + 10)
+moved[0]                                     # <GeoPoint at (-0.12, 51.5)>: not moved
+
+fc[0] = GeoPoint(Coordinate(-0.13, 51.50), dt=fc[0].dt, properties={'vessel': 'a', 'speed': 3.0})
+fc[0]                                        # <GeoPoint at (-0.13, 51.5)>
+```
+
+On pandas, assigning to a lent column by name is refused outright, since the name is in plain
+sight:
+
+```python
+pfc['lon'] = pfc['lon'] + 1
+# ValueError: 'lon' is lent by geostructures for the length of a call (each row's point,
+# time or position), and cannot be assigned to; change points and times through
+# geostructures' own methods.
+```
+
+If a data column already has a lent name (a column called `__row`, or `longitude` in a source
+read with `crs=`), your column keeps its name and geostructures lends its own as `gs_<name>`
+(`gs_row` for `__row`), logging once:
+`Data column(s) '__row' have the name of a column geostructures lends to frame calls; they
+keep their names, and geostructures lends its own as gs_<name>. (this warning will not repeat)`
+
+**Renaming data columns keeps a collection.** A call that only renames columns (the same
+columns, of the same types, in the same order) stays a collection, with the data columns
+under their new names and the lent columns under theirs. That covers a mapping
+(`fc.rename({'speed': 'v'})`, `pfc.rename(columns={'speed': 'v'})`) and the forms that rename
+every column (`fc.rename(str.upper)`, `fc.select(pl.all().name.suffix('_x'))`,
+`pfc.add_suffix('_x')`): the lent columns keep their names. Renaming `__row` is ignored,
+without a warning. A call that renames and also changes the frame's width is not a rename;
+see the `__row` notes below.
+
+```python
+fc.rename({'speed': 'v'}).columns            # ['vessel', 'v', 'lon', 'lat', 't']
+fc.rename(str.upper).columns                 # ['VESSEL', 'SPEED', 'lon', 'lat', 't']
+fc.select(pl.all().name.suffix('_x'))[1]     # <GeoPoint at (-0.11, 51.51)>
+pfc.add_suffix('_x').columns.tolist()        # ['vessel_x', 'speed_x', 'lon', 'lat', 't']
+fc.rename({'__row': 'r'}).columns            # ['vessel', 'speed', 'lon', 'lat', 't']
+```
+
+##### What comes back
+| The call gives back | You get |
+|---|---|
+| The collection's rows: a filter, a sort, new columns, `head`, `unique`, a left join | A collection of the same class, each row with its point and time. A left join that repeats a row repeats its point |
+| Polars `select(...)` or pandas `fc[['a', 'b']]` choosing columns | A collection holding only those data columns, with every point and time kept |
+| A Series (`fc['speed']`), a scalar, a dict, a `group_by` object | The tool's own result, untouched |
+| A summary (`describe()`, `min()`, `mean()`, `count()`, ...) or a reshape (`unpivot`, `melt`, `pivot`, `stack`, `unstack`) | The tool's own frame, worked out without `__row`, with no warning |
+| An export: any name starting `to_`, `write_` or `sink_` that geostructures does not define itself | The tool's own result. It holds the lent columns, never `__row` |
+| A frame that is no longer the collection's rows (`select(pl.col('speed').mean())`, `pl.all().cast(pl.String)`) | The tool's own frame without `__row`, with a `NotACollectionWarning` |
+
+`fc[...]` is told apart by its key: an integer gives a shape and a slice a collection, as
+always; a column name gives the column; a boolean mask the length of the collection gives the
+rows where it is true; any other key goes to the frame's own `[]`. `fc['__row']` raises the
+tool's own missing-column error, as for any column the frame does not have.
+
+```python
+fc['speed'].to_list()                       # [3.0, 7.5, 12.0, 0.5]
+len(fc[fc['speed'].to_numpy() > 5])         # 2
+type(fc.describe()).__name__                # 'DataFrame'
+fc.select('speed', 'vessel')                # <FeatureCollection with 4 shapes>
+fc.select(pl.col('speed').mean())           # a Polars DataFrame, with:
+# NotACollectionWarning: The call gave back a frame that is not the collection's rows (its
+# '__row' column is gone or was changed), so it is returned as a plain Polars frame, not a
+# collection.
+```
+
+Because the lent columns are lent again for every call, an export always holds them:
+`fc.drop('t').write_parquet(...)` still writes `t`. To choose what is written, use
+`to_polars()` or `to_geopandas()`, or the plain frame a call gave back.
+
+The tool's own errors come through unchanged: an unknown method raises `AttributeError`, an
+unknown column Polars' `ColumnNotFoundError` or pandas' `KeyError`, and pandas syntax on a
+Polars-held collection (`fc.sort_values('t')`) Polars' `AttributeError`.
+
+##### Calls that are refused
+A row with no point or time cannot be part of a collection, so geostructures refuses a call
+that would make one, rather than invent a point. It never reads your expression: it looks only
+at what the call gives back.
+
+- **A call that adds rows with no source row** (a full or outer join, a `shift`, or Polars'
+  `extend` or `vstack` with a frame of yours): the collection
+  is returned unchanged, with a `RowsRefusedWarning`:
+  `The call gave rows that have no point or time (an outer join or a concat, for instance), so
+  it was refused; the collection is returned unchanged.`
+  A pandas call that changes the frame in place and would do the same is not applied:
+  `The in-place call left rows that have no point or time, so it was not applied; the
+  collection is unchanged.`
+- **Assigning to a lent column** on pandas (`pfc['lon'] = ...`): `ValueError`, above.
+- **Changing a collection that holds a `LazyFrame` in place**: `TypeError`, below.
+- **Changing a `Track` in place so that it is out of time order**: not applied, below.
+
+```python
+flags = pl.DataFrame({'vessel': ['c'], 'flag': ['UK']})
+same = fc.join(flags, on='vessel', how='full')    # RowsRefusedWarning
+same is fc                                        # True
+
+extra = pl.DataFrame({'vessel': ['c'], 'speed': [1.0], 'lon': [0.0], 'lat': [51.0], 't': [None]})
+fc.extend(extra) is fc                            # True, with a RowsRefusedWarning
+```
+
+##### geostructures' own names, and shared names
+A name the collection defines is always geostructures', and only a name it does not have goes
+to the frame. `copy()`, `clear()`, `index`, and on a `Track` `first` and `last`, are always
+geostructures': `fc.copy()` is a copy of the collection (still holding a frame), and pandas'
+`index` is not reachable through a collection.
+
+A few names belong to both. Each is told apart by what it is given, never by which tools are
+installed:
+
+| Name | geostructures' own when given | The frame's when given |
+|---|---|---|
+| `filter` | one Python function (deprecated: use `filter_by_predicate`) | anything else: `fc.filter(pl.col('speed') > 5)` |
+| `count` | a shape | anything else: `fc.count()` |
+| `remove` | a shape | anything else: `fc.remove(pl.col('speed') > 10)` on Polars |
+| `pop` | nothing, or a position | a column name: `pfc.pop('knots')` on pandas |
+| `insert` | a position and a shape | anything else: `pfc.insert(0, 'knots', values)` on pandas |
+| `extend` | shapes, or another collection | a frame: Polars' own `extend`, refused with a `RowsRefusedWarning` (its rows have no point or time) |
+
+To add rows, add them as shapes or as another collection (`fc.extend(other_fc)`, `fc + other_fc`).
+
+```python
+fc.count(fc[0])                                   # 1
+fc.count()['speed'][0]                            # 4: Polars' count
+len(fc.remove(pl.col('speed') > 10))              # 3: Polars' remove, a new collection
+```
+
+geostructures' own in-place methods (`append`, `extend`, `insert`, `pop`, `remove`, `clear`,
+`del fc[i]`, `fc[i] = shape`, `+`, `+=`) change the frame, the points and the times together,
+and the collection keeps its frame. An added point's properties are matched to the frame's
+columns by name. Adding a shape that is not a plain `GeoPoint` builds every shape and drops
+the frame, with a `FrameDroppedWarning`.
+
+##### Lazy collections (Polars `LazyFrame`)
+On a collection read from a `LazyFrame`, a frame call adds to the plan and runs nothing. The
+result is a collection whose rows are not yet known. The first thing that needs them (`len()`,
+a shape by index, iteration, `bounds`, geostructures' own filters, an export) runs the plan
+for the row numbers alone and takes the points and times by them; the data columns stay in the
+plan until a row's properties are read. The lent columns are lent again before every call, so
+a change to one is not seen by the next call, as on a `DataFrame`.
+
+```python
+lfc = FeatureCollection.from_polars(
+    df.lazy(), time_start_field='t', time_end_field='t', lon_field='lon', lat_field='lat'
+)
+chain = lfc.filter(pl.col('speed') > 1).with_columns(knots=pl.col('speed') * 1.944)  # runs nothing
+len(chain)                                   # 3: the plan runs, for the rows only
+type(chain.collect()).__name__               # 'FeatureCollection', holding a DataFrame
+type(fc.lazy()).__name__                     # 'FeatureCollection', holding a LazyFrame
+```
+
+- `collect()` gives a collection holding the collected `DataFrame` (the whole plan run once),
+  and `lazy()` one holding a `LazyFrame`.
+- Summaries and exports (`describe()`, `sink_parquet`, `explain()`) give Polars' own result,
+  running the plan as Polars does. `fc.columns` and `fc.schema` give Polars' own
+  `PerformanceWarning`, as on a bare `LazyFrame`; `fc.collect_schema()` does not.
+- Some checks can only be made once the plan runs. A chain that added rows with no point or
+  time, or changed `__row`, raises `ValueError` when its rows are first needed:
+  `The lazy chain's rows cannot be matched to points: it gave rows that have no point or time
+  (an outer join or a concat, for instance). On a lazy frame this is found only when the plan
+  runs. Make the call on the collected collection (collect() first), where it is refused or
+  gives the tool's own frame.`
+- A frame call on a lazy `Track` works out its rows at once, to know whether they are still in
+  time order.
+- A collection holding a `LazyFrame` cannot be changed in place: `append`, `extend`, `insert`,
+  `pop`, `remove`, `clear`, `del`, `+` and item assignment raise
+  `TypeError: A FeatureCollection holding a lazy Polars frame cannot be changed in place
+  (append, extend, insert, pop, remove, clear, del or item assignment); collect() it first.`
+
+##### A `Track` that becomes a `FeatureCollection`
+A frame call on a `Track` gives a new object. It is a `Track` when every row has a time and
+the rows are still in time order (a filter keeps the order, at no extra cost), and a
+`FeatureCollection` otherwise, with a `TrackOrderWarning`:
+`The call gave rows that are not in time order, so the result is a FeatureCollection, not a
+Track. The original track is unchanged.`
+
+```python
+track = Track.from_polars(
+    df, time_start_field='t', time_end_field='t', lon_field='lon', lat_field='lat'
+)
+type(track.filter(pl.col('speed') > 1)).__name__   # 'Track'
+type(track.sort('speed')).__name__                 # 'FeatureCollection', with the warning
+len(track)                                         # 4: the track itself is unchanged
+```
+
+A call that changes a `Track` in place (pandas' `inplace=True`, a write through `loc`) cannot
+change its class, so one that would leave it out of time order is not applied, with a
+`TrackOrderWarning`:
+`The in-place call left rows that are not in time order, so it was not applied: a Track cannot
+become a FeatureCollection in place. The track is unchanged; make the call without inplace to
+get a FeatureCollection.`
+
+##### pandas: assignment and in-place calls
+```python
+pfc['knots'] = pfc['speed'] * 1.944          # sets a data column
+pfc.sort_values('speed', inplace=True)       # changes the collection; returns None
+pfc[0]                                       # <GeoPoint at (-0.09, 51.53)>
+type(pfc.loc[pfc['speed'] > 5]).__name__     # 'FeatureCollection'
+pfc.loc[pfc['speed'] > 5, 'speed'].tolist()  # [7.5, 12.0]
+pfc.pop('knots').tolist()                    # [0.972, 5.832, 14.58, 23.328]
+pdf.columns.tolist()                         # ['vessel', 'speed', 'lon', 'lat', 't']: never changed
+```
+
+- `fc['x'] = values` sets or replaces a data column. Polars frames do not take item
+  assignment, so on a Polars-held collection it raises Polars' own error; use `with_columns`.
+- Calls that change the frame in place (`inplace=True`, `pop('column')`,
+  `insert(0, 'column', values)`, `update`, and writes through `loc`, `iloc`, `at` and `iat`)
+  change the collection's frame, points and times together, and return what pandas returns.
+- `fc.loc[...]` and `fc.iloc[...]` give a collection for rows and pandas' own result otherwise.
+- The frame given to `from_pandas` is never changed, under pandas 3 and under pandas 2 with or
+  without copy-on-write. pandas 2 works, and the first frame read or call in a session logs
+  `pandas 2.2.2 is installed. geostructures works with pandas 2, but pandas 3 is recommended
+  (it needs Python 3.11 or later). (this warning will not repeat)` (with your version).
+- pandas 3.1 and later give their own `Pandas4Warning` when `inplace` is passed to `drop`,
+  `drop_duplicates`, `dropna`, `eval`, `query`, `rename`, `rename_axis`, `reset_index`,
+  `set_index`, `sort_index` or `sort_values` (pandas' deprecation of `inplace`, not
+  geostructures').
+
+##### The `__row` column
+During a frame call geostructures adds one more column, `__row`, to the frame it hands to
+Polars or pandas, and removes it afterwards. It is how geostructures knows which points and
+times belong to which rows after a filter, a sort or a join. You never see it in a result, a
+file or `fc.columns`, but expressions over "every column" can reach it:
+
+- On Polars, `__row` is lent as a struct (`Struct({'i': Int64})`), so `cs.numeric()` and
+  `cs.integer()` skip it. Forms that touch every column whatever its type, such as
+  `pl.all().cast(pl.String)` (or `pl.all() * 2` on a frame that is all numbers), do reach it: geostructures then sees the rows
+  are no longer its own, and returns the tool's result as a plain frame with the
+  `NotACollectionWarning`, not a collection. Write expressions over named columns, or exclude
+  it: `pl.all().exclude('__row')`.
+- On pandas, `__row` is a plain `int64` column, so a whole-frame change can reach it too. Most
+  break it visibly (`fc.astype(str)` gives a plain frame with the warning), but a write that
+  leaves it holding other valid row numbers is not caught: `fc.loc[k] = 1` sets every column
+  of row `k`, `__row` included, and silently matches that row to the point of row 1. Write to
+  named columns: `fc.loc[k, ['speed']] = 1`.
+- On pandas, if one call both renames `__row` and changes the frame's width (a `pipe` that
+  renames and drops columns, for instance), the row numbers cannot be found again, since
+  `__row` is an `int64` column like the data columns. You get the plain pandas frame with the
+  `NotACollectionWarning`, and it holds the row numbers under the name you gave them. Rename
+  and drop in separate calls, or leave `__row` alone.
+- Summaries (`fc.describe()`, `fc.min()`, `fc.count()`, ...) run on the frame without `__row`
+  and return a plain frame.
+- On a lazy collection, text that prints the plan names `__row`, and the lent columns with it:
+  `explain()`, the timings frame of `profile()` (not its result), `serialize()`, the notebook
+  display of a summary's `LazyFrame` (`fc.count()`; its plain repr does not), and Polars' own
+  error messages (`fc.unnest('x')`). That is expected and harmless: they are the names of
+  internal steps in the plan, not data.
+
+`__row` is not hidden because Polars has no hidden or protected columns. Polars' extension
+types (added in Polars 1.36) would let it be a type Polars refuses to compute on, but they are
+marked unstable, so geostructures does not use them yet.
+
+The warnings above are `UserWarning` subclasses:
+`geostructures._frame_calls.NotACollectionWarning`,
+`geostructures._frame_calls.RowsRefusedWarning`,
+`geostructures._frame_calls.TrackOrderWarning` and
+`geostructures._frame_in_place.FrameDroppedWarning`. `warnings.filterwarnings` can match them
+by class or by message. The notes that are logged once rather than warned (the `gs_` names,
+pandas 2) go through the `geostructures` logger.
 
 #### Bounding Shapes by Time
 All shapes can be bound by time instants or intervals

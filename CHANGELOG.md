@@ -423,6 +423,20 @@ to [Semantic Versioning](https://semver.org/).
   not geopandas or Shapely; requires the `pandas` extra. pandas 2 works,
   with a warning once per session recommending pandas 3 (which needs Python
   3.11 or later).
+- **Frame calls: Polars and pandas methods on a collection.** A collection
+  read by `from_polars` or `from_pandas` keeps its frame, and takes that
+  frame's own methods in the tool's own syntax; a call that gives back the
+  collection's rows is a collection again, each row with its point and time.
+  The four entries below give the rules for a Polars `DataFrame`, a Polars
+  `LazyFrame`, pandas, and geostructures' own in-place methods; the README's
+  new section "Frame calls on a collection" has them all with examples. Across
+  all three: for each call geostructures also lends a `__row` column (each
+  row's position, removed afterwards), which an expression over every column
+  (`pl.all().cast(pl.String)`, `astype(str)`) can reach, giving the tool's own frame with
+  a warning. A call that only renames data columns stays a collection, and
+  renaming `__row` is ignored. The warnings are `UserWarning` subclasses,
+  `geostructures._frame_calls.NotACollectionWarning`, `RowsRefusedWarning`
+  and `TrackOrderWarning`, and `geostructures._frame_in_place.FrameDroppedWarning`.
 - **Frame calls on a collection read by `from_polars` from a `DataFrame`.**
   A method or attribute the collection does not have is handed to the frame
   it holds, in Polars' own syntax, and a call that gives back the
@@ -453,7 +467,10 @@ to [Semantic Versioning](https://semver.org/).
   `fc.select(pl.all().name.suffix('_x'))`) stays a collection, with the data
   columns renamed. The row numbers geostructures adds for the length of a
   call never reach a result, a column (`fc['__row']` raises Polars' own
-  error) or anything printed. Collections built from shapes take no frame calls.
+  error) or anything printed, other than the plan text of a lazy chain:
+  `explain()`, the timings of `profile()`, `serialize()`, the notebook display
+  of a lazy summary such as `fc.count()`, and Polars' error messages.
+  Collections built from shapes take no frame calls.
   `fc.lazy()` gives a collection holding a `LazyFrame` (see below).
 - **Frame calls on a collection read by `from_polars` from a `LazyFrame`.**
   The same calls, in the same syntax, as on a `DataFrame`: each adds to the
@@ -657,7 +674,8 @@ to [Semantic Versioning](https://semver.org/).
 - **A `pandas` extra.** `pip install geostructures[pandas]` installs pandas
   alone, which is all `from_pandas` needs, and a missing pandas now points to
   it. The `df` extra keeps geopandas. Both allow pandas 2 and 3
-  (`pandas>=2,<4`); `df` previously excluded pandas 3.
+  (`pandas>=2,<4`); `df` previously excluded pandas 3. The README now lists
+  the `pandas`, `polars` and `all` extras.
 
 - **A light table for data that does not come from a frame.** A private
   `LightTable` (`geostructures/_light_table.py`) holds one numpy array per

@@ -240,6 +240,7 @@ class CollectionBase:
         return len(self._shapes)
 
     def __dir__(self):
+        """The collection's own names, and the held frame's public names (see __getattr__)"""
         return sorted(set(super().__dir__()) | set(frame_names(self)))
 
     def __getattr__(self, name: str):
@@ -264,6 +265,23 @@ class CollectionBase:
 
         Exports (to_..., write_...) and summaries run on the frame with the
         lent columns. A collection built from shapes takes no frame calls.
+
+        Each call also lends '__row', each row's position, which is how the
+        rows are followed through the call. Expressions over every column
+        (pl.all().cast(pl.String), pandas astype(str)) reach it, and the
+        result is then the tool's own frame, with a NotACollectionWarning;
+        name the columns instead. A call that gives rows with no point or
+        time (a full join, shift) is refused with a RowsRefusedWarning, and
+        the collection is returned unchanged. A call on a Track whose rows
+        are no longer in time order gives a FeatureCollection, with a
+        TrackOrderWarning. A data column with a lent name keeps it, and the
+        lent column is named gs_<name>.
+
+        Names the collection has itself are its own: filter, count and
+        remove are the frame's unless given a function or a shape; pop,
+        insert and item assignment unless given a position, a shape or a
+        slice; extend when given a frame; copy, clear, index, first and last
+        are always the collection's. See the README, "Frame calls on a collection".
 
         On a LazyFrame a call adds to the plan and runs nothing; the rows are
         worked out (the plan run for them alone) the first time something
@@ -748,6 +766,8 @@ class CollectionBase:
         gives those shapes, as they are; any other 'geometry' column is
         dropped. The points are created as they're accessed (see
         CollectionBase); neither geopandas nor Shapely is needed to read them.
+        A collection of points read this way takes pandas' own methods (see
+        __getattr__).
 
         The longitude, latitude and time columns are held without a copy
         where their type allows (float64 coordinates, microsecond datetimes
@@ -806,7 +826,8 @@ class CollectionBase:
         its longitude and latitude, with start and end times read from their
         columns and every other column stored as a property; the points are
         created as they're accessed (see CollectionBase), and Shapely is not
-        needed until they are exported to it.
+        needed until they are exported to it. A collection of points read
+        this way takes Polars' own methods (see __getattr__).
 
         Args:
             df:
