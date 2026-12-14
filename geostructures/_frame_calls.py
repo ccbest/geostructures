@@ -263,6 +263,37 @@ def _lend(fc: Any, empty: bool = False) -> Tuple[Any, _Lent, Any]:
     return calls.lend(calls.empty(frame) if empty else frame, columns), lent, calls
 
 
+def _unnumbered(fc: Any) -> Any:
+    """
+    The held frame with the lent columns and without '__row', for the calls
+    that never give rows (summaries, exports). A lazy plan is never numbered
+    for them, so '__row' is not in the plan they run or show: its rows are
+    worked out first (resolve), and the lent columns are added to it in
+    order, as they are to a frame
+    """
+    lent_frame, lent, calls = _lend(fc)
+    if not calls.lazy:
+        return calls.drop(lent_frame, [lent.row])
+    _ = fc._shapes  # pylint: disable=protected-access
+    source = _state(fc)
+    assert source is not None
+    rows: Any = source.properties
+    lons, lats = source.geometries
+    times: _TimeColumns = source.times
+    has = times._has  # pylint: disable=protected-access
+    columns = [
+        LentColumn(lent.longitude, 'number', lons),
+        LentColumn(lent.latitude, 'number', lats),
+    ]
+    for name, micros, zones in (
+        (lent.start, times.starts, times._start_zones),  # pylint: disable=protected-access
+        (lent.end, times.ends, times._end_zones),  # pylint: disable=protected-access
+    ):
+        if name is not None:
+            columns.append(LentColumn(name, 'time', micros, has, _zone_name(zones)))
+    return calls.lent_in_order(rows.frame, columns)
+
+
 def _ordered(times: _TimeColumns) -> bool:
     """
     Whether the rows are in order of their starts. Only asked of rows taken
@@ -317,18 +348,18 @@ def _positions(calls: Any, frame: Any, row: str, n: int) -> Tuple[str, Optional[
 def _named_back(calls: Any, result: Any, lent_frame: Any, lent: _Lent) -> Any:
     """
     result with '__row', the lent columns and the tool's hidden ones given
-    back their names, where
-    the call only renamed columns: as many columns as the lent frame, of the
-    same types in the same order, with '__row' renamed. The data columns
-    keep their new names. None where that is not so, or where a data column
-    was renamed to a lent name
+    back their names, where the call only renamed columns (as many as the
+    lent frame, of the same types in the same order) and renamed one of
+    those: a rename of a lent column is discarded as any change to one is,
+    and the data columns keep their new names. None where the call did
+    more, renamed none of them, or renamed a data column to one of their names
     """
     before, after = calls.dtypes(lent_frame), calls.dtypes(result)
-    if lent.row in [name for name, _ in after] or len(before) != len(after):
-        return None
-    if any(old[1] != new[1] for old, new in zip(before, after)):
+    if len(before) != len(after) or any(old[1] != new[1] for old, new in zip(before, after)):
         return None
     lent_names = {*lent.names, *calls.hidden}
+    if all(new[0] == old[0] for old, new in zip(before, after) if old[0] in lent_names):
+        return None
     names = [
         old[0] if old[0] in lent_names else new[0] for old, new in zip(before, after)
     ]
@@ -343,9 +374,11 @@ def _not_a_collection(  # pylint: disable=too-many-arguments
 ) -> Any:
     """
     The tool's frame result without '__row', with the warning that it is not
-    a collection. '__row' is found by its name; renamed, by its place where
-    the result has the lent frame's columns, and by its type where the tool
-    lends it as a type of its own (Polars)
+    a collection. '__row' is found by its name where that is the only column
+    of the name; otherwise (renamed, or a data column renamed to it) by its
+    place where the result has the lent frame's columns, and failing that as
+    the tool can tell it (row_places: by its type in Polars, by its memory or
+    values in pandas). A data column is never dropped for it
     """
     warnings.warn(
         "The call gave back a frame that is not the collection's rows (its "
@@ -356,15 +389,14 @@ def _not_a_collection(  # pylint: disable=too-many-arguments
     )
     before, after = calls.dtypes(lent_frame), calls.dtypes(result)
     names = [name for name, _ in after]
-    if lent.row in names:
+    if names.count(lent.row) == 1:
         return calls.drop(result, [lent.row])
     row_type = dict(before)[lent.row]
     at = [name for name, _ in before].index(lent.row)
     if len(before) == len(after) and after[at][1] == row_type:
-        return calls.drop(result, [names[at]])
-    if calls.row_typed:
-        return calls.drop(result, [name for name, dtype in after if dtype == row_type])
-    return result
+        hidden = [i for i, (name, _) in enumerate(before) if name in calls.hidden]
+        return calls.dropped_at(result, [at, *hidden])
+    return calls.dropped_at(result, calls.row_places(result, lent_frame, lent.row))
 
 
 def _rewrap(  # pylint: disable=too-many-arguments
@@ -382,6 +414,10 @@ def _rewrap(  # pylint: disable=too-many-arguments
         return result
 
     n = len(fc)
+    named = _named_back(calls, result, lent_frame, lent)
+    if named is not None:
+        # Only names changed, the lent ones among them: they take theirs back
+        result = named
     status, idx = _positions(calls, result, lent.row, n)
     if status == 'nulls':
         warnings.warn(
@@ -392,12 +428,6 @@ def _rewrap(  # pylint: disable=too-many-arguments
             stacklevel=stacklevel,
         )
         return fc
-    if status == 'changed':
-        named = _named_back(calls, result, lent_frame, lent)
-        if named is not None:
-            # Only names changed: '__row' and the lent columns take theirs back
-            result = named
-            status, idx = _positions(calls, result, lent.row, n)
     if status != 'ok':
         return _not_a_collection(calls, result, lent_frame, lent, stacklevel)
 
@@ -421,13 +451,11 @@ def _rewrap_lazy(fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent)
 
     source = _state(fc)
     assert source is not None
+    named = _named_back(calls, result, lent_frame, lent)
+    if named is not None:
+        # Only names changed, the lent ones among them: they take theirs back
+        result = named
     rows = calls.pending(result, lent.row, lent.names[1:], source.properties)
-    if rows is None:
-        named = _named_back(calls, result, lent_frame, lent)
-        if named is not None:
-            # Only names changed: '__row' and the lent columns take theirs back
-            result = named
-            rows = calls.pending(result, lent.row, lent.names[1:], source.properties)
     if rows is None:
         return _not_a_collection(calls, result, lent_frame, lent, 4)
 
@@ -658,10 +686,17 @@ def frame_call(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> Any:
     if _calls(source).mutates(name, kwargs):
         return _in_place(fc, lambda frame: getattr(frame, name)(*args, **kwargs), 3)
 
-    lent_frame, lent, calls = _lend(fc)
+    calls = _calls(source)
+    if calls.shows_plan(name, kwargs):
+        raise TypeError(
+            f'{name}() would show the plan as geostructures built it, with the row numbers '
+            f'it keeps for a {type(fc).__name__}; collect() it first, then call '
+            f'{name}() on the collected frame or lazy() it again.'
+        )
     if name in calls.summaries or name.startswith(_EXPORT_PREFIXES):
         # Never rows of the collection: run without '__row', returned as the tool's own
-        return getattr(calls.drop(lent_frame, [lent.row]), name)(*args, **kwargs)
+        return getattr(_unnumbered(fc), name)(*args, **kwargs)
+    lent_frame, lent, calls = _lend(fc)
     result = calls.call(lent_frame, lent.row, name, args, kwargs)
     if calls.lazy:
         return _rewrap_lazy(fc, calls, result, lent_frame, lent)

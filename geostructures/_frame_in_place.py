@@ -31,7 +31,7 @@ import warnings
 import numpy as np
 
 from geostructures._base import BaseShape
-from geostructures._frame_calls import _calls, _frame, _replace, _state, refuse_in_place
+from geostructures._frame_calls import _Lent, _calls, _frame, _replace, _state, refuse_in_place
 from geostructures._shapely_io import LazyPoints, _Source
 from geostructures.structures import GeoPoint
 from geostructures.time import _TimeColumns
@@ -78,6 +78,21 @@ def _position(index: Any, n: int, message: str) -> int:
     return i
 
 
+def _own(source: _Source, columns: List[str], shape: BaseShape) -> dict:
+    """
+    shape's properties that are data: not a point or time a frame-held
+    collection lends (its column names, or the datetime_start and
+    datetime_end that a shape's properties carry), unless the frame has a
+    data column of that name. So a shape built from another's properties
+    (GeoPoint(..., properties=fc[0].properties)) adds no columns
+    """
+    lent = set(_Lent(source, columns).names) | {'datetime_start', 'datetime_end'}
+    return {
+        k: v for k, v in shape._properties.items()  # pylint: disable=protected-access
+        if k not in lent or k in columns
+    }
+
+
 def _added(source: _Source, other: Any, stacklevel: int) -> Optional[_Rows]:
     """
     The rows other adds to the collection source belongs to: another
@@ -107,7 +122,8 @@ def _added(source: _Source, other: Any, stacklevel: int) -> Optional[_Rows]:
     lons = np.array([x.coordinate.longitude for x in shapes], dtype=np.float64)  # type: ignore[attr-defined]
     lats = np.array([x.coordinate.latitude for x in shapes], dtype=np.float64)  # type: ignore[attr-defined]
     times = _TimeColumns.from_intervals([x.dt for x in shapes])
-    data = calls.rows_frame(_frame(source), [dict(x._properties) for x in shapes])  # pylint: disable=protected-access
+    frame = _frame(source)
+    data = calls.rows_frame(frame, [_own(source, calls.columns(frame), x) for x in shapes])
     return lons, lats, times, data
 
 
