@@ -896,12 +896,6 @@ This library is designed to implement and extend the requirements of geospatial 
 * [RFC7946 (The GeoJSON Format)](https://datatracker.ietf.org/doc/html/rfc7946)
 * [ESRI Shapefile Technical Description - July 1998](http://www.esri.com/library/whitepapers/pdfs/shapefile.pdf)
 
-### Extensions / Related Projects
-
-**[Geochron](https://github.com/etalbert102/geochron)**
-A companion package to geostructures enabling geo-spatial-temporal data structures
-
-
 ### Reporting Issues / Requesting Features
 
 The Geostructures team uses Github issues to track development goals. Please be as descriptive 
@@ -915,6 +909,9 @@ We welcome all contributors! Please review [CONTRIBUTING.md](./CONTRIBUTING.md) 
 
 Carl Best (Sr. Data Scientist/Project Owner)\
 https://github.com/ccbest/
+
+Robert Kleisley (Data Scientist / SME)\
+https://github.com/Rkleisley
 
 Eli Talbert (Sr. Data Scientist/PhD)\
 https://github.com/etalbert102
