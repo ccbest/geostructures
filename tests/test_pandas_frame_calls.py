@@ -80,6 +80,19 @@ def _matched(col, source=None):
                 assert shape.properties[key] == row[key]
 
 
+def _same_points(out, col):
+    """
+    out holds col's very longitudes after a call that took no rows. pandas 2
+    without copy-on-write copies every column on assign, the row numbers
+    included, so every point is taken again: equal, not the same array
+    """
+    lons, before = out._shapes._source.geometries[0], col._shapes._source.geometries[0]
+    if _pandas_io._copy_on_write(pd):
+        assert lons is before
+    else:
+        assert np.array_equal(lons, before)
+
+
 def _no_row(frame):
     assert '__row' not in frame.columns
 
@@ -161,8 +174,7 @@ def test_lent_columns_are_the_sources_names(fcol, strict):
 def test_lent_coordinates_copy_nothing_and_cannot_be_written(fcol):
     calls = fcol._shapes._source.properties.frame_calls
     lons = fcol._shapes._source.geometries[0]
-    lent = fcol.assign(x=1)
-    assert lent._shapes._source.geometries[0] is lons
+    _same_points(fcol.assign(x=1), fcol)
 
     rows = fcol._shapes._source.properties
     first = rows.kept(pd, lons, rows.frame.index)
@@ -242,7 +254,7 @@ def test_the_chain_matches_polars_and_the_bare_frame(mode, strict):
 
 def test_a_call_that_adds_a_column_takes_nothing(fcol, strict):
     out = fcol.assign(x=1)
-    assert out._shapes._source.geometries[0] is fcol._shapes._source.geometries[0]
+    _same_points(out, fcol)
     _matched(out)
     assert [x.properties['x'] for x in out] == [1] * N
 

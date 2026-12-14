@@ -144,9 +144,12 @@ class _Lent:  # pylint: disable=too-few-public-methods
 
 
 def _zone_name(zones: Any) -> str:
-    """The zone a lent time column carries: the zone every row shares, else UTC"""
+    """
+    The zone a lent time column carries: the zone every row shares, else UTC.
+    Named by a zoneinfo zone's key, or a pytz zone's name (pandas 2's zones)
+    """
     zone = zones.zone if zones.shared else None
-    return getattr(zone, 'key', None) or 'UTC'
+    return getattr(zone, 'key', None) or getattr(zone, 'zone', None) or 'UTC'
 
 
 def _state(fc: Any) -> Optional[_Source]:
