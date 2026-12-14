@@ -13,7 +13,7 @@ import warnings
 import numpy as np
 import pytest
 
-from geostructures import FeatureCollection
+from geostructures import FeatureCollection, GeoPoint
 from geostructures._frame_calls import NotACollectionWarning
 
 pl = pytest.importorskip('polars')
@@ -83,11 +83,10 @@ CALLS = [
     # Lazy plans run outside collect()
     ('lazy', 'execute', lambda fc: fc.execute()),
     ('lazy', 'fetch', lambda fc: fc.fetch()),
-    # Plan text names the plan's own steps; documented, not hidden
-    pytest.param('lazy', 'profile', lambda fc: fc.profile()[1],
-                 marks=_leak('profile timings name the __row plan nodes')),
-    pytest.param('lazy', 'explain', lambda fc: fc.explain(),
-                 marks=_leak('plan text names __row')),
+    # The plan a summary runs or shows is never numbered
+    ('lazy', 'profile', lambda fc: fc.profile()[1]),
+    ('lazy', 'explain', lambda fc: fc.explain()),
+    ('lazy', 'count', lambda fc: fc.count()._repr_html_() + fc.count().explain()),
     # Reshapes that turn column names into values
     *[(k, 'unpivot', lambda fc: fc.unpivot(index='id')) for k in ('eager', 'lazy')],
     ('eager', 'pivot', lambda fc: fc.pivot('name', index='id', values='lon')),
@@ -189,20 +188,128 @@ def test_a_pandas_rename_to_a_lent_name_is_the_tools_own():
     assert list(out.columns) == ['id', 'lon', 'lon', 'lat', 't']
 
 
-def test_a_pandas_row_renamed_among_other_changes_cannot_be_found():
-    # pandas lends '__row' as int64, which data columns share: renamed in a
-    # call that also changes the columns, it is not told from them
+def test_a_data_column_renamed_to_the_row_numbers_is_kept():
+    fc = _collection('pandas')
+    with pytest.warns(NotACollectionWarning, match='plain pandas frame'):
+        out = fc.rename(columns={'id': '__row'})
+    # The user's column, renamed: the lent one is gone, found by its place
+    assert list(out.columns) == ['__row', 'name', 'lon', 'lat', 't']
+    assert out['__row'].tolist() == [x.properties['id'] for x in fc]
+
+
+def test_a_pandas_row_renamed_among_other_changes_is_found_by_its_memory():
     fc = _collection('pandas')
     with pytest.warns(NotACollectionWarning):
         out = fc.pipe(lambda d: d.rename(columns={'__row': 'r'}).drop(columns='name'))
-    assert 'r' in out.columns
+    assert list(out.columns) == ['id', 'lon', 'lat', 't']
+    with pytest.warns(NotACollectionWarning):
+        out = fc.pipe(lambda d: d.rename(columns={'__row': 'r', 'name': 'n'}).drop(columns='id'))
+    assert list(out.columns) == ['n', 'lon', 'lat', 't']
 
 
-def test_a_rename_that_changes_a_type_is_the_tools_own():
+def test_a_pandas_row_copied_is_found_by_its_values():
+    # Where pandas copied it, the one int64 column of a new name holding its
+    # values; id (0, 1, 2, ... too) had its name in the frame, so is kept
+    fc = _collection('pandas')
+    with pytest.warns(NotACollectionWarning):
+        out = fc.pipe(lambda d: d.rename(columns={'__row': 'r'}).drop(columns='name').copy())
+    assert list(out.columns) == ['id', 'lon', 'lat', 't']
+    # Two of new names holding them: neither is dropped
+    with pytest.warns(NotACollectionWarning):
+        out = fc.pipe(lambda d: d.rename(columns={'__row': 'r', 'id': 'j'}).drop(columns='name').copy())
+    assert list(out.columns) == ['j', 'r', 'lon', 'lat', 't']
+
+
+def test_a_rename_of_a_lent_column_is_discarded():
+    for kind, call in (
+        ('eager', lambda fc: fc.rename({'lon': 'x'})),
+        ('lazy', lambda fc: fc.rename({'lon': 'x', 'id': 'ID'})),
+        ('pandas', lambda fc: fc.rename(columns={'lon': 'x', 't': 'when'})),
+    ):
+        fc = _collection(kind)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            out = call(fc)
+        assert type(out) is FeatureCollection
+        assert 'x' not in _names(out) and 'lon' in _names(out)
+        assert [x.coordinate for x in out] == [x.coordinate for x in fc]
+
+
+@pytest.mark.parametrize('kind', ['eager', 'lazy'])
+def test_a_rename_that_changes_a_type_is_the_tools_own(kind):
     # '__row' renamed is found by its place, the frame keeping its columns
-    fc = _collection('eager')
+    fc = _collection(kind)
     with pytest.warns(NotACollectionWarning, match='plain Polars frame'):
-        out = fc.select(pl.col('id').cast(pl.Float64).name.suffix('_x'), pl.all().exclude('id').name.suffix('_x'))
-    assert isinstance(out, pl.DataFrame)
-    assert '__row' not in _visible(out).lower()
-    assert out.columns[:2] == ['id_x', 'name_x']
+        out = fc.select(pl.all().exclude('id').name.suffix('_x'), pl.col('id').cast(pl.Float64).name.suffix('_x'))
+    assert isinstance(out, pl.LazyFrame if kind == 'lazy' else pl.DataFrame)
+    assert '__row' not in _visible(out).lower() and '__gs' not in _visible(out)
+    assert _names(out) == ['name_x', 'lon_x', 'lat_x', 't_x', 'id_x']
+
+
+# ---------------------------------------------------------------- what a user sees of a collection
+
+
+@pytest.mark.parametrize('kind', ['eager', 'lazy', 'pandas'])
+def test_a_collections_display_never_shows_the_row_numbers(kind):
+    fc = _collection(kind)
+    if kind == 'pandas':
+        chained = fc.query('id > 0').sort_values('name').assign(x=1)
+    else:
+        chained = fc.filter(pl.col('id') > 0).sort('name').with_columns(x=pl.lit(1))
+    for col in (fc, chained, chained[1:3]):
+        assert '__row' not in repr(col) + col._repr_html_()
+
+
+@pytest.mark.filterwarnings('ignore::DeprecationWarning')  # profile, deprecated in Polars
+def test_a_lazy_chains_summaries_are_planned_without_row_numbers():
+    chained = _collection('lazy').filter(pl.col('id') > 0).sort('name').with_columns(x=pl.lit(1))
+    assert '__row' not in chained.explain()
+    assert '__row' not in _visible(chained.profile()[1])
+    assert '__row' not in _visible(chained.count())
+
+
+@pytest.mark.parametrize('kind', ['eager', 'pandas'])
+def test_a_shape_put_back_adds_no_columns(kind):
+    # A shape's properties carry its time as datetime_start and datetime_end,
+    # and may carry a lent name; neither becomes a data column
+    fc = _collection(kind)
+    columns = _names(fc)
+    fc[0] = fc[0]
+    shape = fc[1]
+    fc[1] = GeoPoint(shape.coordinate, dt=shape.dt, properties={**shape.properties, 'lon': 99.0})
+    fc.append(GeoPoint(shape.coordinate, dt=shape.dt, properties=shape.properties))
+    assert _names(fc) == columns
+    assert fc[1].coordinate == shape.coordinate and fc[-1].properties == shape.properties
+
+
+def test_a_lazy_plan_as_built_is_refused():
+    chained = _collection('lazy').filter(pl.col('id') > 0)
+    for call in (lambda x: x.serialize(), lambda x: x.explain(optimized=False)):
+        with pytest.raises(TypeError, match=r'would show the plan as geostructures built it.*collect\(\) it first'):
+            call(chained)
+    assert '__row' not in chained.explain()
+    assert '__row' not in chained.collect().lazy().filter(pl.col('id') > 1).explain()
+
+
+@pytest.mark.parametrize('call', [
+    lambda fc: fc.filter(items=['id', 'name']),
+    lambda fc: fc.pipe(lambda d: d[['id', 'name']]),
+    lambda fc: fc.filter(like='i'),
+])
+def test_a_users_column_holding_the_row_numbers_is_kept(call):
+    # id is 0, 1, 2, ... as '__row' is; a name the frame had is never taken for it
+    fc = _collection('pandas')
+    with pytest.warns(NotACollectionWarning):
+        out = call(fc)
+    assert 'id' in out.columns and out['id'].tolist() == list(range(5))
+    assert '__row' not in out.columns
+
+
+@pytest.mark.filterwarnings('ignore::DeprecationWarning')  # approx_n_unique, deprecated in Polars
+def test_a_lazy_summary_stays_lazy():
+    chained = _collection('lazy').filter(pl.col('id') > 0).sort('name')
+    out = chained.count()
+    assert isinstance(out, pl.LazyFrame)
+    assert '__row' not in out.explain()
+    assert out.collect().row(0)[0] == 4
+    assert chained.approx_n_unique().collect().width == 5

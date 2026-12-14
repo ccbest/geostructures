@@ -135,9 +135,6 @@ class _PandasFrameCalls:
     # treated as a call's result, and a write through them is a change in place
     indexers = frozenset({'at', 'iat', 'iloc', 'loc'})
 
-    # '__row' is lent as int64, which data columns share, so it is not found by its type
-    row_typed = False
-
     hidden: Tuple[str, ...] = ()
 
     # Never the collection's rows: they run on the frame without '__row', and
@@ -221,6 +218,11 @@ class _PandasFrameCalls:
     def drop(self, frame: Any, names: List[str]) -> Any:
         """A frame handed to the user, without the columns names"""
         return self.data(frame, names)
+
+    @staticmethod
+    def dropped_at(frame: Any, at: List[int]) -> Any:
+        """A frame handed to the user, without its columns at the places at (others may share their names)"""
+        return frame.iloc[:, [i for i in range(frame.shape[1]) if i not in at]]
 
     @staticmethod
     def dtypes(frame: Any) -> List[Tuple[str, Any]]:
@@ -317,6 +319,32 @@ class _PandasFrameCalls:
         return 'changed', None
 
     @staticmethod
+    def row_places(frame: Any, lent: Any, row: str) -> List[int]:
+        """
+        The place in frame of '__row' renamed: lent as int64, which data
+        columns share, it is found among the columns the call named anew, as
+        the one holding its very memory, or where pandas copied it, the one
+        int64 column holding its values. None where two hold them: neither is
+        dropped. A column of a name the frame had is never taken for it
+        """
+        values = lent[row].to_numpy()
+        lent_names = set(lent.columns)
+        same, equal = [], []
+        for i in range(frame.shape[1]):
+            if frame.columns[i] in lent_names:
+                # A name the frame had: the user's column, or one lent
+                continue
+            column = frame.iloc[:, i]
+            if column.dtype != values.dtype or len(column) != len(values):
+                continue
+            held = column.to_numpy()
+            if np.shares_memory(held, values):
+                same.append(i)
+            elif np.array_equal(held, values):
+                equal.append(i)
+        return same or (equal if len(equal) == 1 else [])
+
+    @staticmethod
     def rows_frame(frame: Any, rows: List[Dict]) -> Any:
         """
         A frame of rows (each a shape's properties) to add to frame, labelled
@@ -331,6 +359,11 @@ class _PandasFrameCalls:
         if len(index) and pd.api.types.is_integer_dtype(index.dtype):
             start = int(index.max()) + 1
         return pd.DataFrame(rows, index=pd.RangeIndex(start, start + len(rows)))
+
+    @staticmethod
+    def shows_plan(name: str, kwargs: Dict[str, Any]) -> bool:  # pylint: disable=unused-argument
+        """Whether the call shows a plan as built: pandas has none"""
+        return False
 
     @staticmethod
     def unchanged(result: Any, lent: Any, row: str) -> bool:

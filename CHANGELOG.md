@@ -465,12 +465,23 @@ to [Semantic Versioning](https://semver.org/).
   geostructures'. Reshapes (`unpivot`, `pivot`) give Polars' own frame. A
   call that only renames columns (`fc.rename(str.upper)`,
   `fc.select(pl.all().name.suffix('_x'))`) stays a collection, with the data
-  columns renamed. The row numbers geostructures adds for the length of a
-  call never reach a result, a column (`fc['__row']` raises Polars' own
-  error) or anything printed, other than the plan text of a lazy chain:
-  `explain()`, the timings of `profile()`, `serialize()`, the notebook display
-  of a lazy summary such as `fc.count()`, and Polars' error messages.
-  Collections built from shapes take no frame calls.
+  columns renamed; a lent column renamed (`fc.rename({'lon': 'x'})`) is
+  given its name back, as any change to one is discarded. The row numbers
+  geostructures adds for the length of a call never reach a result or a
+  column (`fc['__row']` raises Polars' own error). On a `LazyFrame`, a
+  summary or export (`count()`, `describe()`, `explain()`, `profile()`,
+  `sink_*`) stays lazy but first works out the rows (running the plan once
+  after a chain), so its own plan is built without them; `serialize()` and
+  `explain(optimized=False)`, which would print them, raise `TypeError`.
+  Three places can still show geostructures' bookkeeping, in text only:
+  `print()` and the notebook display of a `LazyFrame` given back by a
+  summary after a chain, or as not the collection's rows, name `__row`;
+  for a collection read from a `LazyFrame`, the same displays name the
+  `__gs_lon` and `__gs_lat` columns that check the row order, as does
+  `explain()` after geostructures' own row subsets (`fc[i:j]`, a mask,
+  `filter_by_*`, `Track[datetime]`); and on a `LazyFrame`, Polars' own error
+  messages, such as `unnest('x')`'s, can name both. Collections built from
+  shapes take no frame calls.
   `fc.lazy()` gives a collection holding a `LazyFrame` (see below).
 - **Frame calls on a collection read by `from_polars` from a `LazyFrame`.**
   The same calls, in the same syntax, as on a `DataFrame`: each adds to the
@@ -527,7 +538,9 @@ to [Semantic Versioning](https://semver.org/).
   from shapes (a `Track` keeps its time order). An added point's properties
   are matched to the frame's columns by name: a column the point lacks is
   missing in its row, and a property the frame lacks becomes a new column,
-  missing in the other rows. In Polars a value a column's type cannot hold
+  missing in the other rows. A property holding the point's time
+  (`datetime_start`, `datetime_end`) or named as a lent column adds no
+  column, so `fc[0] = fc[0]` changes nothing. In Polars a value a column's type cannot hold
   raises Polars' own error and the collection is unchanged; pandas widens
   the column as `pandas.concat` does (an integer column with a missing value
   becomes float). Adding another collection holding a frame of the same tool

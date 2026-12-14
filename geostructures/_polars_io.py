@@ -136,9 +136,6 @@ class _PolarsFrameCalls:
     # Polars has no indexer properties (pandas' loc and iloc)
     indexers: frozenset = frozenset()
 
-    # '__row' is lent as a type of its own, so it can be found by its type
-    row_typed = True
-
     # Columns the frame holds beside the lent ones, never handed to the user
     hidden: Tuple[str, ...] = ()
 
@@ -267,6 +264,11 @@ class _PolarsFrameCalls:
         return frame.drop([x for x in names if x in frame.columns])
 
     @staticmethod
+    def dropped_at(frame: Any, at: List[int]) -> Any:
+        """A frame handed to the user, without its columns at the places at"""
+        return frame.drop([frame.columns[i] for i in at])
+
+    @staticmethod
     def dtypes(frame: Any) -> List[Tuple[str, Any]]:
         """Each column's name and type, in order"""
         return list(frame.schema.items())
@@ -350,6 +352,15 @@ class _PolarsFrameCalls:
         return 'ok', field.to_numpy()
 
     @staticmethod
+    def row_places(frame: Any, lent: Any, row: str) -> List[int]:
+        """
+        The places in frame of '__row' renamed, found by the type it is lent
+        as, which no data column has
+        """
+        row_type = lent.schema[row]
+        return [i for i, dtype in enumerate(frame.dtypes) if dtype == row_type]
+
+    @staticmethod
     def rows_frame(frame: Any, rows: List[Dict]) -> Any:
         """
         A frame of rows (each a shape's properties) to add to frame: its
@@ -371,6 +382,11 @@ class _PolarsFrameCalls:
             except TypeError:
                 columns.append(pl.Series(key, values, dtype=pl.Object))
         return pl.DataFrame(columns)
+
+    @staticmethod
+    def shows_plan(name: str, kwargs: Dict[str, Any]) -> bool:  # pylint: disable=unused-argument
+        """Whether the call shows a plan as built: a DataFrame has none"""
+        return False
 
     @staticmethod
     def unchanged(result: Any, lent: Any, row: str) -> bool:
@@ -550,16 +566,14 @@ class _LazyPolarsFrameCalls:
 
     indexers: frozenset = frozenset()
 
-    row_typed = True
-
     # The row-order check's columns (see check_guard)
     hidden = _GUARD
 
     # As for a DataFrame: reducers keeping the column names, the methods that
     # run the plan or describe it, which would show '__row', and the reshapes
     summaries = frozenset({
-        'count', 'describe', 'max', 'mean', 'median', 'min', 'null_count', 'quantile',
-        'std', 'sum', 'var',
+        'approx_n_unique', 'count', 'describe', 'max', 'mean', 'median', 'min',
+        'null_count', 'quantile', 'std', 'sum', 'var',
         'collect_async', 'collect_batches', 'collect_schema', 'execute', 'explain', 'fetch',
         'profile', 'serialize', 'show', 'show_graph',
         'melt', 'pivot', 'unpivot',
@@ -627,6 +641,12 @@ class _LazyPolarsFrameCalls:
         return frame.drop([x for x in (*names, *_GUARD) if x in present])
 
     @staticmethod
+    def dropped_at(frame: Any, at: List[int]) -> Any:
+        """A plan handed to the user, without its columns at the places at"""
+        present = frame.collect_schema().names()
+        return frame.drop([present[i] for i in at])
+
+    @staticmethod
     def dtypes(frame: Any) -> List[Tuple[str, Any]]:
         """Each of the plan's columns' name and type, in order"""
         return list(frame.collect_schema().items())
@@ -675,6 +695,16 @@ class _LazyPolarsFrameCalls:
         return frame.with_columns(lent)
 
     @staticmethod
+    def lent_in_order(frame: Any, columns: List[Any]) -> Any:
+        """
+        The plan with the lent columns added beside it as they are, for a plan
+        whose rows are the points' in order: no '__row' is needed to take them
+        """
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        return frame.with_columns([_PolarsFrameCalls._series(pl, x) for x in columns])
+
+    @staticmethod
     def mutates(name: str, kwargs: Dict[str, Any]) -> bool:  # pylint: disable=unused-argument
         """Whether the method name changes the plan it is called on: none does"""
         return False
@@ -719,6 +749,15 @@ class _LazyPolarsFrameCalls:
         )
 
     @staticmethod
+    def row_places(frame: Any, lent: Any, row: str) -> List[int]:
+        """The places in the plan of '__row' renamed, and of the hidden columns: by their types"""
+        row_type = lent.collect_schema()[row]
+        return [
+            i for i, (name, dtype) in enumerate(frame.collect_schema().items())
+            if dtype == row_type or name in _GUARD
+        ]
+
+    @staticmethod
     def positions(frame: Any, row: str) -> Tuple[str, Optional[np.ndarray]]:
         """'__row' in a collected plan: see _PolarsFrameCalls.positions"""
         return _PolarsFrameCalls.positions(frame, row)
@@ -735,6 +774,15 @@ class _LazyPolarsFrameCalls:
         return _LazyFrameRows(
             rows.plan.drop(rows.row), n, rows.columns, lon_field, lat_field, rows.crs
         )
+
+    @staticmethod
+    def shows_plan(name: str, kwargs: Dict[str, Any]) -> bool:
+        """
+        Whether the call shows the plan as built, which names the row numbers
+        and the row-order check's columns a chain keeps in it: serialize(),
+        and explain() unoptimized (optimized, Polars leaves them out)
+        """
+        return name == 'serialize' or (name == 'explain' and kwargs.get('optimized') is False)
 
 
 _LAZY_FRAME_CALLS = _LazyPolarsFrameCalls()
