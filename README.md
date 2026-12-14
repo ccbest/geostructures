@@ -473,7 +473,9 @@ columns, so the call can use them: it *lends* them. They take the names the sour
 when the reader was given no names. A time column used for both the start and the end is
 lent once, and a source with no time column lends none. A source read with `crs=` lends
 `longitude` and `latitude`, holding WGS84 degrees, not its own x and y columns. A lent time
-carries the zone every row shares, and UTC when the rows' zones differ.
+carries the zone every row shares, and UTC when the rows' zones differ. A source time column
+without a zone is lent without one, so a naive comparison (`pl.col('t') > datetime(2025, 1,
+1)`) works as on the bare frame, and an export through a frame call writes it without one.
 
 They can be read in any call (filters, sorts, expressions, joins), and `fc.columns` lists
 them with the data columns:
@@ -508,7 +510,8 @@ pfc['lon'] = pfc['lon'] + 1
 
 If a data column already has a lent name (a column called `__row`, or `longitude` in a source
 read with `crs=`), your column keeps its name and geostructures lends its own as `gs_<name>`
-(`gs_row` for `__row`), logging once:
+(`gs_row` for `__row`), or `gs_<name>_1`, `gs_<name>_2`, ... if that is taken too, logging
+once:
 `Data column(s) '__row' have the name of a column geostructures lends to frame calls; they
 keep their names, and geostructures lends its own as gs_<name>. (this warning will not repeat)`
 
@@ -537,15 +540,24 @@ fc.rename({'lon': 'x'}).columns              # ['vessel', 'speed', 'lon', 'lat',
 |---|---|
 | The collection's rows: a filter, a sort, new columns, `head`, `unique`, a left join | A collection of the same class, each row with its point and time. A left join that repeats a row repeats its point |
 | Polars `select(...)` or pandas `fc[['a', 'b']]` choosing columns | A collection holding only those data columns, with every point and time kept |
-| A Series (`fc['speed']`), a scalar, a dict, a `group_by` object | The tool's own result, untouched |
+| A Series (`fc['speed']`), a scalar, a dict | The tool's own result, untouched |
+| A grouping: Polars `group_by`, `group_by_dynamic`, `rolling`; pandas `groupby`, `resample` | The tool's own result, worked out without `__row`: `fc.group_by('vessel').first()` holds your columns and the lent ones |
 | A summary (`describe()`, `min()`, `mean()`, `count()`, ...) or a reshape (`unpivot`, `melt`, `pivot`, `stack`, `unstack`) | The tool's own frame, worked out without `__row`, with no warning |
 | An export: any name starting `to_`, `write_` or `sink_` that geostructures does not define itself | The tool's own result. It holds the lent columns, never `__row` |
 | A frame that is no longer the collection's rows (`select(pl.col('speed').mean())`, `pl.all().cast(pl.String)`) | The tool's own frame without `__row`, with a `NotACollectionWarning` |
 
 `fc[...]` is told apart by its key: an integer gives a shape and a slice a collection, as
 always; a column name gives the column; a boolean mask the length of the collection gives the
-rows where it is true; any other key goes to the frame's own `[]`. `fc['__row']` raises the
-tool's own missing-column error, as for any column the frame does not have.
+rows where it is true; any other key goes to the frame's own `[]`. A boolean mask with missing
+values raises `ValueError: The boolean mask has missing values, so it cannot choose rows. Fill
+them first: with False to leave those rows out, or with True to keep them.`
+
+`__row` is not a column you can name or count. `fc['__row']`, Polars `fc[:, '__row']` and
+`fc.get_column_index('__row')`, and pandas `fc.loc[:, '__row']` and `fc.at[k, '__row']` raise
+the tool's own missing-column error, as for any column the frame does not have. Positions count
+the columns in `fc.columns` only: Polars `fc[:, -1]` and pandas `fc.iloc[:, -1]` are the last of
+them (`t` here). A row given back as a pandas Series (`fc.iloc[0]`, `fc.loc[k]`) and a result
+per column (`fc.apply(lambda c: c.max())`) have no `__row` entry.
 
 ```python
 fc['speed'].to_list()                       # [3.0, 7.5, 12.0, 0.5]
@@ -720,24 +732,53 @@ Polars or pandas, and removes it afterwards. It is how geostructures knows which
 times belong to which rows after a filter, a sort or a join. You never see it in a result, a
 file or `fc.columns`, but expressions over "every column" can reach it:
 
-- On Polars, `__row` is lent as a struct (`Struct({'i': Int64})`), so `cs.numeric()` and
+- On Polars, `__row` is lent as a struct (`Struct({'__row': Int64})`), so `cs.numeric()` and
   `cs.integer()` skip it. Forms that touch every column whatever its type, such as
   `pl.all().cast(pl.String)` (or `pl.all() * 2` on a frame that is all numbers), do reach it: geostructures then sees the rows
   are no longer its own, and returns the tool's result as a plain frame with the
   `NotACollectionWarning`, not a collection. Write expressions over named columns, or exclude
-  it: `pl.all().exclude('__row')`.
-- On pandas, `__row` is a plain `int64` column, so a whole-frame change can reach it too. Most
-  break it visibly (`fc.astype(str)` gives a plain frame with the warning), but a write that
-  leaves it holding other valid row numbers is not caught: `fc.loc[k] = 1` sets every column
-  of row `k`, `__row` included, and silently matches that row to the point of row 1. Write to
-  named columns: `fc.loc[k, ['speed']] = 1`.
-- On pandas, a call that both renames `__row` and changes the frame's width (a `pipe` that
-  renames and drops columns, for instance) gives the plain pandas frame with the
-  `NotACollectionWarning`, and geostructures finds the renamed row numbers and drops them:
-  by the memory they share with `__row`, or, where pandas copied them, as the one `int64`
-  column under a new name holding them. They stay only when two or more columns under new
-  names hold the row numbers (a data column of 0, 1, 2, ... renamed in the same call, and the
-  frame copied). To be sure, rename and drop in separate calls, or leave `__row` alone.
+  it: `pl.all().exclude('__row')`. That goes for `pl.concat_list(pl.all())` too, which would
+  otherwise put `__row`'s values into your lists.
+- On pandas, `__row` is a column of geostructures' own type, which pandas' value calls pass
+  by. `clip`, `where`, `mask`, `replace`, `round`, `diff`, `pct_change`, arithmetic methods
+  with a number (`mul(2)`, `add(1)`, ...), `abs`, `cumsum`, `fillna`, `ffill`, `interpolate`, `astype` of the
+  whole frame, and a write to every column of a row (`fc.loc[k] = 1`) change your data exactly
+  as on the bare frame, and every row keeps its point and time, so the result is a collection.
+  `rank()` over the whole frame is the exception: pandas ranks a mixed frame through one array,
+  so it gives a plain frame with the `NotACollectionWarning`, and so does arithmetic with
+  another frame (`fc.add(other_df)`), where pandas aligns the columns and leaves `__row` empty.
+- A call that renames `__row` cannot carry it out. In a `pipe` that renames it and drops a
+  column, for instance, geostructures finds it by its type and drops it, and a data column of
+  your own holding 0, 1, 2, ... is always kept.
+- Names starting `__row` or `__gs_` are reserved for new columns. A column a call makes with
+  such a name is dropped: `fc.with_columns(pl.all().shift().name.suffix('_prev'))` gives
+  `speed_prev` and the like, but no `__row_prev`. A copy of `__row` under another name is
+  dropped by its type, and a struct column the call makes (`pl.struct(pl.all())`) has its
+  fields of those names taken out. A column your source already had is never dropped,
+  whatever its name.
+- A function you pass to a call sees the lent frame, `__row` included (and, on a `LazyFrame`,
+  `__gs_lon` and `__gs_lat`), because geostructures needs `__row` to give back a collection.
+  That covers `pipe`, Polars' `map_rows`, and pandas' `apply`, `transform`, `map` and the
+  functions given to `assign`, `loc` and `iloc`. So a function that counts columns counts one
+  more than `fc.columns` shows: `pfc.assign(n=lambda d: d.shape[1])` gives 6 where the bare
+  frame gives 5. Name the columns your function uses. What comes back never shows `__row`: a
+  frame of the collection's rows is a collection, any other frame drops it, and a result per
+  column has no `__row` entry.
+- Grouping and windows (Polars `group_by`, `group_by_dynamic`, `rolling`; pandas `groupby`,
+  `resample`, `rolling`, `expanding`, `ewm`) run on the frame without `__row`.
+- pandas calls that name `__row` (`query`, `eval`, `drop`) fail as they would on the bare frame,
+  and `set_axis(..., axis=1)` takes one name per column in `fc.columns`. A whole row written
+  back (`fc.iloc[0] = fc.iloc[2]`) goes to your columns alone.
+
+```python
+pfc.replace(12.0, 11.0)['speed'].tolist()    # [0.5, 3.0, 7.5, 11.0]
+pfc.replace(12.0, 11.0)[3]                   # <GeoPoint at (-0.1, 51.52)>: the point stays
+fc[:, -1].name                               # 't'
+fc.with_columns(pl.all().shift().name.suffix('_prev')).columns[:4]  # ['vessel', 'speed', 'vessel_prev', 'speed_prev']
+pfc.pipe(lambda f: f.columns.tolist())       # ['vessel', 'speed', 'lon', 'lat', 't', '__row']
+pfc.assign(n=lambda d: d.shape[1])['n'][0]   # 6: the function sees __row too
+fc.group_by('vessel', maintain_order=True).first().columns  # ['vessel', 'speed', 'lon', 'lat', 't']
+```
 - Summaries (`fc.describe()`, `fc.min()`, `fc.count()`, ...) run on the frame without `__row`
   and return a plain frame.
 - On a lazy collection, summaries and exports work out the rows first, so the plans that
