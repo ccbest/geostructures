@@ -369,15 +369,25 @@ class _PandasFrameCalls:
     def unchanged(result: Any, lent: Any, row: str) -> bool:
         """
         Whether '__row' in the result is the very memory lent, so no row was
-        dropped, added or moved (as after assign). Compared by address, which
-        costs nothing; a copy of the same values reads as changed, which only
-        costs taking every row
+        dropped, added or moved (as after assign), and the rows need not be
+        read back. Asked before anything else of the result: False where
+        '__row' is gone, held by more than one column or of another type.
+        Compared by address, which costs nothing; a copy of the same values
+        reads as changed, which only costs taking every row
         """
-        def _where(frame: Any) -> Tuple[int, Any, int]:
-            values = frame[row].to_numpy()
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        if row not in result.columns:
+            return False
+        column = result[row]
+        if not isinstance(column, pd.Series) or column.dtype != lent[row].dtype:
+            return False
+
+        def _where(series: Any) -> Tuple[int, Any, int]:
+            values = series.to_numpy()
             return values.__array_interface__['data'][0], values.strides, len(values)
 
-        return _where(result) == _where(lent)
+        return _where(column) == _where(lent[row])
 
     @staticmethod
     def writing() -> Any:

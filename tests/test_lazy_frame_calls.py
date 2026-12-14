@@ -138,6 +138,23 @@ def test_a_chain_runs_nothing_until_its_rows_are_needed(runs, strict):
     assert runs['n'] == 3
 
 
+def test_rows_are_resolved_in_one_run(runs, strict):
+    # '__row' and the row-order check's columns are run for together, once
+    col = _read(_frame().lazy())
+    runs['n'] = 0
+    out = _chain(col, NAMES.lazy())
+    assert len(out) > 10 and len(out) == len(out)
+    assert runs['n'] == 1
+
+    # A summary after a chain: one run to resolve its rows, and nothing more
+    # until the summary's own plan is collected
+    for summary in (lambda x: x.count(), lambda x: x.describe()):
+        runs['n'] = 0
+        result = summary(_chain(col, NAMES.lazy()))
+        assert runs['n'] == 1
+        _hidden(result)
+
+
 def test_the_same_chain_as_eager_and_as_the_bare_plan(strict):
     eager = _chain(_read(_frame()), NAMES)
     out = _chain(_read(_frame().lazy()), NAMES.lazy())

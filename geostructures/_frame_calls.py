@@ -418,21 +418,22 @@ def _rewrap(  # pylint: disable=too-many-arguments
     if named is not None:
         # Only names changed, the lent ones among them: they take theirs back
         result = named
-    status, idx = _positions(calls, result, lent.row, n)
-    if status == 'nulls':
-        warnings.warn(
-            'The call gave rows that have no point or time (an outer join or a '
-            'concat, for instance), so it was refused; the collection is returned '
-            'unchanged.',
-            RowsRefusedWarning,
-            stacklevel=stacklevel,
-        )
-        return fc
-    if status != 'ok':
-        return _not_a_collection(calls, result, lent_frame, lent, stacklevel)
+    idx: Optional[np.ndarray] = None
+    if not calls.unchanged(result, lent_frame, lent.row):
+        # Only rows that may have changed are read back, which copies them
+        status, idx = _positions(calls, result, lent.row, n)
+        if status == 'nulls':
+            warnings.warn(
+                'The call gave rows that have no point or time (an outer join or a '
+                'concat, for instance), so it was refused; the collection is returned '
+                'unchanged.',
+                RowsRefusedWarning,
+                stacklevel=stacklevel,
+            )
+            return fc
+        if status != 'ok':
+            return _not_a_collection(calls, result, lent_frame, lent, stacklevel)
 
-    if calls.unchanged(result, lent_frame, lent.row):
-        idx = None
     data = calls.held(calls.data(result, lent.names), n if idx is None else len(idx))
     source = _state(fc)
     assert source is not None

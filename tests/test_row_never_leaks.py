@@ -268,6 +268,21 @@ def test_a_lazy_chains_summaries_are_planned_without_row_numbers():
     assert '__row' not in _visible(chained.count())
 
 
+def test_a_lazy_inspect_prints_no_row_numbers():
+    # inspect() prints the frame when its plan runs: on the unnumbered plan,
+    # for a collection read from a LazyFrame (which keeps the row-order
+    # check's columns) and after a chain
+    frame = pl.DataFrame({'id': np.arange(5), 'lon': np.arange(5) * 1.5, 'lat': np.arange(5) * 0.5})
+    fc = FeatureCollection.from_polars(frame.lazy(), lon_field='lon', lat_field='lat')
+    chained = fc.filter(pl.col('id') > 0).sort('id', descending=True).with_columns(x=pl.lit(1))
+    for col in (fc, chained):
+        out = col.inspect()
+        assert isinstance(out, pl.LazyFrame)
+        printed = _stdout(out.collect)
+        assert 'id' in printed and 'lon' in printed
+        assert '__row' not in printed and '__gs_' not in printed
+
+
 @pytest.mark.parametrize('kind', ['eager', 'pandas'])
 def test_a_shape_put_back_adds_no_columns(kind):
     # A shape's properties carry its time as datetime_start and datetime_end,

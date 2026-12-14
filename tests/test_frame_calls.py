@@ -248,6 +248,52 @@ def test_a_call_that_adds_a_column_takes_nothing(fcol, strict):
     _matched(out)
 
 
+def test_unchanged_rows_are_not_read_back(tmp_path, monkeypatch, strict):
+    # On a frame in many chunks (as read from Parquet), rows a call leaves
+    # as they were are known by the memory of '__row' alone; rows a call
+    # changes, or copies, are read back and taken
+    path = tmp_path / 'points.parquet'
+    _frame().write_parquet(path, row_group_size=7)
+    col = _read(pl.read_parquet(path))
+    calls = col._shapes._source.properties.frame_calls
+    read = []
+    positions = type(calls).positions
+    monkeypatch.setattr(
+        type(calls), 'positions', staticmethod(lambda *a: read.append(1) or positions(*a))
+    )
+
+    out = col.with_columns(knots=pl.col('speed') * 2)
+    assert not read
+    assert out._shapes._source.geometries[0] is col._shapes._source.geometries[0]
+    _matched(out)
+
+    for call in (
+        lambda x: x.sort('speed'),
+        lambda x: x.reverse(),
+        lambda x: x.rechunk(),  # the same rows, copied: read back
+        lambda x: x.filter(pl.col('speed') > 10),
+    ):
+        read.clear()
+        out = call(col)
+        assert read
+        _matched(out)
+    assert [x.properties['id'] for x in col.reverse()] == list(range(N))[::-1]
+
+
+def test_unchanged_is_false_for_any_other_row_numbers(fcol):
+    lent, lent_names, calls = _frame_calls._lend(fcol)
+    row = lent_names.row
+    assert calls.unchanged(lent.with_columns(x=pl.lit(1)), lent, row)
+    for result in (
+        lent.drop(row),
+        lent.with_columns(pl.col(row).struct.field('i').alias(row)),
+        lent.with_columns(pl.when(pl.col('id') > 3).then(pl.col(row)).alias(row)),
+        lent.reverse(),
+        lent.head(N - 1).vstack(lent.tail(1)),
+    ):
+        assert not calls.unchanged(result, lent, row)
+
+
 def test_a_change_to_a_lent_column_is_not_kept(fcol, strict):
     out = fcol.with_columns(lon=pl.col('lon') + 100, t=pl.col('t') + timedelta(days=1))
     _matched(out)
