@@ -446,8 +446,14 @@ to [Semantic Versioning](https://semver.org/).
   changed. `fc['column']` gives a column and `fc[mask]` the rows where a
   boolean mask is true. `filter`, `count` and `remove` are geostructures' own
   when given a function or a shape and Polars' otherwise, `extend` is Polars'
-  when given a frame, and `copy`, `clear`, `index`, `first` and `last` stay
-  geostructures'. Collections built from shapes take no frame calls.
+  when given a frame (whose rows have no point or time, so it is refused like
+  a concat), and `copy`, `clear`, `index`, `first` and `last` stay
+  geostructures'. Reshapes (`unpivot`, `pivot`) give Polars' own frame. A
+  call that only renames columns (`fc.rename(str.upper)`,
+  `fc.select(pl.all().name.suffix('_x'))`) stays a collection, with the data
+  columns renamed. The row numbers geostructures adds for the length of a
+  call never reach a result, a column (`fc['__row']` raises Polars' own
+  error) or anything printed. Collections built from shapes take no frame calls.
   `fc.lazy()` gives a collection holding a `LazyFrame` (see below).
 - **Frame calls on a collection read by `from_polars` from a `LazyFrame`.**
   The same calls, in the same syntax, as on a `DataFrame`: each adds to the
@@ -477,7 +483,9 @@ to [Semantic Versioning](https://semver.org/).
   such as `describe()` or `count()`, an export such as `to_csv`), the
   refusals and the `Track` rule are as for Polars. `fc[['a', 'b']]` keeps the
   rows, so it is a collection holding only those data columns;
-  `drop_duplicates()` compares every column but the row numbers.
+  `drop_duplicates()` compares every column but the row numbers. Reshapes
+  (`melt`, `stack`, `pivot`) give pandas' own result, and `add_suffix`,
+  `add_prefix` and other renames of every column stay a collection.
   `fc['knots'] = fc['speed'] * 1.944` sets a column; assigning to a lent
   column (`fc['lon'] = ...`) raises `ValueError`, since points and times are
   changed through geostructures' own methods. Calls that change the frame in

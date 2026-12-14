@@ -276,7 +276,6 @@ def test_rows_with_no_point_are_refused(fcol):
 
 @pytest.mark.parametrize('call', [
     lambda x: x.drop('__row'),
-    lambda x: x.unpivot(index='id'),
     lambda x: x.with_columns(pl.all().cast(pl.String)),
     lambda x: x.with_columns(pl.col('__row').struct.with_fields(pl.field('i') + N)),
 ])
@@ -333,6 +332,14 @@ def test_summaries_are_the_tools_own(fcol, strict):
     assert fcol.row(0) == bare.row(0)
     assert fcol.rows()[-1] == bare.rows()[-1]
     assert not fcol.is_duplicated().any()
+
+
+def test_describers_have_no_row_numbers(fcol, strict):
+    assert fcol.collect_schema().names() == fcol.columns
+    assert fcol.collect_schema() == fcol.schema
+    assert fcol.estimated_size() == _frame().select(fcol.columns).estimated_size()
+    assert fcol.n_chunks() == 1 and not fcol.is_empty()
+    assert set(fcol.flags) == set(fcol.columns)
 
 
 def test_unique_ignores_the_row_numbers(strict):
@@ -514,15 +521,23 @@ def test_count_without_a_frame():
 
 def test_extend(strict):
     col = _read(_frame())
-    with pytest.raises(pl.exceptions.PolarsError):
-        col.extend(_frame())
+    # A frame's rows have no point or time, as with a concat: refused
+    for name in ('extend', 'vstack'):
+        with pytest.warns(RowsRefusedWarning, match='so it was refused'):
+            assert getattr(col, name)(_frame()) is col
+        with pytest.warns(RowsRefusedWarning):
+            getattr(col, name)(_frame().select('id', 'speed'))
     assert len(col) == N
+    _matched(col)
+    # One with columns the collection lacks: Polars' own error
+    with pytest.raises(pl.exceptions.PolarsError):
+        col.extend(_frame().with_columns(extra=pl.lit(1)))
 
     col.extend([GeoPoint(Coordinate(1.0, 2.0), dt=T0)])
     assert len(col) == N + 1
 
     track = _read(_frame(), Track)
-    with pytest.raises(pl.exceptions.PolarsError):
+    with pytest.warns(RowsRefusedWarning):
         track.extend(_frame())
     track.extend([GeoPoint(Coordinate(1.0, 2.0), dt=T0 + timedelta(days=10))])
     assert len(track) == N + 1

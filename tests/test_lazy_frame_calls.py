@@ -287,7 +287,6 @@ def test_results_that_are_not_rows(lazy):
 
     for call in (
         lambda x: x.drop('__row'),
-        lambda x: x.unpivot(index='id'),
         lambda x: x.with_columns(pl.all().cast(pl.String)),
     ):
         with pytest.warns(NotACollectionWarning):

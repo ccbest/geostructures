@@ -282,10 +282,9 @@ def test_rows_with_no_point_are_refused(fcol):
 
 
 @pytest.mark.parametrize('call', [
-    lambda x: x.melt(id_vars=['id']),
     lambda x: x.astype({'__row': float}),
-    lambda x: x.rename(columns={'__row': 'r'}),
     lambda x: x.set_index('__row'),
+    lambda x: x.drop(columns=['__row']),
 ])
 def test_a_frame_that_is_not_the_rows_is_the_tools_own(fcol, call):
     with pytest.warns(NotACollectionWarning, match='plain pandas frame'):

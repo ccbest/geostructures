@@ -135,18 +135,25 @@ class _PandasFrameCalls:
     # treated as a call's result, and a write through them is a change in place
     indexers = frozenset({'at', 'iat', 'iloc', 'loc'})
 
+    # '__row' is lent as int64, which data columns share, so it is not found by its type
+    row_typed = False
+
+    hidden: Tuple[str, ...] = ()
+
     # Never the collection's rows: they run on the frame without '__row', and
     # what they give back is returned as it is. The first group reduce the
     # frame keeping its column names (so they would give a '__row' of
-    # statistics); the rest read or compare whole rows, which '__row' would
-    # make all different, or draw them
+    # statistics); the next read or compare whole rows, which '__row' would
+    # make all different, or draw them, or read columns by name; the last
+    # reshape, turning column names into values, so '__row' would become data
     summaries = frozenset({
         'agg', 'aggregate', 'all', 'any', 'corr', 'corrwith', 'count', 'cov', 'describe',
         'idxmax', 'idxmin', 'kurt', 'kurtosis', 'max', 'mean', 'median', 'memory_usage',
         'min', 'mode', 'nunique', 'prod', 'product', 'quantile', 'sem', 'skew', 'std',
         'sum', 'value_counts', 'var',
-        'boxplot', 'duplicated', 'equals', 'hist', 'info', 'items', 'iterrows',
-        'itertuples', 'transpose',
+        'boxplot', 'duplicated', 'equals', 'get', 'hist', 'info', 'items', 'iterrows',
+        'itertuples', 'keys', 'transpose',
+        'melt', 'pivot', 'pivot_table', 'stack', 'unstack',
     })
 
     # Methods that change the frame they are called on, rather than give a new one
@@ -216,6 +223,11 @@ class _PandasFrameCalls:
         return self.data(frame, names)
 
     @staticmethod
+    def dtypes(frame: Any) -> List[Tuple[str, Any]]:
+        """Each column's name and type, in order"""
+        return list(frame.dtypes.items())
+
+    @staticmethod
     def empty(frame: Any) -> Any:
         """The frame's columns, without rows"""
         return frame.iloc[:0]
@@ -275,6 +287,11 @@ class _PandasFrameCalls:
     def mutates(self, name: str, kwargs: Dict[str, Any]) -> bool:
         """Whether the method name changes the frame it is called on"""
         return name in self._in_place or kwargs.get('inplace') is True
+
+    @staticmethod
+    def named(frame: Any, names: List[str]) -> Any:
+        """frame with its columns named names, in order"""
+        return frame.set_axis(names, axis=1)
 
     @staticmethod
     def positions(frame: Any, row: str) -> Tuple[str, Optional[np.ndarray]]:
