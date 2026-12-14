@@ -22,6 +22,7 @@ from geostructures._frame_calls import (
     NotACollectionWarning, RowsRefusedWarning, TrackOrderWarning
 )
 from geostructures.time import TimeInterval
+from geostructures.utils.logging import _WARNINGS
 
 pl = pytest.importorskip('polars')
 cs = pytest.importorskip('polars.selectors')
@@ -115,7 +116,7 @@ def test_lent_columns_copy_nothing(fcol):
     assert np.shares_memory(lent['lon'].to_numpy(), lons)
     assert np.shares_memory(lent['lat'].to_numpy(), lats)
     assert np.shares_memory(lent['t'].to_physical().to_numpy(), fcol._shapes._source.times.starts)
-    assert lent['__row'].dtype == pl.Struct({'i': pl.Int64})
+    assert lent['__row'].dtype == pl.Struct({'__row': pl.Int64})
 
 
 def test_lent_columns_follow_the_frames_chunks(tmp_path):
@@ -142,6 +143,22 @@ def test_lent_times(strict):
     assert col.schema['start'] == pl.Datetime('us', 'Europe/Paris')
     assert col['end'].to_list() == frame['end'].to_list()
     assert len(col.filter(pl.col('start').dt.convert_time_zone('UTC') >= T0 + timedelta(hours=10))) == N - 10
+
+
+def test_times_without_a_zone_are_lent_without_one(strict):
+    """F4: a naive source is lent naive, so a naive comparison works as on the bare frame"""
+    frame = _frame().with_columns(pl.col('t').dt.replace_time_zone(None))
+    col = _read(frame)
+    assert col.schema['t'] == pl.Datetime('us')
+    assert col['t'].to_list() == frame['t'].to_list()
+    after = pl.col('t') > datetime(2024, 1, 1, 10)
+    out = col.filter(after)
+    assert len(out) == len(frame.filter(after)) == N - 11
+    assert out[0].dt.start == T0 + timedelta(hours=11)
+    # A zoned source keeps its zone, and an endpoint without a column takes the other's
+    assert _read(_frame()).schema['t'] == pl.Datetime('us', 'UTC')
+    col = FeatureCollection.from_polars(frame, lon_field='lon', lat_field='lat', time_start_field='t')
+    assert col.schema['t'] == col.schema['datetime_end'] == pl.Datetime('us')
 
 
 def test_rows_without_a_time_are_lent_as_missing(strict):
@@ -197,6 +214,31 @@ def test_a_data_column_with_a_lent_name_keeps_it(caplog):
     )
     assert col['longitude'].unique().to_list() == ['mine']
     assert 'gs_longitude' in col.columns
+
+
+def test_a_data_column_with_the_other_lent_name_too(strict):
+    """F5: the data's '__row' and 'gs_row' both stay, and '__row' is lent as 'gs_row_1'"""
+    before = set(_WARNINGS)
+    frame = _frame().with_columns(__row=pl.col('id') * 2, gs_row=pl.col('id') * 3)
+    col = _read(frame)
+    assert col.columns[:7] == ['id', 'name', 'speed', 'k', '__row', 'gs_row', 'lon']
+    out = col.with_columns(z=1).filter(pl.col('speed') > 10)
+    assert [(x.properties['__row'], x.properties['gs_row']) for x in out] == [
+        (x.properties['id'] * 2, x.properties['id'] * 3) for x in out
+    ]
+    _matched(out)
+
+    frame = _frame().with_columns(
+        x=pl.col('lon') * 100_000, y=pl.col('lat') * 100_000,
+        longitude=pl.lit('mine'), gs_longitude=pl.lit('mine too'),
+    )
+    col = FeatureCollection.from_polars(
+        frame.drop('lon', 'lat'), lon_field='x', lat_field='y', crs='EPSG:3857',
+    )
+    assert col['gs_longitude'].unique().to_list() == ['mine too']
+    assert 'gs_longitude_1' in col.columns
+    # The once-only warning is left for the test above
+    _WARNINGS.intersection_update(before)
 
 
 def test_a_frame_without_data_columns():
@@ -286,7 +328,7 @@ def test_unchanged_is_false_for_any_other_row_numbers(fcol):
     assert calls.unchanged(lent.with_columns(x=pl.lit(1)), lent, row)
     for result in (
         lent.drop(row),
-        lent.with_columns(pl.col(row).struct.field('i').alias(row)),
+        lent.with_columns(pl.col(row).struct.field('__row').alias(row)),
         lent.with_columns(pl.when(pl.col('id') > 3).then(pl.col(row)).alias(row)),
         lent.reverse(),
         lent.head(N - 1).vstack(lent.tail(1)),
@@ -323,7 +365,7 @@ def test_rows_with_no_point_are_refused(fcol):
 @pytest.mark.parametrize('call', [
     lambda x: x.drop('__row'),
     lambda x: x.with_columns(pl.all().cast(pl.String)),
-    lambda x: x.with_columns(pl.col('__row').struct.with_fields(pl.field('i') + N)),
+    lambda x: x.with_columns(pl.col('__row').struct.with_fields(pl.field('__row') + N)),
 ])
 def test_a_frame_that_is_not_the_rows_is_the_tools_own(fcol, call):
     with pytest.warns(NotACollectionWarning, match='returned as a plain Polars frame'):
@@ -331,6 +373,74 @@ def test_a_frame_that_is_not_the_rows_is_the_tools_own(fcol, call):
     assert isinstance(out, pl.DataFrame)
     _no_row(out)
     assert len(fcol) == N
+
+
+def test_columns_a_call_makes_from_the_row_numbers_are_dropped(strict):
+    """F3: '__row_prev' from pl.all(), or a copy of '__row', is never data; the data's own stay"""
+    col = _read(_frame().with_columns(__row_id=pl.col('id')))
+    out = col.with_columns(pl.all().shift().name.suffix('_prev'))
+    assert type(out) is FeatureCollection
+    assert out.columns == [
+        'id', 'name', 'speed', 'k', '__row_id', 'id_prev', 'name_prev', 'speed_prev', 'k_prev',
+        'lon_prev', 'lat_prev', 't_prev', 'lon', 'lat', 't',
+    ]
+    assert '__row_prev' not in out[0].properties
+    _matched(out)
+    out = col.with_columns(pl.col('__row').alias('copy'), __gs_x=1).filter(pl.col('speed') > 10)
+    assert out.columns == col.columns
+    assert '__row_id' in out.to_polars().columns
+
+
+def test_columns_with_reserved_names_are_dropped_silently(caplog, strict):
+    """F3: '__row' and '__gs_' are reserved prefixes: a call cannot make such a column"""
+    col = _read(_frame())
+    with caplog.at_level(logging.WARNING, logger='geostructures'):
+        out = col.with_columns(pl.lit(1).alias('__gs_flag'))
+    assert out.columns == col.columns
+    assert not caplog.text
+
+
+def test_a_struct_a_call_makes_holds_no_row_numbers(caplog, strict):
+    """F3: pl.struct(pl.all()) keeps the data's fields alone; a user's struct of any fields is kept"""
+    col = _read(_frame())
+    with caplog.at_level(logging.WARNING, logger='geostructures'):
+        out = col.with_columns(
+            pl.struct(pl.all()).alias('s'), pl.struct(pl.col('id').alias('i')).alias('own')
+        )
+    assert type(out) is FeatureCollection
+    assert list(out[0].properties['s']) == ['id', 'name', 'speed', 'k', 'lon', 'lat', 't']
+    assert out[0].properties['own'] == {'i': out[0].properties['id']}
+    assert not caplog.text
+    _matched(out)
+
+
+def test_grouping_gives_no_row_numbers(fcol, strict):
+    """F3: step 5 designs grouping; until then a group's result never holds '__row'"""
+    for out in (
+        fcol.group_by('name').first(),
+        fcol.group_by('name', maintain_order=True).agg(pl.all()),
+        fcol.group_by_dynamic('t', every='4h').agg(pl.col('speed').max()),
+        fcol.rolling('t', period='2h').agg(pl.col('speed').sum()),
+    ):
+        assert isinstance(out, pl.DataFrame)
+        _no_row(out)
+    assert fcol.group_by('name', maintain_order=True).agg(pl.all()).columns == [
+        'name', 'id', 'speed', 'k', 'lon', 'lat', 't'
+    ]
+
+
+def test_functions_given_the_frame(fcol, strict):
+    """pipe and map_rows give the user's function the lent frame; what comes back never shows '__row'"""
+    assert fcol.pipe(lambda x: '__row' in x.columns)
+    out = fcol.pipe(lambda x: x.filter(pl.col('speed') > 10))
+    assert type(out) is FeatureCollection
+    _matched(out)
+    # Every column renamed: the lent ones take their names back
+    out = fcol.map_rows(lambda row: row)
+    assert type(out) is FeatureCollection and out.columns[-3:] == ['lon', 'lat', 't']
+    with pytest.warns(NotACollectionWarning):
+        out = fcol.map_rows(lambda row: (row[0], row[-1]))
+    assert out.columns == ['column_0']
 
 
 def test_results_that_are_not_frames_are_the_tools_own(fcol, strict):
@@ -483,6 +593,37 @@ def test_item_access(fcol, strict):
 
     # Any other key is the frame's own []
     assert fcol[0:3, 'speed'].to_list() == _frame()['speed'][:3].to_list()
+
+
+def test_a_columns_position_counts_the_data_and_lent_columns(fcol, strict):
+    """F3: no position reaches '__row', and it is not a column to [] either"""
+    for i, name in enumerate(fcol.columns):
+        assert fcol[:, i].name == name
+        assert fcol.get_column_index(name) == i
+    assert fcol[:, -1].name == 't'
+    assert fcol[0, 2] == _frame()['speed'][0]
+    for key in (slice(None), slice(0, None)):
+        out = fcol[1:4, key]
+        assert type(out) is FeatureCollection and len(out) == 3
+    # Any other tuple chooses rows
+    assert [x.properties['id'] for x in fcol[(0, 1, 1)]] == [0, 1, 1]
+    with pytest.raises(IndexError):
+        fcol[:, len(fcol.columns)]  # pylint: disable=pointless-statement
+    for key in ('__row', (slice(None), '__row'), (slice(None), ['id', '__row'])):
+        with pytest.raises(pl.exceptions.ColumnNotFoundError):
+            fcol[key]  # pylint: disable=pointless-statement
+    with pytest.raises(pl.exceptions.ColumnNotFoundError):
+        fcol.get_column('__row')
+    with pytest.raises(pl.exceptions.ColumnNotFoundError):
+        fcol.get_column_index('__row')
+
+
+def test_a_mask_with_missing_values(fcol):
+    """F7: the error says what to do, rather than counting columns"""
+    mask = pl.Series([True, None] * (N // 2))
+    with pytest.raises(ValueError, match='has missing values.*Fill them first'):
+        fcol[mask]  # pylint: disable=pointless-statement
+    assert len(fcol[mask.fill_null(False)]) == N // 2
 
 
 def test_item_access_giving_a_frame(fcol):

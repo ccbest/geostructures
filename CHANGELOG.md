@@ -431,9 +431,9 @@ to [Semantic Versioning](https://semver.org/).
   `LazyFrame`, pandas, and geostructures' own in-place methods; the README's
   new section "Frame calls on a collection" has them all with examples. Across
   all three: for each call geostructures also lends a `__row` column (each
-  row's position, removed afterwards), which an expression over every column
-  (`pl.all().cast(pl.String)`, `astype(str)`) can reach, giving the tool's own frame with
-  a warning. A call that only renames data columns stays a collection, and
+  row's position, removed afterwards), which a Polars expression over every
+  column (`pl.all().cast(pl.String)`) can reach, giving Polars' own frame with
+  a warning; pandas' calls over the whole frame pass it by (see below). A call that only renames data columns stays a collection, and
   renaming `__row` is ignored. The warnings are `UserWarning` subclasses,
   `geostructures._frame_calls.NotACollectionWarning`, `RowsRefusedWarning`
   and `TrackOrderWarning`, and `geostructures._frame_in_place.FrameDroppedWarning`.
@@ -537,6 +537,43 @@ to [Semantic Versioning](https://semver.org/).
   and item assignment keep their geostructures meaning when given a
   position, a shape or a slice. Item assignment on a Polars-held collection
   now raises Polars' own error (use `with_columns`).
+- **Frame calls keep every point matched, and never show the row numbers.**
+  On pandas, a call that changes values over the whole frame (`clip`,
+  `where`, `mask`, `replace`, `round`, `diff`, `pct_change`, arithmetic such
+  as `mul`, `cumsum`, `fillna`, `interpolate`, `astype`, a numpy function
+  through `transform`, `loc[k] = 1`) changes the data exactly as on the bare
+  frame, every row keeps its point and time, and the result is a collection;
+  some of these used to move points silently, and others were refused or
+  gave a plain frame. A column's position counts the data and lent columns
+  alone (Polars `fc[:, 2]` and `get_column_index`, pandas `fc.iloc[:, 2]`
+  and `iat`), and Polars `fc[:, '__row']` and pandas `fc.loc[:, '__row']`
+  and `fc.at[k, '__row']` raise the tool's missing-column error, as
+  `fc['__row']` does; pandas `query`, `eval` and `drop` naming `__row` fail
+  as on the bare frame, and `set_axis` takes one name per column. A row given
+  back as a pandas Series (`iloc[0]`, `loc[k]`, `xs`, `squeeze()`) or a
+  result per column (`apply(f)`) has no row-number entry, and is typed as on
+  the bare frame; written back whole (`fc.iloc[0] = fc.iloc[2]`), it goes to
+  the data alone. A new column a call makes with a name starting `__row` or
+  `__gs_` (as `pl.all().shift().name.suffix('_prev')` does from the row
+  numbers) is dropped, and a struct column it makes (`pl.struct(pl.all())`)
+  loses fields of those names: both prefixes are reserved for new columns. A
+  column the data already had is kept, whatever its name. Grouping and windows (`group_by`,
+  `group_by_dynamic` and `rolling` on Polars, `groupby`, `resample`,
+  `rolling`, `expanding` and `ewm` on pandas) run without the row numbers and
+  give the tool's own result. A
+  function given the frame (`pipe`, `map_rows`, `apply`) gets it with the row
+  numbers, which it needs to give back a collection; what it returns never
+  shows them. A source time column without a timezone is lent without one,
+  so a naive comparison (`pl.col('t') > datetime(2025, 1, 1)`) works as on
+  the bare frame, and an export through a frame call writes it without one;
+  a zoned column keeps its zone. A source with data columns named both
+  `__row` and `gs_row` (or `longitude` and `gs_longitude`, read with a
+  `crs`) keeps both, and the lent column takes the next free name
+  (`gs_row_1`); a `LazyFrame` source with a column named `__gs_lon` or
+  `__gs_lat` no longer raises Polars' `DuplicateError`. A warning pandas
+  gives during a frame call (the `inplace` deprecation, for instance) points
+  at the line making the call, and a boolean mask with missing values raises
+  `ValueError` saying to fill them.
 - **geostructures' own in-place methods keep a collection's frame.** On a
   collection read by `from_polars` or `from_pandas`, `append`, `extend`,
   `insert`, `pop`, `remove`, `clear`, `del fc[i]`, `fc[i] = shape`, the

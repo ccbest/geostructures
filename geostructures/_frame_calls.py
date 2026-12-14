@@ -35,9 +35,10 @@ data's `frame_calls`; a collection whose data has none takes no frame calls.
 __all__ = [
     'NotACollectionWarning', 'RowsRefusedWarning', 'TrackOrderWarning',
     'frame_assign', 'frame_attribute', 'frame_call', 'frame_item', 'frame_names',
-    'is_tool_frame', 'refuse_in_place', 'resolve', 'takes_frame_calls',
+    'is_tool_frame', 'naive_columns', 'refuse_in_place', 'resolve', 'takes_frame_calls',
 ]
 
+from datetime import timezone
 import inspect
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 import warnings
@@ -51,6 +52,15 @@ from geostructures.utils.logging import warn_once
 
 
 ROW = '__row'
+
+# A column a call creates whose name starts with one of these is dropped from
+# what the call gives (made from '__row' or a hidden column, as by
+# pl.all().name.suffix('_x')), unless the data already had it
+_RESERVED = ('__row', '__gs_')
+
+# The key in _Source.columns marking an endpoint whose source column had no
+# timezone (lent without one): the role, then this
+_NAIVE = ':naive'
 
 # Methods whose names start with these export the frame. They run on the frame
 # with the lent columns and without '__row', so it never reaches a file
@@ -98,9 +108,9 @@ class LentColumn(NamedTuple):
     kind: str
     values: np.ndarray
     # For a time: which rows have one (None when every row does), and the
-    # zone the column carries
+    # zone the column carries (None for a source column without one)
     has: Optional[np.ndarray] = None
-    zone: str = 'UTC'
+    zone: Optional[str] = 'UTC'
 
 
 class _Lent:  # pylint: disable=too-few-public-methods
@@ -114,7 +124,8 @@ class _Lent:  # pylint: disable=too-few-public-methods
     - a source without a time lends no time column, and one source column for
       both endpoints is lent once;
     - a data column that already has a lent name keeps it, and the lent
-      column takes 'gs_' and its name instead ('gs_row' for '__row').
+      column takes 'gs_' and its name instead ('gs_row' for '__row'), with
+      '_1', '_2'... added where the data has that name too.
     """
 
     __slots__ = ('row', 'longitude', 'latitude', 'start', 'end')
@@ -138,9 +149,17 @@ class _Lent:  # pylint: disable=too-few-public-methods
 
         def _name(name: Optional[str]) -> Optional[str]:
             if name is None or name not in taken:
+                if name is not None:
+                    taken.add(name)
                 return name
             renamed.append(name)
-            return 'gs_' + name.strip('_')
+            free = 'gs_' + name.strip('_')
+            k = 0
+            while free in taken:
+                k += 1
+                free = f'gs_{name.strip("_")}_{k}'
+            taken.add(free)
+            return free
 
         self.row = _name(ROW) or ROW
         self.longitude = _name(lon) or lon
@@ -160,13 +179,25 @@ class _Lent:  # pylint: disable=too-few-public-methods
         return [x for x in (self.row, self.longitude, self.latitude, self.start, self.end) if x]
 
 
-def _zone_name(zones: Any) -> str:
+def _zone_name(zones: Any, naive: bool) -> Optional[str]:
     """
-    The zone a lent time column carries: the zone every row shares, else UTC.
-    Named by a zoneinfo zone's key, or a pytz zone's name (pandas 2's zones)
+    The zone a lent time column carries: the zone every row shares, else UTC;
+    none where the source column had none and every row is still UTC. Named
+    by a zoneinfo zone's key, or a pytz zone's name (pandas 2's zones)
     """
     zone = zones.zone if zones.shared else None
+    if naive and zone is timezone.utc:
+        return None
     return getattr(zone, 'key', None) or getattr(zone, 'zone', None) or 'UTC'
+
+
+def naive_columns(columns: Dict[str, str], naive: Dict[str, bool]) -> Dict[str, str]:
+    """
+    A reader's columns (role to source column), marking each time role
+    whose source column had no timezone (naive maps role to that), so a
+    frame call lends it without one
+    """
+    return {**columns, **{role + _NAIVE: columns[role] for role, flag in naive.items() if flag}}
 
 
 def _state(fc: Any) -> Optional[_Source]:
@@ -224,6 +255,27 @@ def refuse_in_place(fc: Any) -> None:
         )
 
 
+def _lent_times(source: _Source, lent: _Lent, n: int) -> List[LentColumn]:
+    """
+    The lent time columns, of the first n rows: each in the zone its rows
+    share (see _zone_name)
+    """
+    times: _TimeColumns = source.times
+    has = times._has  # pylint: disable=protected-access
+    roles = source.columns or {}
+    columns = []
+    for name, role, micros, zones in (
+        (lent.start, _START, times.starts, times._start_zones),  # pylint: disable=protected-access
+        (lent.end, _END, times.ends, times._end_zones),  # pylint: disable=protected-access
+    ):
+        if name is not None:
+            columns.append(LentColumn(
+                name, 'time', micros[:n], None if has is None else has[:n],
+                _zone_name(zones, role + _NAIVE in roles),
+            ))
+    return columns
+
+
 def _lend(fc: Any, empty: bool = False) -> Tuple[Any, _Lent, Any]:
     """
     The held frame with '__row' and the lent columns added, the names they
@@ -237,29 +289,21 @@ def _lend(fc: Any, empty: bool = False) -> Tuple[Any, _Lent, Any]:
     lent = _Lent(source, calls.columns(frame))
 
     lons, lats = source.geometries
-    times: _TimeColumns = source.times
-    has = times._has  # pylint: disable=protected-access
     # A lazy frame's lent columns are taken from every point by '__row'
     # inside the plan (where '__row' is numbered too); a frame's are the
     # points as they are
     n = 0 if empty and not calls.lazy else len(lons)
     columns = [
-        LentColumn(lent.row, 'row', np.arange(0 if calls.lazy else n, dtype=np.int64)),
         LentColumn(lent.longitude, 'number', lons[:n]),
         LentColumn(lent.latitude, 'number', lats[:n]),
+        *_lent_times(source, lent, n),
     ]
-    for name, micros, zones in (
-        (lent.start, times.starts, times._start_zones),  # pylint: disable=protected-access
-        (lent.end, times.ends, times._end_zones),  # pylint: disable=protected-access
-    ):
-        if name is not None:
-            columns.append(LentColumn(
-                name, 'time', micros[:n], None if has is None else has[:n], _zone_name(zones)
-            ))
 
     if calls.lazy:
-        plan = calls.lend(calls.numbered(source.properties, lent.row), lent.row, columns[1:])
+        plan = calls.lend(calls.numbered(source.properties, lent.row), lent.row, columns)
         return (calls.empty(plan) if empty else plan), lent, calls
+    # '__row' last, so a column's position counts the data and lent columns alone
+    columns.append(LentColumn(lent.row, 'row', np.arange(n, dtype=np.int64)))
     return calls.lend(calls.empty(frame) if empty else frame, columns), lent, calls
 
 
@@ -279,19 +323,11 @@ def _unnumbered(fc: Any) -> Any:
     assert source is not None
     rows: Any = source.properties
     lons, lats = source.geometries
-    times: _TimeColumns = source.times
-    has = times._has  # pylint: disable=protected-access
     columns = [
         LentColumn(lent.longitude, 'number', lons),
         LentColumn(lent.latitude, 'number', lats),
     ]
-    for name, micros, zones in (
-        (lent.start, times.starts, times._start_zones),  # pylint: disable=protected-access
-        (lent.end, times.ends, times._end_zones),  # pylint: disable=protected-access
-    ):
-        if name is not None:
-            columns.append(LentColumn(name, 'time', micros, has, _zone_name(zones)))
-    return calls.lent_in_order(rows.frame, columns)
+    return calls.lent_in_order(rows.frame, columns + _lent_times(source, lent, len(lons)))
 
 
 def _ordered(times: _TimeColumns) -> bool:
@@ -369,8 +405,40 @@ def _named_back(calls: Any, result: Any, lent_frame: Any, lent: _Lent) -> Any:
     return calls.named(result, names)
 
 
+def _made(fc: Any, calls: Any, frame: Any, lent: _Lent) -> Tuple[Any, List[str]]:
+    """
+    frame, a call's result, without what the call made from '__row' or a
+    hidden column, and the columns to drop for it: of the columns the data
+    did not have, those named with a reserved prefix (pl.all().name.suffix('_x')
+    gives '__row_x') or of '__row's own type are dropped, and a struct's
+    fields of those names (pl.struct(pl.all())) are taken out of it. The
+    prefixes are reserved: a call cannot make columns named that way
+    """
+    source = _state(fc)
+    assert source is not None
+    rows: Any = source.properties
+    had = {*rows.columns, *lent.names, *calls.hidden}
+    made = [x for x in calls.columns(frame) if x not in had]
+    if not made:
+        return frame, []
+    like = set(calls.lent_like(frame))
+    drop = [x for x in made if x.startswith(_RESERVED) or x in like]
+    fields = calls.fields(frame)
+    keep: Dict[str, List[str]] = {}
+    for name in made:
+        if name in drop or not any(x.startswith(_RESERVED) for x in fields.get(name, ())):
+            continue
+        keep[name] = [x for x in fields[name] if not x.startswith(_RESERVED)]
+        if not keep[name]:
+            del keep[name]
+            drop.append(name)
+    if keep:
+        frame = calls.kept_fields(frame, keep)
+    return frame, drop
+
+
 def _not_a_collection(  # pylint: disable=too-many-arguments
-    calls: Any, result: Any, lent_frame: Any, lent: _Lent, stacklevel: int
+    fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent, stacklevel: int
 ) -> Any:
     """
     The tool's frame result without '__row', with the warning that it is not
@@ -378,7 +446,8 @@ def _not_a_collection(  # pylint: disable=too-many-arguments
     of the name; otherwise (renamed, or a data column renamed to it) by its
     place where the result has the lent frame's columns, and failing that as
     the tool can tell it (row_places: by its type in Polars, by its memory or
-    values in pandas). A data column is never dropped for it
+    values in pandas). A data column is never dropped for it, nor a column
+    the call made from '__row' or a hidden one kept (see _made)
     """
     warnings.warn(
         "The call gave back a frame that is not the collection's rows (its "
@@ -388,15 +457,17 @@ def _not_a_collection(  # pylint: disable=too-many-arguments
         stacklevel=stacklevel + 1,
     )
     before, after = calls.dtypes(lent_frame), calls.dtypes(result)
+    result, made = _made(fc, calls, result, lent)
     names = [name for name, _ in after]
     if names.count(lent.row) == 1:
-        return calls.drop(result, [lent.row])
+        return calls.drop(result, [lent.row, *made])
     row_type = dict(before)[lent.row]
     at = [name for name, _ in before].index(lent.row)
     if len(before) == len(after) and after[at][1] == row_type:
         hidden = [i for i, (name, _) in enumerate(before) if name in calls.hidden]
         return calls.dropped_at(result, [at, *hidden])
-    return calls.dropped_at(result, calls.row_places(result, lent_frame, lent.row))
+    places = calls.row_places(result, lent_frame, lent.row)
+    return calls.dropped_at(result, sorted({*places, *(names.index(x) for x in made)}))
 
 
 def _rewrap(  # pylint: disable=too-many-arguments
@@ -410,8 +481,9 @@ def _rewrap(  # pylint: disable=too-many-arguments
     it (a frame without '__row').
     """
     if not calls.is_frame(result):
-        # A Series, a scalar, a dict, a group_by object...
-        return result
+        # A Series (without a '__row' entry, as a row or a result per
+        # column gives), a scalar, a dict...
+        return calls.without(result, lent.row)
 
     n = len(fc)
     named = _named_back(calls, result, lent_frame, lent)
@@ -432,9 +504,10 @@ def _rewrap(  # pylint: disable=too-many-arguments
             )
             return fc
         if status != 'ok':
-            return _not_a_collection(calls, result, lent_frame, lent, stacklevel)
+            return _not_a_collection(fc, calls, result, lent_frame, lent, stacklevel)
 
-    data = calls.held(calls.data(result, lent.names), n if idx is None else len(idx))
+    result, made = _made(fc, calls, result, lent)
+    data = calls.held(calls.data(result, [*lent.names, *made]), n if idx is None else len(idx))
     source = _state(fc)
     assert source is not None
     return _collection(fc, _points(source, idx, data), idx is not None, stacklevel)
@@ -456,9 +529,10 @@ def _rewrap_lazy(fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent)
     if named is not None:
         # Only names changed, the lent ones among them: they take theirs back
         result = named
-    rows = calls.pending(result, lent.row, lent.names[1:], source.properties)
+    result, made = _made(fc, calls, result, lent)
+    rows = calls.pending(result, lent.row, [*lent.names[1:], *made], source.properties)
     if rows is None:
-        return _not_a_collection(calls, result, lent_frame, lent, 4)
+        return _not_a_collection(fc, calls, result, lent_frame, lent, 4)
 
     cls: Any = type(fc)
     new = cls.__new__(cls)
@@ -591,7 +665,8 @@ def _apply(fc: Any, calls: Any, frame: Any, lent: _Lent, stacklevel: int) -> Non
     idx = _identity(idx, n)
     source = _state(fc)
     assert source is not None
-    data = calls.held(calls.data(frame, lent.names), n if idx is None else len(idx))
+    frame, made = _made(fc, calls, frame, lent)
+    data = calls.held(calls.data(frame, [*lent.names, *made]), n if idx is None else len(idx))
     points = _points(source, idx, data)
 
     from geostructures.collections import Track  # pylint: disable=import-outside-toplevel,cyclic-import
@@ -608,6 +683,20 @@ def _apply(fc: Any, calls: Any, frame: Any, lent: _Lent, stacklevel: int) -> Non
     _replace(fc, points)
 
 
+def _run(act: Callable[[], Any], stacklevel: int) -> Any:
+    """
+    act(), with the warnings the tool gives while it runs (a deprecation,
+    for instance) passed on as from the user's line, stacklevel frames up
+    from the caller of this function, rather than from geostructures'
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        value = act()
+    for found in caught:
+        warnings.warn(found.message, found.category, stacklevel=stacklevel + 1)
+    return value
+
+
 def _in_place(fc: Any, act: Callable[[Any], Any], stacklevel: int) -> Any:
     """
     A call that changes the frame in place: act is run on the lent frame (in
@@ -617,7 +706,7 @@ def _in_place(fc: Any, act: Callable[[Any], Any], stacklevel: int) -> Any:
     refuse_in_place(fc)
     lent_frame, lent, calls = _lend(fc)
     with calls.writing():
-        value = act(lent_frame)
+        value = _run(lambda: act(lent_frame), stacklevel + 1)
     _apply(fc, calls, lent_frame, lent, stacklevel + 1)
     return value
 
@@ -639,12 +728,24 @@ class Indexer:
     def __getitem__(self, key: Any) -> Any:
         fc = self._fc
         lent_frame, lent, calls = _lend(fc)
-        result = getattr(lent_frame, self._name)[key]
+        # A position counts the data and lent columns alone, and '__row' is
+        # not a label (the tool's own error)
+        key = calls.indexer_key(self._name, key, lent_frame, lent.row)
+        result = _run(lambda: getattr(lent_frame, self._name)[key], 2)
         return _rewrap(fc, calls, result, lent_frame, lent, 3)
 
     def __setitem__(self, key: Any, value: Any) -> None:
+        source = _state(self._fc)
+        assert source is not None
+        calls = _calls(source)
+        row = _Lent(source, calls.columns(_frame(source))).row
+
         def _act(frame: Any) -> None:
-            getattr(frame, self._name)[key] = value
+            # A row's values go to the data and lent columns alone
+            at = calls.indexer_key(self._name, key, frame, row, write=True)
+            getattr(frame, self._name)[at] = value
+
+        _in_place(self._fc, _act, 2)
 
         _in_place(self._fc, _act, 2)
 
@@ -696,9 +797,10 @@ def frame_call(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> Any:
         )
     if name in calls.summaries or name.startswith(_EXPORT_PREFIXES):
         # Never rows of the collection: run without '__row', returned as the tool's own
-        return getattr(_unnumbered(fc), name)(*args, **kwargs)
+        frame = _unnumbered(fc)
+        return _run(lambda: getattr(frame, name)(*args, **kwargs), 3)
     lent_frame, lent, calls = _lend(fc)
-    result = calls.call(lent_frame, lent.row, name, args, kwargs)
+    result = _run(lambda: calls.call(lent_frame, lent.row, name, args, kwargs), 3)
     if calls.lazy:
         return _rewrap_lazy(fc, calls, result, lent_frame, lent)
     return _rewrap(fc, calls, result, lent_frame, lent)
@@ -776,9 +878,17 @@ def frame_item(fc: Any, key: Any) -> Any:
             return fc._subset(mask)  # pylint: disable=protected-access
 
     lent_frame, lent, calls = _lend(fc)
+    if calls.is_missing_mask(key):
+        raise ValueError(
+            'The boolean mask has missing values, so it cannot choose rows. Fill them '
+            'first: with False to leave those rows out, or with True to keep them.'
+        )
     if isinstance(key, str):
         # '__row' is never handed out: asked for by name, the tool's own error
         return (calls.drop(lent_frame, [lent.row]) if key == lent.row else lent_frame)[key]
+    if isinstance(key, tuple):
+        # A column's position counts the data and lent columns alone
+        key = calls.item_key(key, lent_frame, lent.row)
     if calls.column_lists and isinstance(key, list) and key and all(isinstance(x, str) for x in key):
         # '__row' and the lent columns stay, as with Polars' select
         key = key + [x for x in lent.names if x not in key]
