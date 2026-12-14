@@ -492,7 +492,7 @@ its time, replace the shape with geostructures' own methods:
 moved = fc.with_columns(lon=pl.col('lon') + 10)
 moved[0]                                     # <GeoPoint at (-0.12, 51.5)>: not moved
 
-fc[0] = GeoPoint(Coordinate(-0.13, 51.50), dt=fc[0].dt, properties={'vessel': 'a', 'speed': 3.0})
+fc[0] = GeoPoint(Coordinate(-0.13, 51.50), dt=fc[0].dt, properties=fc[0].properties)
 fc[0]                                        # <GeoPoint at (-0.13, 51.5)>
 ```
 
@@ -517,9 +517,11 @@ columns, of the same types, in the same order) stays a collection, with the data
 under their new names and the lent columns under theirs. That covers a mapping
 (`fc.rename({'speed': 'v'})`, `pfc.rename(columns={'speed': 'v'})`) and the forms that rename
 every column (`fc.rename(str.upper)`, `fc.select(pl.all().name.suffix('_x'))`,
-`pfc.add_suffix('_x')`): the lent columns keep their names. Renaming `__row` is ignored,
-without a warning. A call that renames and also changes the frame's width is not a rename;
-see the `__row` notes below.
+`pfc.add_suffix('_x')`): the lent columns keep their names. Renaming a lent column
+(`fc.rename({'lon': 'x'})`) is discarded like any other change to one: the column keeps its
+name and the result stays a collection. Renaming `__row` is ignored too. Neither gives a
+warning. A call that renames and also changes the frame's width is not a rename; see the
+`__row` notes below.
 
 ```python
 fc.rename({'speed': 'v'}).columns            # ['vessel', 'v', 'lon', 'lat', 't']
@@ -527,6 +529,7 @@ fc.rename(str.upper).columns                 # ['VESSEL', 'SPEED', 'lon', 'lat',
 fc.select(pl.all().name.suffix('_x'))[1]     # <GeoPoint at (-0.11, 51.51)>
 pfc.add_suffix('_x').columns.tolist()        # ['vessel_x', 'speed_x', 'lon', 'lat', 't']
 fc.rename({'__row': 'r'}).columns            # ['vessel', 'speed', 'lon', 'lat', 't']
+fc.rename({'lon': 'x'}).columns              # ['vessel', 'speed', 'lon', 'lat', 't']
 ```
 
 ##### What comes back
@@ -579,6 +582,9 @@ at what the call gives back.
 - **Assigning to a lent column** on pandas (`pfc['lon'] = ...`): `ValueError`, above.
 - **Changing a collection that holds a `LazyFrame` in place**: `TypeError`, below.
 - **Changing a `Track` in place so that it is out of time order**: not applied, below.
+- **`serialize()` and `explain(optimized=False)` on a `LazyFrame`-held collection**: they
+  would print the plan as geostructures built it, row numbers included, so they raise
+  `TypeError`, below.
 
 ```python
 flags = pl.DataFrame({'vessel': ['c'], 'flag': ['UK']})
@@ -641,9 +647,11 @@ type(fc.lazy()).__name__                     # 'FeatureCollection', holding a La
 
 - `collect()` gives a collection holding the collected `DataFrame` (the whole plan run once),
   and `lazy()` one holding a `LazyFrame`.
-- Summaries and exports (`describe()`, `sink_parquet`, `explain()`) give Polars' own result,
-  running the plan as Polars does. `fc.columns` and `fc.schema` give Polars' own
-  `PerformanceWarning`, as on a bare `LazyFrame`; `fc.collect_schema()` does not.
+- Summaries and exports (`count()`, `describe()`, `explain()`, `profile()`, `sink_*`) give
+  Polars' own result and stay lazy, but first work out the rows, which runs the plan once
+  when a chain is pending; their own plans then hold no `__row`. `fc.columns` and `fc.schema`
+  give Polars' own `PerformanceWarning`, as on a bare `LazyFrame`; `fc.collect_schema()` does
+  not.
 - Some checks can only be made once the plan runs. A chain that added rows with no point or
   time, or changed `__row`, raises `ValueError` when its rows are first needed:
   `The lazy chain's rows cannot be matched to points: it gave rows that have no point or time
@@ -723,18 +731,34 @@ file or `fc.columns`, but expressions over "every column" can reach it:
   leaves it holding other valid row numbers is not caught: `fc.loc[k] = 1` sets every column
   of row `k`, `__row` included, and silently matches that row to the point of row 1. Write to
   named columns: `fc.loc[k, ['speed']] = 1`.
-- On pandas, if one call both renames `__row` and changes the frame's width (a `pipe` that
-  renames and drops columns, for instance), the row numbers cannot be found again, since
-  `__row` is an `int64` column like the data columns. You get the plain pandas frame with the
-  `NotACollectionWarning`, and it holds the row numbers under the name you gave them. Rename
-  and drop in separate calls, or leave `__row` alone.
+- On pandas, a call that both renames `__row` and changes the frame's width (a `pipe` that
+  renames and drops columns, for instance) gives the plain pandas frame with the
+  `NotACollectionWarning`, and geostructures finds the renamed row numbers and drops them:
+  by the memory they share with `__row`, or, where pandas copied them, as the one `int64`
+  column under a new name holding them. They stay only when two or more columns under new
+  names hold the row numbers (a data column of 0, 1, 2, ... renamed in the same call, and the
+  frame copied). To be sure, rename and drop in separate calls, or leave `__row` alone.
 - Summaries (`fc.describe()`, `fc.min()`, `fc.count()`, ...) run on the frame without `__row`
   and return a plain frame.
-- On a lazy collection, text that prints the plan names `__row`, and the lent columns with it:
-  `explain()`, the timings frame of `profile()` (not its result), `serialize()`, the notebook
-  display of a summary's `LazyFrame` (`fc.count()`; its plain repr does not), and Polars' own
-  error messages (`fc.unnest('x')`). That is expected and harmless: they are the names of
-  internal steps in the plan, not data.
+- On a lazy collection, summaries and exports work out the rows first, so the plans that
+  `explain()` and `profile()` show hold no `__row`. `serialize()` and `explain(optimized=False)`,
+  which would show the plan as geostructures built it, raise
+  `TypeError: serialize() would show the plan as geostructures built it, with the row numbers
+  it keeps for a FeatureCollection; collect() it first, then call serialize() on the collected
+  frame or lazy() it again.` (with the method's name and the collection's class).
+- Some text can still name geostructures' bookkeeping columns. It is only text, the names of
+  steps in a plan, never data:
+  - `print()` and the notebook display of a `LazyFrame` that a summary gives back after a
+    chain (`fc.filter(...).count()`), or that is given back as not the collection's rows (a
+    lazy `select` of an aggregate), name `__row`.
+  - For a collection read from a `LazyFrame`, `print()` and the notebook display of every
+    `LazyFrame` given back, a summary's included, also name `__gs_lon` and `__gs_lat`, the
+    columns that check the row order, with or without a chain. `explain()` and the timings
+    frame of `profile()` can also name them after geostructures' own row subsets (`fc[i:j]`, a
+    boolean mask as a Polars `Series` or numpy array, `Track[datetime]`). A collection made by
+    `lazy()` from a `DataFrame` has none.
+  - On a `LazyFrame`, Polars' own error messages (`fc.unnest('x')`) can name both. On a
+    `DataFrame`-held collection they name neither.
 
 `__row` is not hidden because Polars has no hidden or protected columns. Polars' extension
 types (added in Polars 1.36) would let it be a type Polars refuses to compute on, but they are
