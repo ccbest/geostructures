@@ -68,6 +68,13 @@ def _default_keys(rows: Sequence[Dict]) -> List[str]:
     return [key for key in keys if key != 'geometry']
 
 
+def _named(frame: Any, names: List[str]) -> Any:
+    """A DataFrame or LazyFrame with its columns named names, in order, by place"""
+    import polars as pl  # pylint: disable=import-outside-toplevel
+
+    return frame.select([pl.nth(i).alias(name) for i, name in enumerate(names)])
+
+
 class _FrameRows(Sequence[Dict]):
     """
     The data of a collection held in a Polars DataFrame: the rows, each built
@@ -129,18 +136,27 @@ class _PolarsFrameCalls:
     # Polars has no indexer properties (pandas' loc and iloc)
     indexers: frozenset = frozenset()
 
+    # '__row' is lent as a type of its own, so it can be found by its type
+    row_typed = True
+
+    # Columns the frame holds beside the lent ones, never handed to the user
+    hidden: Tuple[str, ...] = ()
+
     # Never the collection's rows: they run on the frame without '__row', and
     # what they give back is returned as it is. The first group reduce the
     # frame keeping its column names (so they would give a '__row' of
-    # statistics); the rest read rows or compare whole rows, which '__row'
-    # would make all different.
+    # statistics); the next read rows or compare whole rows, which '__row'
+    # would make all different, or show them; the last reshape, turning
+    # column names into values, so '__row' would become data.
     summaries = frozenset({
         'approx_n_unique', 'corr', 'count', 'describe', 'max', 'max_horizontal', 'mean',
         'mean_horizontal', 'median', 'min', 'min_horizontal', 'n_unique', 'null_count',
         'product', 'quantile', 'std', 'sum', 'sum_horizontal', 'var',
-        'equals', 'estimated_size', 'get_columns', 'glimpse', 'hash_rows', 'is_duplicated',
-        'is_unique', 'item', 'iter_columns', 'iter_rows', 'iter_slices',
-        'partition_by', 'row', 'rows', 'rows_by_key', 'serialize', 'transpose',
+        'collect_schema', 'equals', 'estimated_size', 'get_column', 'get_columns', 'glimpse',
+        'hash_rows', 'is_duplicated', 'is_unique', 'item', 'iter_columns', 'iter_rows',
+        'iter_slices', 'partition_by', 'row', 'rows', 'rows_by_key', 'serialize', 'show',
+        'transpose',
+        'melt', 'pivot', 'unpivot',
     })
 
     @staticmethod
@@ -189,15 +205,31 @@ class _PolarsFrameCalls:
         frame: Any, row: str, name: str, args: Tuple, kwargs: Dict[str, Any]
     ) -> Any:
         """The frame's method name, called on the lent frame"""
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
         if name == 'select':
             # Choosing columns keeps the rows. Not select('__row', ...):
             # Polars broadcasts an aggregate beside it, giving every row the
             # aggregate. A result as tall as the frame is its rows, and gets
-            # '__row' back; any other is the tool's own frame
+            # '__row' back, unless it holds '__row' renamed (a rename of every
+            # column, for _frame_calls to name back); any other is the tool's
+            # own frame
             result = frame.select(*args, **kwargs)
-            if result.height == frame.height and row not in result.columns:
+            renamed = frame.schema[row] in result.dtypes
+            if result.height == frame.height and row not in result.columns and not renamed:
                 result = result.with_columns(frame.get_column(row))
             return result
+        if name in ('extend', 'vstack') and args and isinstance(args[0], pl.DataFrame):
+            # Rows from a frame of the user's: it has no '__row' or lent
+            # columns, which are added empty for Polars to take it, so the
+            # rows have no point or time (refused, as a concat is)
+            other = args[0]
+            if set(other.columns) < set(frame.columns):
+                other = other.with_columns(
+                    pl.lit(None, dtype=dtype).alias(x)
+                    for x, dtype in frame.schema.items() if x not in other.columns
+                ).select(frame.columns)
+            args = (other, *args[1:])
         if name == 'unique' and not args and kwargs.get('subset') is None:
             # Unique over every column but '__row', which differs on every row
             kwargs = {**kwargs, 'subset': [x for x in frame.columns if x != row]}
@@ -233,6 +265,11 @@ class _PolarsFrameCalls:
     def drop(frame: Any, names: List[str]) -> Any:
         """A frame handed to the user, without the columns names"""
         return frame.drop([x for x in names if x in frame.columns])
+
+    @staticmethod
+    def dtypes(frame: Any) -> List[Tuple[str, Any]]:
+        """Each column's name and type, in order"""
+        return list(frame.schema.items())
 
     @staticmethod
     def empty(frame: Any) -> Any:
@@ -287,6 +324,11 @@ class _PolarsFrameCalls:
     def mutates(name: str, kwargs: Dict[str, Any]) -> bool:  # pylint: disable=unused-argument
         """Whether the method name changes the frame it is called on: no Polars method is treated so"""
         return False
+
+    @staticmethod
+    def named(frame: Any, names: List[str]) -> Any:
+        """frame with its columns named names, in order, without a copy"""
+        return _named(frame, names)
 
     @staticmethod
     def positions(frame: Any, row: str) -> Tuple[str, Optional[np.ndarray]]:
@@ -508,13 +550,19 @@ class _LazyPolarsFrameCalls:
 
     indexers: frozenset = frozenset()
 
-    # As for a DataFrame: reducers keeping the column names, and the methods
-    # that run the plan or describe it, which would show '__row'
+    row_typed = True
+
+    # The row-order check's columns (see check_guard)
+    hidden = _GUARD
+
+    # As for a DataFrame: reducers keeping the column names, the methods that
+    # run the plan or describe it, which would show '__row', and the reshapes
     summaries = frozenset({
         'count', 'describe', 'max', 'mean', 'median', 'min', 'null_count', 'quantile',
         'std', 'sum', 'var',
-        'collect_async', 'collect_batches', 'collect_schema', 'explain', 'profile',
-        'serialize', 'show_graph',
+        'collect_async', 'collect_batches', 'collect_schema', 'execute', 'explain', 'fetch',
+        'profile', 'serialize', 'show', 'show_graph',
+        'melt', 'pivot', 'unpivot',
     })
 
     @staticmethod
@@ -531,7 +579,10 @@ class _LazyPolarsFrameCalls:
             # rows: an aggregate gives a row there, and the call is then run
             # as written (no '__row': the tool's own frame)
             chosen = getattr(pl.LazyFrame(schema=frame.collect_schema()), name)(*args, **kwargs)
-            if chosen.collect().height:
+            renamed = frame.collect_schema()[row] in chosen.collect_schema().dtypes()
+            if chosen.collect().height or renamed:
+                # (Holding '__row' renamed, it is a rename of every column, for
+                # _frame_calls to name back)
                 return getattr(frame, name)(*args, **kwargs)
             kept = chosen.collect_schema().names()
             keep = [x for x in (row, *_GUARD) if x in names and x not in kept]
@@ -574,6 +625,11 @@ class _LazyPolarsFrameCalls:
         """A plan handed to the user, without the columns names or the hidden ones"""
         present = frame.collect_schema().names()
         return frame.drop([x for x in (*names, *_GUARD) if x in present])
+
+    @staticmethod
+    def dtypes(frame: Any) -> List[Tuple[str, Any]]:
+        """Each of the plan's columns' name and type, in order"""
+        return list(frame.collect_schema().items())
 
     @staticmethod
     def eager(frame: Any, columns: List[str], n: int) -> _FrameRows:
@@ -622,6 +678,11 @@ class _LazyPolarsFrameCalls:
     def mutates(name: str, kwargs: Dict[str, Any]) -> bool:  # pylint: disable=unused-argument
         """Whether the method name changes the plan it is called on: none does"""
         return False
+
+    @staticmethod
+    def named(frame: Any, names: List[str]) -> Any:
+        """The plan with its columns named names, in order"""
+        return _named(frame, names)
 
     @staticmethod
     def numbered(rows: Any, row: str) -> Any:
