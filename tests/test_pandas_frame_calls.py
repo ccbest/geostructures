@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 from geostructures import Coordinate, FeatureCollection, GeoPoint, Track
-from geostructures import _pandas_io
+from geostructures import _frame_calls, _pandas_io
 from geostructures._frame_calls import (
     Indexer, NotACollectionWarning, RowsRefusedWarning, TrackOrderWarning
 )
@@ -257,6 +257,20 @@ def test_a_call_that_adds_a_column_takes_nothing(fcol, strict):
     _same_points(out, fcol)
     _matched(out)
     assert [x.properties['x'] for x in out] == [1] * N
+
+
+def test_unchanged_is_false_for_any_other_row_numbers(fcol):
+    lent, lent_names, calls = _frame_calls._lend(fcol)
+    row = lent_names.row
+    assert calls.unchanged(lent.assign(x=1), lent, row)
+    for result in (
+        lent.drop(columns=row),
+        lent.assign(**{row: lent[row].astype('float64')}),
+        pd.concat([lent, lent[[row]]], axis=1),  # two columns of that name
+        lent.iloc[::-1],
+        lent.iloc[:-1],
+    ):
+        assert not calls.unchanged(result, lent, row)
 
 
 def test_a_change_to_a_lent_column_is_not_kept(fcol, strict):

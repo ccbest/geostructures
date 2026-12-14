@@ -504,6 +504,14 @@ to [Semantic Versioning](https://semver.org/).
   `pop`, `remove`, `clear`, `del` and item assignment raise `TypeError`;
   `collect()` it first. These worked before, by creating every shape and
   dropping the frame.
+- **`inspect()` on a collection holding a `LazyFrame` prints only your
+  columns.** It gives Polars' own `LazyFrame`, and what it prints when the
+  plan runs no longer includes the row numbers or any other column
+  geostructures adds.
+- **Frame calls that keep every row in place, such as `with_columns`, are
+  faster.** They no longer copy the row numbers back to check that the rows
+  are unchanged; the saving is largest on a Polars frame read from Parquet in
+  many chunks.
 - **Frame calls on a collection read by `from_pandas`.** The same calls as on
   a Polars `DataFrame`, in pandas' own syntax:
   `fc.query("kind == 'cargo'").sort_values(['track', 't']).assign(knots=...)`.

@@ -392,19 +392,33 @@ class _PolarsFrameCalls:
     def unchanged(result: Any, lent: Any, row: str) -> bool:
         """
         Whether '__row' in the result is the very memory lent, so no row was
-        dropped, added or moved (as after with_columns). Compared by address,
-        which costs nothing; a copy of the same values reads as changed,
-        which only costs taking every row
+        dropped, added or moved (as after with_columns), and the rows need not
+        be read back. Asked before anything else of the result: False where
+        '__row' is gone, of another type or has missing values. Compared by
+        chunk lengths, then by each chunk's address, which costs nothing
+        however many chunks the frame has; a copy of the same values reads as
+        changed, which only costs taking every row
         """
-        def _chunks(frame: Any) -> List[Tuple[int, int]]:
-            field = frame.get_column(row).struct.field('i')
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        if row not in result.columns:
+            return False
+        column = result.get_column(row)
+        if column.dtype != pl.Struct({'i': pl.Int64}) or column.null_count():
+            return False
+        field = column.struct.field('i')
+        lent_field = lent.get_column(row).struct.field('i')
+        if field.null_count() or field.chunk_lengths() != lent_field.chunk_lengths():
+            return False
+
+        def _addresses(chunked: Any) -> List[int]:
             return [
-                (x.to_numpy(allow_copy=False).__array_interface__['data'][0], len(x))
-                for x in field.get_chunks()
+                x.to_numpy(allow_copy=False).__array_interface__['data'][0]
+                for x in chunked.get_chunks()
             ]
 
         try:
-            return _chunks(result) == _chunks(lent)
+            return _addresses(field) == _addresses(lent_field)
         except RuntimeError:  # pragma: no cover
             # Polars could not read a chunk without a copy
             return False
@@ -575,7 +589,7 @@ class _LazyPolarsFrameCalls:
         'approx_n_unique', 'count', 'describe', 'max', 'mean', 'median', 'min',
         'null_count', 'quantile', 'std', 'sum', 'var',
         'collect_async', 'collect_batches', 'collect_schema', 'execute', 'explain', 'fetch',
-        'profile', 'serialize', 'show', 'show_graph',
+        'inspect', 'profile', 'serialize', 'show', 'show_graph',
         'melt', 'pivot', 'unpivot',
     })
 
