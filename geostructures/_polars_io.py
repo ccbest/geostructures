@@ -737,6 +737,10 @@ class _PendingRows:  # pylint: disable=too-few-public-methods
         # The checked columns as resolve read them, before projection (see
         # _LazyFrameRows.raw)
         self.raw: Optional[Tuple[np.ndarray, np.ndarray]] = None
+        # For a source in another crs, the raw x and y of the points the
+        # chain started from (which '__row' numbers), for the check in a
+        # lazy output taken by '__row' (see _row_checked)
+        self.start_raw: Optional[Tuple[np.ndarray, np.ndarray]] = None
 
     def __getstate__(self) -> Dict[str, Any]:
         return _picklable(self.__dict__, self.plan)
@@ -975,9 +979,11 @@ class _LazyPolarsFrameCalls:
         drop = [x for x in lent if x in names]
         guard = rows.guard if all(x in names for x in rows.guard) else ()
         hidden = {row, *drop, *self.hidden}
-        return _PendingRows(
+        pending = _PendingRows(
             result.drop(drop), row, [x for x in names if x not in hidden], guard, rows.crs
         )
+        pending.start_raw = rows.start_raw if isinstance(rows, _PendingRows) else rows.raw
+        return pending
 
     def row_places(self, frame: Any, lent: Any, row: str) -> List[int]:
         """The places in the plan of '__row' renamed, and of the hidden columns: by their types"""
@@ -1653,6 +1659,50 @@ def _checked(  # pylint: disable=unused-argument
     return stored
 
 
+def _row_checked(  # pylint: disable=unused-argument
+    batch: Any, row: str, expected: Tuple[np.ndarray, np.ndarray], wrap: bool,
+    return_dtype: Any = None,
+) -> Any:
+    """
+    A batch's '__row' (of a struct of '__row' and the plan's checked
+    longitude and latitude), once each row's coordinates are checked to be
+    expected's at its '__row': the stored points, after wrapping as
+    from_polars does (wrap), or a source's own x and y in another crs, as
+    they are. Elementwise, and numpy alone (Polars runs it on its own
+    threads; see _checked)
+    """
+    import polars as pl  # pylint: disable=import-outside-toplevel
+
+    parts = batch.struct.unnest()
+    rows = parts.get_column(row)
+    idx = rows.struct.field(_FIELD).to_numpy()
+    x, y = (_coordinates(pl, parts.to_series(i))[0] for i in (1, 2))
+    if len(idx) and (idx.min() < 0 or idx.max() >= len(expected[0])):
+        raise _order_error()
+    ex, ey = expected[0][idx], expected[1][idx]
+    if wrap:
+        same = bool(np.isfinite(x).all() and np.isfinite(y).all()) and _same_points(x, y, ex, ey)
+    else:
+        same = bool(np.array_equal(x, ex) and np.array_equal(y, ey))
+    if not same:
+        raise _order_error()
+    return rows
+
+
+def _row_check(pl: Any, rows: '_PendingRows', points: Any) -> Any:
+    """
+    '__row', checked against the plan's coordinates inside the plan (see
+    _row_checked); the crs read, and the raw x and y kept, on this thread
+    """
+    wrap = is_wgs84(rows.crs)
+    expected = (points.longitudes, points.latitudes) if wrap else rows.start_raw
+    assert expected is not None
+    checked = functools.partial(_row_checked, row=rows.row, expected=expected, wrap=wrap)
+    return pl.struct(rows.row, *rows.guard).map_batches(
+        checked, return_dtype=pl.Struct({_FIELD: pl.Int64}), is_elementwise=True
+    ).alias(rows.row)
+
+
 def _lazy_table(pl: Any, table: Table, wgs84: bool) -> Any:
     """
     The table as a LazyFrame, from a collection holding one: the plan as
@@ -1669,7 +1719,13 @@ def _lazy_table(pl: Any, table: Table, wgs84: bool) -> Any:
     rows: Any = source.properties
     written = [x for x in table.columns if x.kind != 'type']
     if table.pending:
-        plan = rows.frame_calls.lend(rows.plan, rows.row, written)
+        plan = rows.plan
+        if rows.guard and written:
+            # '__row' numbers the source's rows as it gives them on this run:
+            # each is checked against the plan's own coordinates before the
+            # points and times are taken by it (see _row_checked)
+            plan = plan.with_columns(_row_check(pl, rows, source.geometries))
+        plan = rows.frame_calls.lend(plan, rows.row, written)
         return plan.select(_plan_columns(pl, table))
 
     given = rows.given

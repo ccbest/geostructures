@@ -1168,3 +1168,112 @@ def test_pandas_mixed_column_with_pyarrow_installed():
     out = FeatureCollection.from_pandas(df, **FIELDS).to_polars()
     assert out['mixed'].dtype == pl.Object and out['mixed'].to_list()[:2] == [1, 'x']
     assert out['speed'].to_list() == df['speed'].tolist()
+
+
+# ---------------------------------------------------------------- a pending chain over a source that reorders
+
+
+def _pending_holders(base):
+    """Chains whose rows are not yet known, over a source as given"""
+    return {
+        'filter': lambda fc: fc.filter(pl.col('id') > 5),
+        'filter then sort': lambda fc: fc.filter(pl.col('id') % 2 == 0).sort('id', descending=True),
+        'with_columns then filter': lambda fc: fc.with_columns(k=pl.col('id') * 2).filter(pl.col('k') > 9),
+    }
+
+
+@pytest.mark.parametrize('kwargs', [{}, {'geometry_as': 'wkt'}, {'return_geometry': False}])
+def test_pending_chain_over_a_reordering_source_raises(kwargs):
+    base = _ordered_base(3000)
+    for source in (_shuffled(base.lazy()), base.lazy().unique()):
+        for chain in _pending_holders(base).values():
+            fc = chain(_from(source))
+            assert '_pending' in fc.__dict__
+            plan = fc.to_polars(lazy=True, **kwargs)
+            if kwargs.get('return_geometry') is False:
+                continue
+            for engine in ('auto', 'streaming'):
+                with pytest.raises(ValueError, match='different points'):
+                    plan.collect(engine=engine)
+            with pytest.raises(ValueError, match='different points'):
+                fc.to_polars(**kwargs)
+            assert '_pending' in fc.__dict__
+
+
+def test_pending_chain_over_a_reordering_crs_source_raises():
+    pytest.importorskip('pyproj')
+    base = _ordered_base(3000).with_columns(x=pl.col('lon') * 1000 + 500000, y=pl.col('lat') * 1000)
+    eager = _from(base, lon_field='x', lat_field='y', crs='EPSG:32631')
+    for chain in _pending_holders(base).values():
+        fc = chain(_from(_shuffled(base.lazy()), lon_field='x', lat_field='y', crs='EPSG:32631'))
+        with pytest.raises(ValueError, match='different points'):
+            fc.to_polars(lazy=True).collect()
+        # In order, it is the eager output (raw x and y checked by '__row')
+        fc = chain(_from(base.lazy(), lon_field='x', lat_field='y', crs='EPSG:32631'))
+        assert_frame_equal(fc.to_polars(lazy=True).collect(), chain(eager).to_polars())
+        assert_frame_equal(fc.to_polars(), chain(eager).to_polars())
+
+
+def test_pending_chain_over_a_rewritten_csv_raises(tmp_path):
+    base = _ordered_base(3000)
+    path = tmp_path / 'points.csv'
+    base.write_csv(path)
+    fc = _from(pl.scan_csv(path)).filter(pl.col('id') > 5)
+    plan = fc.to_polars(lazy=True)
+    base.sample(fraction=1.0, shuffle=True, seed=3).write_csv(path)
+    for engine in ('auto', 'streaming'):
+        with pytest.raises(ValueError, match='different points'):
+            plan.collect(engine=engine)
+    with pytest.raises(ValueError, match='different points'):
+        fc.to_polars()
+
+
+def _labels(fc):
+    """A frame to join, of the collection's own kind"""
+    labels = pl.DataFrame({'g': [1, 1, 2], 'label': ['a', 'b', 'c']})
+    return labels.lazy() if _is_lazy(fc) else labels
+
+
+def _is_lazy(fc):
+    from geostructures._polars_io import _LazyFrameRows, _PendingRows
+
+    held = fc.__dict__.get('_pending') or fc.__dict__.get('_shapes')
+    return isinstance(getattr(getattr(held, '_source', held), 'properties', None), (_LazyFrameRows, _PendingRows))
+
+
+def test_pending_chain_over_a_source_in_order_equals_eager():
+    base = _ordered_base(3000).with_columns(t=_times(3000), g=pl.col('id') % 7)
+    eager = _from(base, time_start_field='t', time_end_field='t')
+    chains = {
+        **_pending_holders(base),
+        'left join with repeated keys': lambda fc: fc.join(
+            _labels(fc), on='g', how='left', maintain_order='left',
+        ),
+        'unique call (its own order, row by row)': lambda fc: fc.unique(maintain_order=True),
+    }
+    for name, chain in chains.items():
+        lazy = chain(_from(base.lazy(), time_start_field='t', time_end_field='t'))
+        expected = chain(eager)
+        for kwargs in ({}, {'geometry_as': 'wkt'}):
+            plan = lazy.to_polars(lazy=True, **kwargs)
+            for engine in ('auto', 'streaming'):
+                assert_frame_equal(plan.collect(engine=engine), expected.to_polars(**kwargs)), name
+            assert_frame_equal(lazy.to_polars(**kwargs), expected.to_polars(**kwargs)), name
+
+
+def test_the_row_check_inside_the_plan():
+    # (Polars runs it on its own threads, which coverage does not trace)
+    from geostructures._polars_io import _FIELD, _row_checked
+
+    rows = pl.Series('__row', [{_FIELD: 1}, {_FIELD: 0}])
+    batch = pl.DataFrame({'__row': rows, 'x': [362.0, 1.0], 'y': [4.0, 3.0]}).to_struct('b')
+    degrees = np.array([1.0, 2.0]), np.array([3.0, 4.0])
+    assert _row_checked(batch, '__row', degrees, True).equals(rows)
+    raw = np.array([1.0, 362.0]), np.array([3.0, 4.0])
+    assert _row_checked(batch, '__row', raw, False, return_dtype=None).equals(rows)
+    empty = batch.head(0)
+    assert _row_checked(empty, '__row', raw, False).len() == 0
+    wrong = ((raw[::-1], False), ((degrees[0][::-1], degrees[1]), True), ((raw[0][:1], raw[1][:1]), False))
+    for expected, wrap in wrong:
+        with pytest.raises(ValueError, match='different points'):
+            _row_checked(batch, '__row', expected, wrap)
