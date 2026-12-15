@@ -1277,3 +1277,111 @@ def test_the_row_check_inside_the_plan():
     for expected, wrap in wrong:
         with pytest.raises(ValueError, match='different points'):
             _row_checked(batch, '__row', expected, wrap)
+
+
+# ---------------------------------------------------------------- every lend is checked (QA follow-up, from step 2)
+
+
+_CALLS = {
+    'group_by then agg': lambda fc: fc.group_by('g', maintain_order=True).agg(pl.col('lon').mean()),
+    'pipe': lambda fc: fc.pipe(lambda lf: lf.select('id', 'lon')),
+    'select over lent columns': lambda fc: fc.select('id', x=pl.col('lon') * 2),
+    'filter on a lent column, then to_polars': lambda fc: fc.filter(pl.col('lon') > 10).to_polars(),
+    'with_columns diff, filter, then to_polars': lambda fc: fc.with_columns(d=pl.col('lon').diff()).filter(
+        pl.col('d') > 0
+    ).to_polars(),
+    'max': lambda fc: fc.select(pl.col('lon').max()),
+}
+
+
+def _collected(value):
+    value = value.to_polars() if hasattr(value, 'to_polars') else value
+    return value.collect() if isinstance(value, pl.LazyFrame) else value
+
+
+def _grouped_base(n=3000):
+    return _ordered_base(n).with_columns(g=pl.col('id') % 10)
+
+
+@pytest.mark.filterwarnings('ignore::geostructures.errors.NotACollectionWarning')
+@pytest.mark.parametrize('name', list(_CALLS))
+def test_every_frame_call_over_a_reordering_source_raises(name):
+    base = _grouped_base()
+    for source in (_shuffled(base.lazy()), base.lazy().unique()):
+        with pytest.raises(ValueError, match='different points'):
+            _collected(_CALLS[name](_from(source)))
+
+
+@pytest.mark.filterwarnings('ignore::geostructures.errors.NotACollectionWarning')
+@pytest.mark.parametrize('name', list(_CALLS))
+def test_every_frame_call_over_a_source_in_order_equals_eager(name):
+    base = _grouped_base()
+    assert_frame_equal(_collected(_CALLS[name](_from(base.lazy()))), _collected(_CALLS[name](_from(base))))
+
+
+@pytest.mark.filterwarnings('ignore::geostructures.errors.NotACollectionWarning')
+def test_summaries_after_resolving_check_the_plan_again(tmp_path):
+    # A summary call (group_by, describe...) resolves the rows, then takes the
+    # lent columns beside the plan in order: a source that changes order after
+    # that raises there too
+    base = _grouped_base()
+    path = tmp_path / 'points.csv'
+    base.write_csv(path)
+    fc = _from(pl.scan_csv(path)).filter(pl.col('id') > 5)
+    assert len(fc) == 2994
+    expected = _from(base).filter(pl.col('id') > 5)
+    assert_frame_equal(_collected(fc.group_by('g', maintain_order=True).agg(pl.col('lon').mean())),
+                       _collected(expected.group_by('g', maintain_order=True).agg(pl.col('lon').mean())))
+    base.sample(fraction=1.0, shuffle=True, seed=3).write_csv(path)
+    with pytest.raises(ValueError, match='different points'):
+        _collected(fc.group_by('g', maintain_order=True).agg(pl.col('lon').mean()))
+    with pytest.raises(ValueError, match='different points'):
+        _collected(fc.pipe(lambda lf: lf.select('id', 'lon')))
+
+
+@pytest.mark.parametrize('crs', [False, True])
+def test_chains_over_sources_in_three_orders(crs):
+    """QA's pg.py: 2 sources x 3 orders x 8 chains x 4 outputs"""
+    if crs:
+        pytest.importorskip('pyproj')
+    base = _grouped_base()
+    projected = base.with_columns(x=pl.col('lon') * 1000 + 500000, y=pl.col('lat') * 1000).drop('lon', 'lat')
+    fields = {'lon_field': 'x', 'lat_field': 'y', 'crs': 'EPSG:32631'} if crs else {}
+    frame = projected if crs else base
+    truth = _from(frame, **fields).to_polars()
+    chains = {
+        'filter': lambda c: c.filter(pl.col('id') > 5),
+        'filter, sort, filter': lambda c: c.filter(pl.col('id') > 5).sort('id', descending=True).filter(pl.col('g') != 3),
+        'select id only': lambda c: c.select('id'),
+        'select id, g': lambda c: c.select('id', 'g'),
+        'with_columns then select': lambda c: c.with_columns(k=pl.col('id') * 2).select('id', 'k'),
+        'subset then filter': lambda c: c[100:2000].filter(pl.col('id') > 500),
+        'rename round trip': lambda c: c.rename({'id': 'ident'}).rename({'ident': 'id'}),
+        'join with repeated keys': lambda c: c.join(
+            _labels(c).rename({'label': 'l'}), on='g', how='left', maintain_order='left'
+        ),
+    }
+    outputs = {
+        'lazy': lambda c: c.to_polars(lazy=True).collect(),
+        'streaming': lambda c: c.to_polars(lazy=True).collect(engine='streaming'),
+        'eager': lambda c: c.to_polars(),
+        'wkt': lambda c: c.to_polars(geometry_as='wkt'),
+    }
+    for order, source in (
+        ('in order', lambda: frame.lazy()),
+        ('shuffled', lambda: _shuffled(frame.lazy())),
+        ('unique', lambda: frame.lazy().unique()),
+    ):
+        for chain_name, chain in chains.items():
+            for out_name, output in outputs.items():
+                case = f'{order} {chain_name} {out_name}'
+                if order != 'in order':
+                    with pytest.raises(ValueError, match='different points'):
+                        output(chain(_from(source(), **fields)))
+                    continue
+                out = output(chain(_from(source(), **fields)))
+                if out_name == 'wkt':
+                    continue
+                joined = out.join(truth.select('id', truth_lon=pl.col(truth.columns[-2])), on='id')
+                lon = 'longitude' if crs else 'lon'
+                assert (joined[lon] - joined['truth_lon']).abs().max() < 1e-9, case

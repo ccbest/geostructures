@@ -301,7 +301,7 @@ def _unnumbered(fc: Any) -> Any:
         LentColumn(lent.longitude, 'number', lons),
         LentColumn(lent.latitude, 'number', lats),
     ]
-    return calls.lent_in_order(rows.frame, columns + _lent_times(source, lent, len(lons)))
+    return calls.lent_in_order(rows, columns + _lent_times(source, lent, len(lons)))
 
 
 def _ordered(times: _TimeColumns) -> bool:

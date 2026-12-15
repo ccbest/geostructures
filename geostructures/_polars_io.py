@@ -631,7 +631,22 @@ class _LazyFrameRows(Sequence[Dict]):  # pylint: disable=too-many-instance-attri
     @property
     def frame_calls(self) -> '_LazyPolarsFrameCalls':
         """What frame calls need to know about Polars (see geostructures._frame_calls)"""
-        return _LazyPolarsFrameCalls(self.guard)
+        return _LazyPolarsFrameCalls(self.guard, self.expected)
+
+    @property
+    def expected(self) -> Optional[Tuple[bool, Tuple[np.ndarray, np.ndarray]]]:
+        """
+        What the row-order check compares the plan's checked columns with,
+        worked out on this thread: whether they are wrapped first (a WGS84
+        source), and the stored points, or a source's own x and y in another
+        crs. None where the plan is not checked
+        """
+        if not self.guard:
+            return None
+        wrap = is_wgs84(self.crs)
+        pair = self._points if wrap else self._raw
+        assert pair is not None
+        return wrap, pair
 
     @property
     def given(self) -> Optional[Tuple[Any, Dict[str, str]]]:
@@ -642,11 +657,6 @@ class _LazyFrameRows(Sequence[Dict]):  # pylint: disable=too-many-instance-attri
         mapped to that column; None for a plan made otherwise
         """
         return self._given
-
-    @property
-    def raw(self) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-        """The source's own x and y for these rows, before projection (None in WGS84)"""
-        return self._raw
 
     @property
     def source(self) -> Tuple[Any, Optional[Tuple[Any, Any]]]:
@@ -737,10 +747,6 @@ class _PendingRows:  # pylint: disable=too-few-public-methods
         # The checked columns as resolve read them, before projection (see
         # _LazyFrameRows.raw)
         self.raw: Optional[Tuple[np.ndarray, np.ndarray]] = None
-        # For a source in another crs, the raw x and y of the points the
-        # chain started from (which '__row' numbers), for the check in a
-        # lazy output taken by '__row' (see _row_checked)
-        self.start_raw: Optional[Tuple[np.ndarray, np.ndarray]] = None
 
     def __getstate__(self) -> Dict[str, Any]:
         return _picklable(self.__dict__, self.plan)
@@ -785,10 +791,18 @@ class _LazyPolarsFrameCalls:
         'group_by', 'group_by_dynamic', 'rolling',
     })
 
-    def __init__(self, guard: Tuple[str, ...]):
+    def __init__(
+        self,
+        guard: Tuple[str, ...],
+        expected: Optional[Tuple[bool, Tuple[np.ndarray, np.ndarray]]] = None,
+    ):
         # The row-order check's columns the plan keeps, under hidden names
         # (see check_guard)
         self.hidden = guard
+        # What lend checks '__row' against (see _LazyFrameRows.expected):
+        # given for a plan '__row' is numbered on, None for a chain's plan,
+        # whose '__row' was checked where it was numbered
+        self.expected = expected
 
     def call(  # pylint: disable=too-many-arguments
         self, frame: Any, row: str, name: str, args: Tuple, kwargs: Dict[str, Any]
@@ -899,17 +913,22 @@ class _LazyPolarsFrameCalls:
         """The plan with each struct column of keep holding those fields alone"""
         return _kept_fields(frame, keep)
 
-    @staticmethod
-    def lend(frame: Any, row: str, columns: List[Any]) -> Any:
+    def lend(self, frame: Any, row: str, columns: List[Any]) -> Any:
         """
         The plan with the lent columns added, each taken from the points by
         '__row' inside the plan; nothing is copied or run. Each is taken in
         an elementwise map_batches, which Polars places after the plan's
         filters, so only the rows a chain keeps are taken (and a streaming
-        run takes each batch's own)
+        run takes each batch's own). '__row' numbers the source's rows as it
+        gives them on each run, so where it is numbered it is first checked
+        against the plan's own coordinates (see _row_checked): everything
+        taken by it, by any call or output, raises rather than pairing a
+        row with another row's point
         """
         import polars as pl  # pylint: disable=import-outside-toplevel
 
+        if self.expected is not None and columns:
+            frame = frame.with_columns(_row_check(pl, row, self.hidden, self.expected))
         lent = []
         for column in columns:
             stored = pl.Series(column.values)
@@ -926,14 +945,17 @@ class _LazyPolarsFrameCalls:
         return frame.with_columns(lent)
 
     @staticmethod
-    def lent_in_order(frame: Any, columns: List[Any]) -> Any:
+    def lent_in_order(rows: Any, columns: List[Any]) -> Any:
         """
-        The plan with the lent columns added beside it as they are, for a plan
-        whose rows are the points' in order: no '__row' is needed to take them
+        The data's plan with the lent columns added as they are, for a plan
+        whose rows are the points' in order: no '__row' is needed to take
+        them, and they are added inside the plan after the same check the
+        collection's own collect() makes (see _stores_checked)
         """
         import polars as pl  # pylint: disable=import-outside-toplevel
 
-        return frame.with_columns([_PolarsFrameCalls._series(pl, x) for x in columns])
+        series = [_PolarsFrameCalls._series(pl, x) for x in columns]
+        return _stores_checked(pl, rows, series, rows.columns)
 
     @staticmethod
     def lent_like(frame: Any) -> List[str]:
@@ -979,11 +1001,9 @@ class _LazyPolarsFrameCalls:
         drop = [x for x in lent if x in names]
         guard = rows.guard if all(x in names for x in rows.guard) else ()
         hidden = {row, *drop, *self.hidden}
-        pending = _PendingRows(
+        return _PendingRows(
             result.drop(drop), row, [x for x in names if x not in hidden], guard, rows.crs
         )
-        pending.start_raw = rows.start_raw if isinstance(rows, _PendingRows) else rows.raw
-        return pending
 
     def row_places(self, frame: Any, lent: Any, row: str) -> List[int]:
         """The places in the plan of '__row' renamed, and of the hidden columns: by their types"""
@@ -1649,14 +1669,27 @@ def _checked(  # pylint: disable=unused-argument
     import polars as pl  # pylint: disable=import-outside-toplevel
 
     x, y = (_coordinates(pl, part)[0] for part in parts)
-    same = len(x) == len(expected[0])
-    if same and wrap:
-        same = bool(np.isfinite(x).all() and np.isfinite(y).all()) and _same_points(x, y, *expected)
-    elif same:
-        same = bool(np.array_equal(x, expected[0]) and np.array_equal(y, expected[1]))
-    if not same:
+    if not (len(x) == len(expected[0]) and _matching(x, y, *expected, wrap)):
         raise _order_error()
     return stored
+
+
+def _matching(x: np.ndarray, y: np.ndarray, ex: np.ndarray, ey: np.ndarray, wrap: bool) -> bool:
+    """
+    Whether the coordinates x, y are the points ex, ey: as they are, or
+    (wrap) once wrapped as from_polars wraps them. Only the pairs that differ
+    are wrapped, so coordinates in range cost one comparison. numpy alone
+    """
+    same = (x == ex) & (y == ey)
+    if same.all():
+        return True
+    if not wrap:
+        return False
+    differ = ~same
+    x, y = x[differ], y[differ]
+    if not (np.isfinite(x).all() and np.isfinite(y).all()):
+        return False
+    return _same_points(x, y, ex[differ], ey[differ])
 
 
 def _row_checked(  # pylint: disable=unused-argument
@@ -1679,28 +1712,43 @@ def _row_checked(  # pylint: disable=unused-argument
     x, y = (_coordinates(pl, parts.to_series(i))[0] for i in (1, 2))
     if len(idx) and (idx.min() < 0 or idx.max() >= len(expected[0])):
         raise _order_error()
-    ex, ey = expected[0][idx], expected[1][idx]
-    if wrap:
-        same = bool(np.isfinite(x).all() and np.isfinite(y).all()) and _same_points(x, y, ex, ey)
-    else:
-        same = bool(np.array_equal(x, ex) and np.array_equal(y, ey))
-    if not same:
+    if not _matching(x, y, expected[0][idx], expected[1][idx], wrap):
         raise _order_error()
     return rows
 
 
-def _row_check(pl: Any, rows: '_PendingRows', points: Any) -> Any:
+def _row_check(
+    pl: Any, row: str, guard: Tuple[str, ...], expected: Tuple[bool, Tuple[np.ndarray, np.ndarray]]
+) -> Any:
     """
-    '__row', checked against the plan's coordinates inside the plan (see
-    _row_checked); the crs read, and the raw x and y kept, on this thread
+    '__row', checked against the plan's checked columns guard inside the
+    plan (see _row_checked); expected worked out on this thread
     """
-    wrap = is_wgs84(rows.crs)
-    expected = (points.longitudes, points.latitudes) if wrap else rows.start_raw
-    assert expected is not None
-    checked = functools.partial(_row_checked, row=rows.row, expected=expected, wrap=wrap)
-    return pl.struct(rows.row, *rows.guard).map_batches(
+    checked = functools.partial(_row_checked, row=row, expected=expected[1], wrap=expected[0])
+    return pl.struct(row, *guard).map_batches(
         checked, return_dtype=pl.Struct({_FIELD: pl.Int64}), is_elementwise=True
-    ).alias(rows.row)
+    ).alias(row)
+
+
+def _stores_checked(pl: Any, rows: '_LazyFrameRows', series: List[Any], present: List[str]) -> Any:
+    """
+    The data's plan (its columns present) with series (the stores, as the
+    points' rows in order) added inside it, by a function that first checks
+    the plan's points, as from_polars read them, are the stored ones in
+    order: a plan that gives its rows back in another order on this run
+    raises ValueError (as collecting the collection would) rather than
+    pairing a row with another row's point. Everything the check needs is
+    worked out here, on this thread (see _LazyFrameRows.expected). A plan
+    with nothing to check (made from a DataFrame) has them added beside it
+    """
+    base, guard = rows.source
+    expected = rows.expected
+    if guard is None or expected is None or not series:
+        return rows.frame.with_columns(series)
+    stored = pl.DataFrame(series).to_struct(series[0].name)
+    checked = functools.partial(_checked, expected=expected[1], wrap=expected[0], stored=stored)
+    added = pl.map_batches(list(guard), checked, return_dtype=stored.dtype).alias(stored.name)
+    return base.select(*present, added).unnest(stored.name)
 
 
 def _lazy_table(pl: Any, table: Table, wgs84: bool) -> Any:
@@ -1719,13 +1767,8 @@ def _lazy_table(pl: Any, table: Table, wgs84: bool) -> Any:
     rows: Any = source.properties
     written = [x for x in table.columns if x.kind != 'type']
     if table.pending:
-        plan = rows.plan
-        if rows.guard and written:
-            # '__row' numbers the source's rows as it gives them on this run:
-            # each is checked against the plan's own coordinates before the
-            # points and times are taken by it (see _row_checked)
-            plan = plan.with_columns(_row_check(pl, rows, source.geometries))
-        plan = rows.frame_calls.lend(plan, rows.row, written)
+        # '__row' was checked where the chain numbered it (see lend)
+        plan = rows.frame_calls.lend(rows.plan, rows.row, written)
         return plan.select(_plan_columns(pl, table))
 
     given = rows.given
@@ -1733,30 +1776,8 @@ def _lazy_table(pl: Any, table: Table, wgs84: bool) -> Any:
         return given[0].select(_plan_columns(pl, table, given[1]))
     n = len(source.geometries)
     series = [_table_series(pl, x, n) for x in written]
-    base, guard = rows.source
-    if guard is None or not series:
-        # A plan made from a DataFrame (no other order to give), or nothing
-        # stored to add beside it
-        plan = rows.frame.with_columns(series)
-        return plan.select(_plan_columns(pl, table))
-
-    # The stores are added inside the plan, by a function that first checks
-    # the plan's points, as from_polars read them, are the stored ones in
-    # order: a plan that gives its rows back in another order on this run
-    # raises ValueError (as collecting the collection would) rather than
-    # pairing a row with another row's point. Everything the check needs is
-    # worked out here, on this thread (the crs read; for a source in another
-    # crs, its own x and y, kept when it was read)
-    points = source.geometries
-    wrap = is_wgs84(rows.crs)
-    expected = (points.longitudes, points.latitudes) if wrap else rows.raw
-    assert expected is not None
-    stored = pl.DataFrame(series).to_struct(series[0].name)
-    checked = functools.partial(_checked, expected=expected, wrap=wrap, stored=stored)
-    added = pl.map_batches(list(guard), checked, return_dtype=stored.dtype).alias(stored.name)
     present = [x for x in table.data if x not in table.missing]
-    plan = base.select(*present, added).unnest(stored.name)
-    return plan.select(_plan_columns(pl, table))
+    return _stores_checked(pl, rows, series, present).select(_plan_columns(pl, table))
 
 
 def table_to_polars(  # pylint: disable=too-many-arguments
