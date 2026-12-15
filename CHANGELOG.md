@@ -351,15 +351,57 @@ to [Semantic Versioning](https://semver.org/).
   the coarsest resolution needs more.
   Supported by `H3Hasher` and `NiemeyerHasher`, which gain `coarsen()`,
   `get_cell_boundary()` and `get_neighbors()` to support it.
-- **`collection.to_polars(include_properties, lazy, geometry)`** converts a
-  `FeatureCollection` or `Track` to a Polars frame with one row per shape. The
-  `geometry` column is a light label such as `<GeoPoint>` (a `pl.Enum`), or
-  the shape objects themselves with `geometry='shape'`; time and properties
-  follow as ordinary columns, named as `to_geopandas()` names them, with
-  `datetime_start` and `datetime_end` in UTC. A property whose values have
-  different types across shapes becomes a `pl.Object` column. `lazy=True`
-  returns a `LazyFrame`. Requires the new `polars` extra
+- **`collection.to_polars(include_properties, lazy, return_geometry,
+  geometry_as, crs)`** converts a `FeatureCollection` or `Track` to a Polars
+  frame with one row per shape. Columns come in this order: the data columns,
+  then the start and end times when any shape has one, then the geometry.
+  Times keep the names the source gave them (`datetime_start` and
+  `datetime_end` where it had none; one column, written once, where one source
+  column held both) and their time zone. The geometry is, with
+  `geometry_as='geostructures'` (the default), a `geometry_type` column (a
+  `pl.Enum` of geostructures' shape class names) and then the coordinates:
+  `longitude` and `latitude` under the source's own names, and `z` and `m`
+  where the points have them. Points only for now: on a collection holding
+  other shapes it raises `ValueError` naming `geometry_as='wkt'`, which
+  writes one `geometry` column of each shape's `to_wkt()` text instead and
+  works for every shape. `return_geometry=False` leaves the geometry out, and
+  `crs` projects the coordinates (or the WKT) to another CRS. A collection
+  read by `from_polars` gives back its frame's own data columns, not
+  rebuilt, so `from_polars(df).to_polars().select(df.columns)` equals `df`;
+  at 11 million rows read from Parquet it takes about 3 ms (it built a dict
+  per row before, about 80 s). `lazy=True` returns a `LazyFrame`; for a
+  collection holding one nothing is run, and with no frame calls made on it
+  the plan is the source's own, renamed, so filters still reach the source.
+  Where the plan is not the source's own (a subset, coordinates wrapped or
+  projected on the way in, a time with a missing value, WKT), the stored
+  points and times are added inside the plan, after a check that the plan's
+  rows are the collection's in order: a plan that gives its rows back in
+  another order on a later run (`unique()` without `maintain_order`, for
+  instance) raises `ValueError` when collected, as collecting the
+  collection does, rather than pairing rows with other rows' points.
+  A column geostructures writes whose name a data column already has is
+  written as `gs_<name>`, with a `geostructures.errors.ColumnRenamedWarning`
+  once a session, and reads back under its own role (`from_polars` and
+  `from_pandas` take `gs_<name>` beside a column `<name>` as geostructures'
+  own), so round trips don't add another prefix each time. The output never shows the `__row` column frame calls use.
+  The `geometry` keyword of earlier development versions (`'label'`, or
+  `'shape'` for a column of the shapes themselves) is gone: it was never
+  released. A property whose values have different types across shapes becomes
+  a `pl.Object` column. Requires the `polars` extra
   (`pip install geostructures[polars]`).
+- **`collection.to_pandas(include_properties, return_geometry, geometry_as,
+  crs)`** converts a collection to a pandas `DataFrame`, with `to_polars`'
+  columns and names, and the geometry always as WKT: one `geometry` column of
+  each shape's `to_wkt()` text, for points too (`geometry_as='wkt'` is the
+  only value; pandas has no column type for a line's or polygon's
+  coordinates). A collection read by `from_pandas` gives back its frame's own
+  data columns and index, sharing their memory; under pandas 2 without
+  copy-on-write they are copied, so changing the output never changes the
+  frame or the collection. Needs pandas only (`geostructures[pandas]`); a
+  collection holding a Polars frame converts column by column, without
+  pyarrow (giving the types pyarrow would: a `Categorical` or `Enum` as a
+  pandas category, a `Date` as `datetime64[ms]`), or with pyarrow's own
+  conversion where it is installed.
 - **Collections display as a table in notebooks.** A `FeatureCollection` or
   `Track` on a line by itself shows a header, such as
   `FeatureCollection: 4,000 shapes x 6 fields (GeoPoint)`, and its
@@ -381,8 +423,9 @@ to [Semantic Versioning](https://semver.org/).
   without creating their shapes.** For a collection read from shapely or
   geopandas, labels, times and properties come from the source data, and the
   result is the same as for ordinary shapes. `to_polars()` on 300k timed points
-  read from geopandas takes ~1.3s, down from ~3.6s. `geometry='shape'` still
-  creates every shape, as the column holds them.
+  read from geopandas takes ~1.3s, down from ~3.6s. `geometry_as='wkt'`
+  creates the shapes of a collection that is not all points, as the text is
+  each shape's own.
 - **Coordinate arrays in and out: `from_ragged_array` and `to_ragged_array`.**
   Collections convert to and from the GeoArrow-compatible ("ragged array")
   layout of `shapely.from_ragged_array` and `shapely.to_ragged_array`: a
@@ -396,10 +439,18 @@ to [Semantic Versioning](https://semver.org/).
   or `LazyFrame` into a collection, the way back from `to_polars()`. Each row
   becomes a `GeoPoint` at its `longitude` and `latitude` columns (null, NaN or
   infinite values raise `ValueError`), with times read as `from_geopandas`
-  reads them and every other column a property; the `geometry` label column
-  `to_polars()` writes is dropped. A `geometry` column holding shapes, as
-  written by `to_polars(geometry='shape')`, gives those shapes back as they
-  are. Points are created only as they are accessed: reading, filtering,
+  reads them and every other column a property. It reads both forms
+  `to_polars()` writes: a `geometry_type` column (Enum, Categorical or
+  String; every row `'GeoPoint'` for now, else `ValueError`, which says to
+  rename or drop a text `geometry_type` column of the frame's own to keep it
+  as data) is not a property, and `z` and `m` columns after it are the
+  points' Z and M (before it, where data columns go, they are data); and a `geometry` column of WKT points, read when the frame has no
+  longitude and latitude columns, gives the points (a row that is not the WKT
+  of a point raises `ValueError`). A `geometry` column holding shapes gives
+  those shapes back as they are; beside a `geometry_type` column (a
+  collection's own `geometry` property, as `to_polars()` writes it) any other
+  `geometry` column is a property; otherwise it is dropped. Points are
+  created only as they are accessed: reading, filtering,
   `bounds`, `to_polars()` and the notebook display create none, and Shapely is
   needed only to export them. 25 million points read in ~0.8s. Requires the
   `polars` extra.
@@ -409,8 +460,11 @@ to [Semantic Versioning](https://semver.org/).
   `GeoPoint` at its `longitude` and `latitude` columns (null, NaN or infinite
   values raise `ValueError`), with times read as `from_geopandas` reads them
   and every other column a property, valued as `to_dict('records')` gives it;
-  the index is not read. A `geometry` column holding shapes gives those shapes
-  back as they are; any other `geometry` column is dropped. Column names must
+  the index is not read. Like `from_polars`, it reads a `geometry_type`
+  column and a `geometry` column of WKT points (as `to_pandas()` writes it)
+  back. A `geometry` column holding shapes gives those shapes back as they
+  are; any other `geometry` column is a property beside a `geometry_type`
+  column, and dropped otherwise. Column names must
   be unique. The frame is held as it is: float64 coordinates and microsecond
   time columns without missing values are read without a copy, the other
   columns share the frame's memory, and a subset (a filter, a slice, a `Track`
@@ -434,9 +488,9 @@ to [Semantic Versioning](https://semver.org/).
   row's position, removed afterwards), which a Polars expression over every
   column (`pl.all().cast(pl.String)`) can reach, giving Polars' own frame with
   a warning; pandas' calls over the whole frame pass it by (see below). A call that only renames data columns stays a collection, and
-  renaming `__row` is ignored. The warnings are `UserWarning` subclasses,
-  `geostructures._frame_calls.NotACollectionWarning`, `RowsRefusedWarning`
-  and `TrackOrderWarning`, and `geostructures._frame_in_place.FrameDroppedWarning`.
+  renaming `__row` is ignored. The warnings are `UserWarning` subclasses in
+  `geostructures.errors` (below): `NotACollectionWarning`,
+  `RowsRefusedWarning`, `TrackOrderWarning` and `FrameDroppedWarning`.
 - **Frame calls on a collection read by `from_polars` from a `DataFrame`.**
   A method or attribute the collection does not have is handed to the frame
   it holds, in Polars' own syntax, and a call that gives back the
@@ -590,11 +644,18 @@ to [Semantic Versioning](https://semver.org/).
   the column as `pandas.concat` does (an integer column with a missing value
   becomes float). Adding another collection holding a frame of the same tool
   adds its rows as they are. Adding a shape the points cannot hold (anything
-  but a `GeoPoint` without Z or M) creates every shape and leaves a list of
+  but a `GeoPoint` with Z and M exactly where the points have them) creates
+  every shape and leaves a list of
   shapes, as before, with a `FrameDroppedWarning`. These used to create
   every shape and drop the frame. On a collection holding a `LazyFrame`, `+`
   now raises `TypeError` like the in-place methods (`collect()` first), and
   `del fc['column']` raises `TypeError` without dropping the frame.
+- **`geostructures.errors`** holds the warning classes geostructures gives,
+  to filter them by class (`warnings.simplefilter('error',
+  geostructures.errors.TrackOrderWarning)`), as pandas has `pandas.errors`:
+  `NotACollectionWarning`, `RowsRefusedWarning`, `TrackOrderWarning`,
+  `FrameDroppedWarning` and `ColumnRenamedWarning`. They can still be
+  imported from where they were. Errors stay Python's own types.
 - **`filter_by_predicate(function)`** filters a collection to the shapes for
   which a function returns True: what `filter(function)` did.
 - **`crs=` on `from_shapely`, `from_polars`, `from_geopandas`, `to_shapely` and

@@ -47,6 +47,7 @@ import numpy as np
 
 from geostructures._base import _cached_property_names
 from geostructures._shapely_io import LazyPoints, _Source
+from geostructures.errors import NotACollectionWarning, RowsRefusedWarning, TrackOrderWarning
 from geostructures.time import _TimeColumns
 from geostructures.utils.logging import warn_once
 
@@ -69,35 +70,6 @@ _EXPORT_PREFIXES = ('to_', 'write_', 'sink_')
 # The roles a source column fills, as recorded in _Source.columns
 _LONGITUDE, _LATITUDE = 'longitude', 'latitude'
 _START, _END = 'datetime_start', 'datetime_end'
-
-
-class NotACollectionWarning(UserWarning):
-    """
-    A frame call gave back a frame that is not the collection's rows: its
-    '__row' column is gone or was changed (an aggregating select,
-    pl.all().cast(...)). The tool's own frame is returned, without '__row',
-    in place of a collection. Given too, with the call not applied, by a
-    pandas call that changes the frame in place in the same way.
-    """
-
-
-class RowsRefusedWarning(UserWarning):
-    """
-    A frame call gave rows that have no point or time (a full or outer join,
-    a shift), and was refused: the collection is returned, or left,
-    unchanged. A lazy chain cannot be refused when it is called, and raises
-    ValueError when its rows are first needed instead.
-    """
-
-
-class TrackOrderWarning(UserWarning):
-    """
-    A frame call on a Track gave rows that are not in time order (or rows
-    without a time), so the result is a FeatureCollection, not a Track; the
-    original track is unchanged. A call that changes a Track in place cannot
-    change its class, so one that would leave it out of order is not
-    applied, with this warning.
-    """
 
 
 class LentColumn(NamedTuple):

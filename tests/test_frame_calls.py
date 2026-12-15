@@ -553,7 +553,11 @@ def test_to_methods_after_a_chain(fcol):
     out = fcol.filter(pl.col('speed') > 5).sort('speed').with_columns(knots=pl.col('speed') * 2)
     reference = FeatureCollection(list(out))
     assert out.to_geojson() == reference.to_geojson()
-    assert_frame_equal(out.to_polars(), reference.to_polars())
+    # The same rows, under the source's names
+    assert_frame_equal(
+        out.to_polars().rename({'t': 'datetime_start', 'lon': 'longitude', 'lat': 'latitude'}),
+        reference.to_polars().drop('datetime_end'),
+    )
     assert out.bounds == reference.bounds
     assert out.filter_by_dt(TimeInterval(T0, T0 + timedelta(hours=20))) == \
         reference.filter_by_dt(TimeInterval(T0, T0 + timedelta(hours=20)))

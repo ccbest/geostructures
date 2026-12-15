@@ -2,10 +2,11 @@
 Reading a pandas DataFrame of points into a collection
 """
 
-__all__ = ['shapes_from_pandas']
+__all__ = ['shapes_from_pandas', 'table_to_pandas']
 
 import contextlib
 from datetime import datetime, timezone
+import importlib.util
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -13,8 +14,12 @@ import numpy as np
 
 from geostructures._base import BaseShape
 from geostructures._crs import WGS84, is_wgs84, project_xy
-from geostructures._frame_calls import naive_columns
+from geostructures._frame_calls import _state, naive_columns
 from geostructures._shapely_io import LazyPoints
+from geostructures._tables_out import (
+    WKT_POINT, WKT_POINT_2D, TableColumn, check_geometry_as, geometry_type_error, own_name, wkt_points,
+)
+from geostructures._tables_out import table as make_table
 from geostructures.time import _endpoint, _TimeColumns
 from geostructures.utils.conditional_imports import import_optional
 from geostructures.utils.functions import default_to_zulu
@@ -642,33 +647,70 @@ def shapes_from_pandas(
         raise ValueError(f'Column names must be unique; repeated {", ".join(map(repr, duplicated))}')
 
     names = list(df.columns)
-    if 'geometry' in names:
-        column = df['geometry']
+    # Each column geostructures writes, where a data column took its name
+    # (gs_<name>, see own_name)
+    geometry, kind, *z_m_names = (own_name(x, names) for x in ('geometry', 'geometry_type', 'z', 'm'))
+    lon_field, lat_field, time_start_field, time_end_field = (
+        own_name(x, names) for x in (lon_field, lat_field, time_start_field, time_end_field)
+    )
+    # geostructures' own form (as to_polars writes it) names each row's shape
+    # class, and has Z and M columns where its points did
+    typed = kind in names and (
+        isinstance(df[kind].dtype, pd.CategoricalDtype) or _is_text(pd, df[kind])
+    )
+    wkt = False
+    if geometry in names:
+        column = df[geometry]
         if column.dtype == object:
             shapes = column.tolist()
             if all(isinstance(x, BaseShape) for x in shapes):
                 return shapes
-        # Not shapes (e.g. text written by another tool), so not a property either
-        names.remove('geometry')
+        # Text is the points' WKT (as to_pandas writes it) where the frame has
+        # no coordinate columns. Beside them, in geostructures' own form it is
+        # a property (a list-built collection's 'geometry'); anything else
+        # (e.g. text written by another tool) is not a property either
+        wkt = _is_text(pd, column) and not (lon_field in names and lat_field in names)
+        if wkt or not typed:
+            names.remove(geometry)
 
-    missing = [x for x in (lon_field, lat_field) if x not in names]
+    # z and m are the points' only after geometry_type: geostructures writes
+    # them there, and its data columns always come first
+    extra = [
+        (role, x) for role, x in zip(('z', 'm'), z_m_names)
+        if typed and x in names and names.index(x) > names.index(kind)
+    ]
+    if typed:
+        _check_points(pd, df[kind])
+        names.remove(kind)
+
+    coordinate_fields = [] if wkt else [lon_field, lat_field]
+    missing = [x for x in coordinate_fields if x not in names]
     if missing:
         raise ValueError(
             f'Expected longitude and latitude columns {lon_field!r} and {lat_field!r} '
-            f'(or a geometry column of shapes); missing {", ".join(map(repr, missing))}'
+            f'(or a geometry column of shapes or WKT points); missing {", ".join(map(repr, missing))}'
         )
 
     store_fields = list(dict.fromkeys(
-        x for x in (lon_field, lat_field, time_start_field, time_end_field) if x in names
+        x for x in (*coordinate_fields, *[c for _, c in extra], time_start_field, time_end_field)
+        if x in names
     ))
 
     series: Dict[str, Any] = {}
-    lons, lon_series = _coordinates(df[lon_field])
-    lats, lat_series = _coordinates(df[lat_field])
+    z_m: Dict[str, Optional[np.ndarray]] = {'z': None, 'm': None}
+    if wkt:
+        lons, lats, z_m['z'], z_m['m'] = _wkt_points(pd, df[geometry])
+    else:
+        lons, lon_series = _coordinates(df[lon_field])
+        lats, lat_series = _coordinates(df[lat_field])
+        if wgs84:
+            series.update({lon_field: lon_series, lat_field: lat_series})
     if not wgs84:
         lons, lats = project_xy(lons, lats, crs, WGS84)
-    else:
-        series.update({lon_field: lon_series, lat_field: lat_series})
+    for role, name in extra:
+        z_m[role], series[name] = _coordinates(df[name])
+        if np.isnan(z_m[role]).any():  # type: ignore[arg-type]
+            raise ValueError(f'The {name!r} column has missing values; a point has {role.upper()} in every row or none')
 
     start = _time_endpoints(pd, df, time_start_field)
     # One column for both endpoints is read once, so the store holds it once
@@ -684,10 +726,171 @@ def shapes_from_pandas(
         {
             'longitude': lon_field, 'latitude': lat_field,
             'datetime_start': time_start_field, 'datetime_end': time_end_field,
+            **dict(extra),
         },
         _naive(pd, df, time_start_field, time_end_field),
     )
     return LazyPoints(
         lons, lats, times, rows, columns, {k: v for k, v in series.items() if v is not None},
-        None if wgs84 else crs,
+        None if wgs84 else crs, z_m['z'], z_m['m'],
     )
+
+
+def _is_text(pd: Any, column: Any) -> bool:
+    """Whether a column holds text, missing values aside, whichever type pandas gave it"""
+    return pd.api.types.infer_dtype(column, skipna=True) == 'string'
+
+
+def _check_points(pd: Any, column: Any) -> None:
+    """Raise ValueError unless every row of a geometry_type column is 'GeoPoint'"""
+    other = (column.astype(object) != 'GeoPoint').to_numpy() | column.isna().to_numpy()
+    if other.any():
+        row = int(np.flatnonzero(other)[0])
+        value = column.iloc[row]
+        raise geometry_type_error(column.name, row, None if pd.isna(value) else value)
+
+
+def _wkt_points(pd: Any, column: Any) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]:
+    """
+    The points a column of WKT text holds (see wkt_points): read as to_wkt
+    writes a point without Z or M where every row is that, else in full
+    """
+    def _text(row: int) -> Any:
+        value = column.iloc[row]
+        return None if pd.isna(value) else value
+
+    parts = column.str.extract(WKT_POINT_2D)
+
+    def _number(field: str) -> np.ndarray:
+        return pd.to_numeric(parts[field], errors='coerce').to_numpy(dtype=np.float64, na_value=np.nan)
+
+    a, b = _number('a'), _number('b')
+    if not (np.isnan(a).any() or np.isnan(b).any()):
+        none = np.full(len(a), np.nan)
+        return wkt_points(np.full(len(a), '', dtype=object), a, b, none, none, _text)
+
+    parts = column.str.extract(WKT_POINT)
+    tag = parts['tag'].fillna('').str.upper().to_numpy(dtype=object)
+    return wkt_points(tag, _number('a'), _number('b'), _number('c'), _number('d'), _text)
+
+
+def _time_series(pd: Any, column: TableColumn, index: Any) -> Any:
+    """A time column from its microseconds: in its zone (none for a source without one), NaT where missing"""
+    series = pd.Series(column.values.view('datetime64[us]'), index=index, name=column.name)
+    if column.zone is not None:
+        series = series.dt.tz_localize('UTC')
+        if column.zone != 'UTC':
+            series = series.dt.tz_convert(column.zone)
+    if column.has is not None:
+        series = series.where(column.has)
+    return series
+
+
+def _polars_series(pd: Any, column: Any, index: Any) -> Any:
+    """
+    A Polars Series as a pandas one, through numpy (no pyarrow), with the
+    types pyarrow's conversion gives: a datetime by its microseconds, in its
+    zone; a date in milliseconds; an Enum or Categorical as a category (an
+    Enum's categories, or a Categorical's values in the order first seen);
+    anything else as its to_numpy() gives it
+    """
+    import polars as pl  # pylint: disable=import-outside-toplevel
+
+    dtype = column.dtype
+    if isinstance(dtype, (pl.Enum, pl.Categorical)):
+        categories = (
+            dtype.categories if isinstance(dtype, pl.Enum)
+            else column.drop_nulls().unique(maintain_order=True).cast(pl.String)
+        )
+        values = pd.Categorical(column.cast(pl.String).to_numpy(), categories=categories.to_list())
+        return pd.Series(values, index=index, name=column.name)
+    if dtype == pl.Date:
+        return pd.Series(column.to_numpy().astype('datetime64[ms]'), index=index, name=column.name)
+    if getattr(dtype, 'time_unit', None) is not None and hasattr(dtype, 'time_zone'):
+        micros = column.dt.cast_time_unit('us').to_physical()
+        has = None if not column.null_count() else column.is_not_null().to_numpy()
+        return _time_series(
+            pd,
+            TableColumn(column.name, 'time', micros.fill_null(0).to_numpy(), has, dtype.time_zone),
+            index,
+        )
+    return pd.Series(column.to_numpy(), index=index, name=column.name)
+
+
+def _from_polars(pd: Any, frame: Any) -> Any:
+    """
+    A Polars DataFrame as a pandas one: the tools' own conversion where pyarrow
+    is installed, column by column through numpy where it is not
+    """
+    if importlib.util.find_spec('pyarrow') is not None:
+        return frame.to_pandas()
+    index = pd.RangeIndex(frame.height)
+    if not frame.width:
+        return pd.DataFrame(index=index)
+    return pd.concat([_polars_series(pd, x, index) for x in frame.get_columns()], axis=1)
+
+
+def _joined(pd: Any, columns: List[Any], index: Any) -> Any:
+    """Series side by side as a frame, without a copy"""
+    if not columns:
+        return pd.DataFrame(index=index)
+    if _copy_on_write(pd):
+        return pd.concat(columns, axis=1)
+    # pandas 2 without copy-on-write copies unless told not to (a keyword
+    # pandas 3 deprecates)
+    return pd.concat(columns, axis=1, copy=False)
+
+
+def table_to_pandas(
+    fc: Any,
+    include_properties: Optional[List[str]],
+    return_geometry: bool,
+    geometry_as: str,
+    crs: Optional[str],
+) -> Any:
+    """See CollectionBase.to_pandas"""
+    check_geometry_as(geometry_as, ('wkt',), 'to_pandas')
+    import_optional('pandas')
+    import pandas as pd
+
+    _warn_old(pd)
+    source = _state(fc)
+    if source is not None and not isinstance(source.properties, _PandasRows):
+        # A Polars frame: its own table, then into pandas
+        from geostructures._polars_io import table_to_polars  # pylint: disable=import-outside-toplevel
+
+        return _from_polars(
+            pd, table_to_polars(fc, include_properties, False, return_geometry, geometry_as, crs, 4)
+        )
+
+    table = make_table(fc, include_properties, return_geometry, geometry_as, crs, 3)
+    if source is not None:
+        held: Any = source.properties
+        frame = held.frame
+        index = frame.index
+        # Shared with the held frame where pandas copies on write; pandas 2
+        # without it would write a change to the output through to the
+        # frame, so the columns are copied
+        share = _copy_on_write(pd)
+        data = {
+            x: frame[x] if share else frame[x].copy(deep=True)
+            for x in table.data if x not in table.missing
+        }
+    else:
+        assert table.rows is not None
+        index = pd.RangeIndex(table.n)
+        data = {
+            x: pd.Series([row.get(x) for row in table.rows], index=index, name=x)
+            for x in table.data if x not in table.missing
+        }
+
+    columns = [
+        pd.Series(None, index=index, name=x, dtype=object) if x in table.missing else data[x]
+        for x in table.data
+    ]
+    for column in table.columns:
+        if column.kind == 'time':
+            columns.append(_time_series(pd, column, index))
+        else:
+            columns.append(pd.Series(column.values, index=index, name=column.name))
+    return _joined(pd, columns, index)

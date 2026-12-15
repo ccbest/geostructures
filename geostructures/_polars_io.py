@@ -2,11 +2,13 @@
 Conversion between a sequence of shapes and a Polars frame
 """
 
-__all__ = ['collection_to_html', 'shapes_from_polars', 'shapes_to_polars']
+__all__ = ['collection_to_html', 'shapes_from_polars', 'shapes_to_polars', 'table_to_polars']
 
 import contextlib
+import functools
 from datetime import datetime, timezone
 import html
+import importlib.util
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from zoneinfo import ZoneInfo
 
@@ -16,6 +18,11 @@ from geostructures._base import BaseShape
 from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._frame_calls import naive_columns
 from geostructures._shapely_io import LazyPoints, LazyShapes, stored_coordinates
+from geostructures._tables_out import (
+    GEOMETRY_AS, GEOMETRY_TYPES, WKT_POINT, WKT_POINT_2D, Table, TableColumn, check_geometry_as,
+    geometry_type_error, own_name, wkt_points,
+)
+from geostructures._tables_out import table as make_table
 from geostructures.time import _endpoint, _TimeColumns
 from geostructures.utils.conditional_imports import import_optional
 from geostructures.utils.functions import default_to_zulu
@@ -510,7 +517,7 @@ def _lent_like(schema: Any) -> List[str]:
     return [x for x, y in schema.items() if y == pl.Struct({_FIELD: pl.Int64})]
 
 
-class _LazyFrameRows(Sequence[Dict]):
+class _LazyFrameRows(Sequence[Dict]):  # pylint: disable=too-many-instance-attributes
     """
     The data of a collection held in a Polars LazyFrame. Nothing is collected
     until a row is asked for; a subset adds its rows to the plan (as a
@@ -534,14 +541,29 @@ class _LazyFrameRows(Sequence[Dict]):
         lon_field: Optional[str],
         lat_field: Optional[str],
         crs: Optional[str],
+        given: Optional[Tuple[Any, Dict[str, str]]] = None,
+        source: Optional[Tuple[Any, Tuple[Any, Any]]] = None,
+        raw: Optional[Tuple[np.ndarray, np.ndarray]] = None,
     ):
         self._plan = plan
+        # For a source in another crs, its x and y as the check reads them
+        # (before projection), so the check in a lazy output compares them
+        # with numpy alone (see raw)
+        self._raw = raw
+        # The plan the data columns are read from (by their own names) and
+        # the expressions giving the checked longitude and latitude on it, for
+        # an output that checks its rows without the hidden names (see source)
+        self._source = source
         self._n = n
         self._columns = columns
         # How from_polars read the points, to read them again for the check
         self._read = lon_field, lat_field, crs
         self._points: Optional[Tuple[np.ndarray, np.ndarray]] = None
         self._collected: Optional[Any] = None
+        # The LazyFrame from_polars was given (with any subset's rows taken
+        # from it too), and the source column of each store it holds exactly:
+        # what to_polars(lazy=True) returns, renamed, where it can (see given)
+        self._given = given
 
     def __len__(self) -> int:
         return self._n
@@ -572,6 +594,38 @@ class _LazyFrameRows(Sequence[Dict]):
         return _LazyPolarsFrameCalls(self.guard)
 
     @property
+    def given(self) -> Optional[Tuple[Any, Dict[str, str]]]:
+        """
+        The plan as from_polars was given it, with this collection's rows,
+        and each role ('longitude', 'datetime_start'...) whose store holds
+        exactly its source column (cast to float64, or to microseconds),
+        mapped to that column; None for a plan made otherwise
+        """
+        return self._given
+
+    @property
+    def raw(self) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """The source's own x and y for these rows, before projection (None in WGS84)"""
+        return self._raw
+
+    @property
+    def source(self) -> Tuple[Any, Optional[Tuple[Any, Any]]]:
+        """
+        A plan holding the data columns, by their names, and the expressions
+        on it giving the source's longitude and latitude as the row-order
+        check reads them (None where the plan is not checked)
+        """
+        if self._source is not None:
+            return self._source
+        guard = self.guard
+        if not guard:
+            return self._plan, None
+
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        return self._plan, (pl.col(guard[0]), pl.col(guard[1]))
+
+    @property
     def guard(self) -> Tuple[str, ...]:
         """The plan's columns the row-order check reads (none if it is not checked)"""
         lon_field, lat_field, _ = self._read
@@ -595,6 +649,10 @@ class _LazyFrameRows(Sequence[Dict]):
             self._collected = frame.select(self._columns)
         return self._collected
 
+    def give(self, plan: Any, roles: Dict[str, str]) -> None:
+        """The plan from_polars was given, and the roles it holds exactly (see given)"""
+        self._given = plan, roles
+
     def match_points(self, lons: np.ndarray, lats: np.ndarray) -> None:
         """The stored points the plan's rows must match when collected"""
         self._points = lons, lats
@@ -603,8 +661,16 @@ class _LazyFrameRows(Sequence[Dict]):
         """The rows idx selects, in its order, added to the plan"""
         import polars as pl  # pylint: disable=import-outside-toplevel
 
-        plan = self._plan.select(pl.all().gather(pl.Series(idx, dtype=pl.Int64)))
-        return _LazyFrameRows(plan, len(idx), self._columns, *self._read)
+        rows = pl.all().gather(pl.Series(idx, dtype=pl.Int64))
+        source = self._source
+        if source is not None:
+            source = source[0].select(rows), source[1]
+        # A subset is not the plan as given: its rows are positions in it,
+        # which a later run need not keep, so its output is checked (no given)
+        raw = None if self._raw is None else (self._raw[0][idx], self._raw[1][idx])
+        return _LazyFrameRows(
+            self._plan.select(rows), len(idx), self._columns, *self._read, source=source, raw=raw
+        )
 
 
 class _PendingRows:  # pylint: disable=too-few-public-methods
@@ -628,6 +694,9 @@ class _PendingRows:  # pylint: disable=too-few-public-methods
         self.columns = columns
         self.guard = guard
         self.crs = crs
+        # The checked columns as resolve read them, before projection (see
+        # _LazyFrameRows.raw)
+        self.raw: Optional[Tuple[np.ndarray, np.ndarray]] = None
 
     @property
     def frame(self) -> Any:
@@ -880,15 +949,24 @@ class _LazyPolarsFrameCalls:
 
     @staticmethod
     def resolve(rows: _PendingRows) -> Any:
-        """The plan run for '__row' and the checked columns alone"""
-        return _collect(rows.plan.select(rows.row, *rows.guard))
+        """
+        The plan run for '__row' and the checked columns alone (kept, before
+        projection, for a source in another crs)
+        """
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        frame = _collect(rows.plan.select(rows.row, *rows.guard))
+        if rows.guard and rows.crs is not None:
+            x, y = (_coordinates(pl, frame.get_column(x))[0] for x in rows.guard)
+            rows.raw = x, y
+        return frame
 
     @staticmethod
     def resolved(rows: _PendingRows, n: int) -> _LazyFrameRows:
         """The data of the collection rows becomes once it has n known rows"""
         lon_field, lat_field = rows.guard or (None, None)
         return _LazyFrameRows(
-            rows.plan.drop(rows.row), n, rows.columns, lon_field, lat_field, rows.crs
+            rows.plan.drop(rows.row), n, rows.columns, lon_field, lat_field, rows.crs, raw=rows.raw
         )
 
     @staticmethod
@@ -908,27 +986,41 @@ def check_guard(
     Raise ValueError unless frame's columns guard (the source's own longitude
     and latitude, in crs), read as from_polars read them, are lons and lats
     """
-    if not guard:
-        return
+    if guard:
+        check_points(frame.get_column(guard[0]), frame.get_column(guard[1]), crs, lons, lats)
 
+
+def check_points(
+    lon: Any, lat: Any, crs: Optional[str], lons: np.ndarray, lats: np.ndarray
+) -> None:
+    """
+    Raise ValueError unless the Series lon and lat (the source's own
+    longitude and latitude, in crs), read as from_polars read them, are lons
+    and lats
+    """
     import polars as pl  # pylint: disable=import-outside-toplevel
 
-    same = len(frame) == len(lons)
+    same = len(lon) == len(lons)
     if same:
-        x, y = _points(pl, frame.get_column(guard[0]), frame.get_column(guard[1]), crs)
+        x, y = _points(pl, lon, lat, crs)
         same = (
             bool(np.isfinite(x).all() and np.isfinite(y).all())
             and _same_points(x, y, lons, lats)
         )
     if not same:
-        raise ValueError(
-            'The LazyFrame gave back different points, or the same points in '
-            'another order, from when the collection was read, so its rows '
-            'can no longer be matched to the points. A plan can return rows '
-            'in a different order on each run (unique, group_by or a join '
-            'without maintain_order, for instance) or its source may have '
-            'changed. Collect the frame, or keep its order, before reading it.'
-        )
+        raise _order_error()
+
+
+def _order_error() -> ValueError:
+    """The error for a plan whose rows are not the stored points, in order"""
+    return ValueError(
+        'The LazyFrame gave back different points, or the same points in '
+        'another order, from when the collection was read, so its rows '
+        'can no longer be matched to the points. A plan can return rows '
+        'in a different order on each run (unique, group_by or a join '
+        'without maintain_order, for instance) or its source may have '
+        'changed. Collect the frame, or keep its order, before reading it.'
+    )
 
 
 def _same_points(lons: np.ndarray, lats: np.ndarray, *stored: np.ndarray) -> bool:
@@ -1148,39 +1240,84 @@ def shapes_from_polars(
         raise TypeError(f'Expected a polars DataFrame or LazyFrame, not {type(df).__name__}')
 
     schema = df.collect_schema()
-    if 'geometry' in schema:
-        if schema['geometry'] == pl.Object:
+    original = df
+    names = schema.names()
+    # Each column geostructures writes, where a data column took its name
+    # (gs_<name>, see own_name)
+    geometry, kind, *z_m_names = (own_name(x, names) for x in ('geometry', 'geometry_type', 'z', 'm'))
+    lon_field, lat_field, time_start_field, time_end_field = (
+        own_name(x, names) for x in (lon_field, lat_field, time_start_field, time_end_field)
+    )
+    # geostructures' own form (to_polars(geometry_as='geostructures')) names
+    # each row's shape class, and has Z and M columns where its points did
+    typed = kind in names and _is_label(pl, schema[kind])
+    wkt = False
+    if geometry in names:
+        if schema[geometry] == pl.Object:
             if lazy:
                 # Only the values tell whether the column holds shapes
                 df, lazy = df.collect(), False
-            shapes = df.get_column('geometry').to_list()
+                original = df
+            shapes = df.get_column(geometry).to_list()
             if all(isinstance(x, BaseShape) for x in shapes):
                 return shapes
-        # Not shapes (e.g. the labels to_polars writes by default), so not a property either
-        df = df.drop('geometry')
-    names = [x for x in schema.names() if x != 'geometry']
+        # Text is the points' WKT (as to_polars(geometry_as='wkt') writes it)
+        # where the frame has no coordinate columns. Beside them, in
+        # geostructures' own form it is a property (a list-built collection's
+        # 'geometry'); anything else (e.g. the labels the notebook display
+        # shows) is not a property either
+        wkt = schema[geometry] == pl.String and not (lon_field in schema and lat_field in schema)
+        if wkt or not typed:
+            df = df.drop(geometry)
+            names = [x for x in names if x != geometry]
 
-    missing = [x for x in (lon_field, lat_field) if x not in names]
+    # z and m are the points' only after geometry_type: geostructures writes
+    # them there, and its data columns always come first
+    extra = [
+        (role, x) for role, x in zip(('z', 'm'), z_m_names)
+        if typed and x in names and names.index(x) > names.index(kind)
+    ]
+    if typed:
+        names.remove(kind)
+        df = df.drop(kind)
+
+    coordinate_fields = [] if wkt else [lon_field, lat_field]
+    missing = [x for x in coordinate_fields if x not in names]
     if missing:
         raise ValueError(
             f'Expected longitude and latitude columns {lon_field!r} and {lat_field!r} '
-            f'(or a geometry column of shapes); missing {", ".join(map(repr, missing))}'
+            f'(or a geometry column of shapes or WKT points); missing {", ".join(map(repr, missing))}'
         )
 
     store_fields = list(dict.fromkeys(
-        x for x in (lon_field, lat_field, time_start_field, time_end_field) if x in names
+        x for x in (*coordinate_fields, *[c for _, c in extra], time_start_field, time_end_field)
+        if x in names
     ))
+    read_fields = store_fields + ([geometry] if wkt else []) + ([kind] if typed else [])
     # A LazyFrame's plan is run here for the columns the stores hold, and
     # nothing else; the rest of its data stays in the plan
-    stores = _collect(df.select(store_fields)) if lazy else df
+    stores = _collect(original.select(read_fields)) if lazy else original
+    if typed:
+        _check_points(pl, stores.get_column(kind))
 
     series: Dict[str, Any] = {}
-    lons, lon_series = _coordinates(pl, stores.get_column(lon_field))
-    lats, lat_series = _coordinates(pl, stores.get_column(lat_field))
-    if not wgs84:
-        lons, lats = project_xy(lons, lats, crs, WGS84)
+    z_m: Dict[str, Optional[np.ndarray]] = {'z': None, 'm': None}
+    pattern = WKT_POINT
+    if wkt:
+        lons, lats, z_m['z'], z_m['m'], pattern = _wkt_points(pl, stores.get_column(geometry))
     else:
-        series.update({lon_field: lon_series, lat_field: lat_series})
+        lons, lon_series = _coordinates(pl, stores.get_column(lon_field))
+        lats, lat_series = _coordinates(pl, stores.get_column(lat_field))
+        if wgs84:
+            series.update({lon_field: lon_series, lat_field: lat_series})
+    raw = None
+    if not wgs84:
+        raw = lons, lats
+        lons, lats = project_xy(lons, lats, crs, WGS84)
+    for role, name in extra:
+        z_m[role], series[name] = _coordinates(pl, stores.get_column(name))
+        if series[name] is None and np.isnan(z_m[role]).any():  # type: ignore[arg-type]
+            raise ValueError(f'The {name!r} column has missing values; a point has {role.upper()} in every row or none')
 
     start = _time_endpoints(pl, stores, time_start_field)
     # One column for both endpoints is read once, so the store holds it once
@@ -1195,28 +1332,79 @@ def shapes_from_polars(
     data_columns = [x for x in names if x not in store_fields]
     rows: Union[_FrameRows, _LazyFrameRows]
     if lazy:
-        # The plan keeps the coordinate columns, under hidden names, for the
-        # row-order check
+        # The plan keeps the coordinate columns (as read from WKT, for that
+        # form), under hidden names, for the row-order check
         guard_lon, guard_lat = (_free(x, data_columns) for x in _GUARD)
-        plan = df.select(
-            *data_columns,
-            pl.col(lon_field).alias(guard_lon),
-            pl.col(lat_field).alias(guard_lat),
+        if wkt:
+            parts = pl.col(geometry).str.extract_groups(pattern).struct
+            guards = [parts.field(x).cast(pl.Float64, strict=False) for x in ('a', 'b')]
+        else:
+            guards = [pl.col(lon_field), pl.col(lat_field)]
+        plan = original.select(*data_columns, guards[0].alias(guard_lon), guards[1].alias(guard_lat))
+        rows = _LazyFrameRows(
+            plan, n, data_columns, guard_lon, guard_lat, crs,
+            source=(original, (guards[0], guards[1])), raw=raw,
         )
-        rows = _LazyFrameRows(plan, n, data_columns, guard_lon, guard_lat, crs)
     else:
         rows = _FrameRows(df.drop(store_fields), n)
 
-    columns = naive_columns(
-        {
-            'longitude': lon_field, 'latitude': lat_field,
-            'datetime_start': time_start_field, 'datetime_end': time_end_field,
-        },
-        _naive(pl, stores, time_start_field, time_end_field),
-    )
-    return LazyPoints(
+    roles = {
+        'longitude': lon_field, 'latitude': lat_field,
+        'datetime_start': time_start_field, 'datetime_end': time_end_field,
+        **dict(extra),
+    }
+    columns = naive_columns(roles, _naive(pl, stores, time_start_field, time_end_field))
+    points = LazyPoints(
         lons, lats, times, rows, columns, {k: v for k, v in series.items() if v is not None},
-        None if wgs84 else crs,
+        None if wgs84 else crs, z_m['z'], z_m['m'],
+    )
+    if isinstance(rows, _LazyFrameRows) and not wkt:
+        # The roles whose store holds its source column exactly (a coordinate
+        # not wrapped, a time with no missing value), for to_polars(lazy=True)
+        held = points._source.series or {}  # pylint: disable=protected-access
+        rows.give(original, {
+            role: column for role, column in roles.items() if held.get(column) is not None
+        })
+    return points
+
+
+def _is_label(pl: Any, dtype: Any) -> bool:
+    """Whether a geometry_type column's type can name shape classes: Enum, Categorical or String"""
+    return isinstance(dtype, (pl.Enum, pl.Categorical)) or dtype == pl.String
+
+
+def _check_points(pl: Any, column: Any) -> None:
+    """Raise ValueError unless every row of a geometry_type column is 'GeoPoint'"""
+    other = (column.cast(pl.String) != 'GeoPoint').fill_null(True)
+    if other.any():
+        row = int(other.arg_true()[0])
+        raise geometry_type_error(column.name, row, column[row])
+
+
+def _wkt_points(
+    pl: Any, column: Any
+) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], Optional[np.ndarray], str]:
+    """
+    The points a column of WKT text holds (see wkt_points), and the pattern
+    they were read with: as to_wkt writes a point without Z or M where every
+    row is that, else in full
+    """
+    parts = column.str.extract_groups(WKT_POINT_2D)
+
+    def _number(field: str) -> np.ndarray:
+        return parts.struct.field(field).cast(pl.Float64, strict=False).to_numpy()
+
+    a, b = _number('a'), _number('b')
+    if not (np.isnan(a).any() or np.isnan(b).any()):
+        none = np.full(len(a), np.nan)
+        tags = np.full(len(a), '', dtype=object)
+        return (*wkt_points(tags, a, b, none, none, column.__getitem__), WKT_POINT_2D)
+
+    parts = column.str.extract_groups(WKT_POINT)
+    tag = parts.struct.field('tag').str.to_uppercase().fill_null('').to_numpy()
+    return (
+        *wkt_points(tag, _number('a'), _number('b'), _number('c'), _number('d'), column.__getitem__),
+        WKT_POINT,
     )
 
 
@@ -1224,11 +1412,11 @@ def shapes_to_polars(
     shapes: Sequence[BaseShape],
     include_properties: Optional[List[str]] = None,
     lazy: bool = False,
-    geometry: str = 'label',
 ):
     """
-    Convert shapes to a Polars frame with one row per shape, in the order
-    given. See CollectionBase.to_polars.
+    The table the notebook display shows (see collection_to_html): one row
+    per shape, in the order given, a `geometry` column labelling each shape's
+    class, then the time columns and the properties. Not to_polars' output.
 
     Args:
         shapes:
@@ -1242,10 +1430,6 @@ def shapes_to_polars(
         lazy: (Default False)
             Return a polars.LazyFrame instead of a polars.DataFrame
 
-        geometry: (Default 'label')
-            'label' for a pl.Enum column reading e.g. '<GeoPoint>', or
-            'shape' for a pl.Object column holding the shapes themselves
-
     Returns:
         polars.DataFrame, or polars.LazyFrame if lazy is True
     """
@@ -1253,22 +1437,266 @@ def shapes_to_polars(
     import polars as pl
 
     names, rows = _names_and_properties(shapes)
-    if geometry == 'label':
-        labels = [f'<{name}>' for name in names]
-        geom = pl.Series('geometry', labels, dtype=pl.Enum(sorted(set(labels))))
-    elif geometry == 'shape':
-        # The one case that needs the shapes themselves
-        geom = pl.Series('geometry', list(shapes), dtype=pl.Object)
-    else:
-        raise ValueError(f"geometry must be 'label' or 'shape', not {geometry!r}")
+    labels = [f'<{name}>' for name in names]
+    geom = pl.Series('geometry', labels, dtype=pl.Enum(sorted(set(labels))))
 
     if include_properties is None:
         keys = _default_keys(rows)
     else:
-        # As in to_geopandas, the geometry column takes precedence over a property of the same name
+        # The geometry column takes precedence over a property of the same name
         keys = [key for key in include_properties if key != 'geometry']
 
     frame = pl.DataFrame(
         [geom] + [_column(pl, key, [row.get(key) for row in rows]) for key in keys]
     )
+    return frame.lazy() if lazy else frame
+
+
+def _enum(pl: Any) -> Any:
+    """geometry_type's type: an Enum over every shape class name"""
+    return pl.Enum(list(GEOMETRY_TYPES))
+
+
+def _with_missing(pl: Any, series: Any, has: Optional[np.ndarray]) -> Any:
+    """series, missing where has is False (adds a validity mask, copies nothing else)"""
+    if has is None:
+        return series
+    return pl.select(pl.when(pl.Series(has)).then(series).alias(series.name)).to_series()
+
+
+def _table_series(pl: Any, column: TableColumn, n: int) -> Any:
+    """One column geostructures writes, as a Series sharing the store's memory where it can"""
+    if column.kind == 'type':
+        return pl.repeat(column.values, n, dtype=_enum(pl), eager=True).alias(column.name)
+    if column.kind == 'text':
+        return pl.Series(column.name, column.values, dtype=pl.String)
+    if column.kind == 'time':
+        return _PolarsFrameCalls._series(pl, column)  # pylint: disable=protected-access
+    return _with_missing(pl, pl.Series(column.name, column.values), column.has)
+
+
+def _data_column(pl: Any, name: str, values: List[Any]) -> Any:
+    """A property column; values Polars cannot hold in one type become pl.Object"""
+    try:
+        return pl.Series(name, values)
+    except (TypeError, ValueError, OverflowError):
+        return pl.Series(name, values, dtype=pl.Object)
+
+
+def _pandas_column(pl: Any, name: str, column: Any) -> Any:
+    """
+    A pandas column as a Polars Series, through numpy (no pyarrow): numbers and
+    booleans as their arrays, datetimes by their microseconds, anything else
+    from its values, missing ones as None
+    """
+    dtype = column.dtype
+    if str(dtype).startswith('datetime64'):
+        if column.dt.unit != 'us':
+            column = column.dt.as_unit('us')
+        tz = column.dt.tz
+        series = pl.Series(name, column.array.asi8).cast(
+            pl.Datetime('us', None if tz is None else str(tz))
+        )
+        return _with_missing(pl, series, column.notna().to_numpy() if column.hasnans else None)
+    if isinstance(dtype, np.dtype) and dtype.kind in 'biuf':
+        return pl.Series(name, column.to_numpy())
+    values = column.tolist()
+    for i in np.flatnonzero(column.isna().to_numpy()).tolist():
+        values[i] = None
+    return _data_column(pl, name, values)
+
+
+def _pyarrow() -> bool:
+    """Whether pyarrow can be imported, for the tools' own conversions"""
+    return importlib.util.find_spec('pyarrow') is not None
+
+
+def _from_pandas(pl: Any, frame: Any, names: List[str]) -> Dict[str, Any]:
+    """
+    The columns names of a pandas frame as Polars Series: the tools' own
+    conversion where pyarrow is installed, column by column through numpy
+    where it is not
+    """
+    if not _pyarrow():
+        return {x: _pandas_column(pl, x, frame[x]) for x in names}
+    try:
+        converted = pl.from_pandas(frame[names]) if names else pl.DataFrame()
+        return {x: converted.get_column(x) for x in names}
+    except (TypeError, ValueError):
+        # A column pyarrow cannot convert (an object column of mixed types,
+        # for instance) goes through numpy, as without pyarrow
+        return {x: _from_pandas_column(pl, x, frame[x]) for x in names}
+
+
+def _from_pandas_column(pl: Any, name: str, column: Any) -> Any:
+    """One pandas column as a Polars Series: the tools' own conversion, else through numpy"""
+    try:
+        return pl.from_pandas(column.to_frame(name)).get_column(name)
+    except (TypeError, ValueError):
+        return _pandas_column(pl, name, column)
+
+
+def _sliced(pl: Any, first: Any, columns: List[Any]) -> List[Any]:
+    """columns cut into the chunks first has, so Polars need not bring the frame into one chunk"""
+    if first is None or first.n_chunks() < 2:
+        return columns
+    lengths = [len(x) for x in first.get_chunks()]
+    offsets = np.cumsum([0] + lengths[:-1]).tolist()
+    return [
+        pl.concat([x.slice(o, k) for o, k in zip(offsets, lengths)], rechunk=False)
+        for x in columns
+    ]
+
+
+def _eager_table(pl: Any, table: Table, data: Dict[str, Any], n: int) -> Any:
+    """The table as a DataFrame: data's Series (as they are), then geostructures' columns"""
+    columns = [
+        pl.repeat(None, n, eager=True).alias(x) if x in table.missing else data[x]
+        for x in table.data
+    ]
+    added = [_table_series(pl, x, n) for x in table.columns]
+    first = next((x for x in columns if x.name not in table.missing), None)
+    return pl.DataFrame(columns + _sliced(pl, first, added))
+
+
+def _plan_columns(pl: Any, table: Table, given: Optional[Dict[str, str]] = None) -> List[Any]:
+    """
+    The output's columns as expressions on a plan holding the data and the
+    columns geostructures writes (by their names, or by the source's own
+    columns given maps each role to)
+    """
+    exprs = [pl.lit(None).alias(x) if x in table.missing else pl.col(x) for x in table.data]
+    for column in table.columns:
+        if column.kind == 'type':
+            exprs.append(pl.lit(column.values, dtype=_enum(pl)).alias(column.name))
+            continue
+        if given is None:
+            exprs.append(pl.col(column.name))
+            continue
+        expr = pl.col(given[table.role[column.name]])
+        if column.kind == 'time':
+            expr = expr.dt.cast_time_unit('us')
+            if column.zone is not None:
+                expr = expr.dt.convert_time_zone(column.zone)
+        else:
+            expr = expr.cast(pl.Float64)
+        exprs.append(expr.alias(column.name))
+    return exprs
+
+
+def _checked(  # pylint: disable=unused-argument
+    parts: List[Any], expected: Tuple[np.ndarray, np.ndarray], wrap: bool, stored: Any,
+    return_dtype: Any = None,
+) -> Any:
+    """
+    stored (the stores, as one struct Series), once the plan's longitude and
+    latitude parts are checked to be expected: the stored points, after
+    wrapping the parts as from_polars does (wrap), or a source's own x and y
+    in another crs, as they are. Polars runs this on its own threads, so it
+    uses numpy alone (no pyproj); return_dtype is the keyword Polars passes
+    """
+    import polars as pl  # pylint: disable=import-outside-toplevel
+
+    x, y = (_coordinates(pl, part)[0] for part in parts)
+    same = len(x) == len(expected[0])
+    if same and wrap:
+        same = bool(np.isfinite(x).all() and np.isfinite(y).all()) and _same_points(x, y, *expected)
+    elif same:
+        same = bool(np.array_equal(x, expected[0]) and np.array_equal(y, expected[1]))
+    if not same:
+        raise _order_error()
+    return stored
+
+
+def _lazy_table(pl: Any, table: Table, wgs84: bool) -> Any:
+    """
+    The table as a LazyFrame, from a collection holding one: the plan as
+    from_polars was given it, renamed, where every column geostructures
+    writes is a source column as it was (no crs, no WKT, nothing converted
+    on the way in, and no subset); after frame calls whose rows are not yet
+    known, their plan with the columns taken by '__row' inside it; otherwise
+    the data's plan with the stores added inside it, by a function that
+    checks the plan's rows are the stored points in order first (one with
+    nothing to check, made from a DataFrame, has them added beside it)
+    """
+    source = table.source
+    assert source is not None
+    rows: Any = source.properties
+    written = [x for x in table.columns if x.kind != 'type']
+    if table.pending:
+        plan = rows.frame_calls.lend(rows.plan, rows.row, written)
+        return plan.select(_plan_columns(pl, table))
+
+    given = rows.given
+    if wgs84 and given is not None and all(table.role[x.name] in given[1] for x in written):
+        return given[0].select(_plan_columns(pl, table, given[1]))
+    n = len(source.geometries)
+    series = [_table_series(pl, x, n) for x in written]
+    base, guard = rows.source
+    if guard is None or not series:
+        # A plan made from a DataFrame (no other order to give), or nothing
+        # stored to add beside it
+        plan = rows.frame.with_columns(series)
+        return plan.select(_plan_columns(pl, table))
+
+    # The stores are added inside the plan, by a function that first checks
+    # the plan's points, as from_polars read them, are the stored ones in
+    # order: a plan that gives its rows back in another order on this run
+    # raises ValueError (as collecting the collection would) rather than
+    # pairing a row with another row's point. Everything the check needs is
+    # worked out here, on this thread (the crs read; for a source in another
+    # crs, its own x and y, kept when it was read)
+    points = source.geometries
+    wrap = is_wgs84(rows.crs)
+    expected = (points.longitudes, points.latitudes) if wrap else rows.raw
+    assert expected is not None
+    stored = pl.DataFrame(series).to_struct(series[0].name)
+    checked = functools.partial(_checked, expected=expected, wrap=wrap, stored=stored)
+    added = pl.map_batches(list(guard), checked, return_dtype=stored.dtype).alias(stored.name)
+    present = [x for x in table.data if x not in table.missing]
+    plan = base.select(*present, added).unnest(stored.name)
+    return plan.select(_plan_columns(pl, table))
+
+
+def table_to_polars(  # pylint: disable=too-many-arguments
+    fc: Any,
+    include_properties: Optional[List[str]],
+    lazy: bool,
+    return_geometry: bool,
+    geometry_as: str,
+    crs: Optional[str],
+    stacklevel: int = 3,
+) -> Any:
+    """See CollectionBase.to_polars. stacklevel counts the frames to the user's call from here"""
+    import_optional('polars')
+    import polars as pl
+
+    check_geometry_as(geometry_as, GEOMETRY_AS, 'to_polars')
+    table = make_table(fc, include_properties, return_geometry, geometry_as, crs, stacklevel)
+    source = table.source
+    if source is None:
+        assert table.rows is not None and table.n is not None
+        data = {
+            x: _data_column(pl, x, [row.get(x) for row in table.rows])
+            for x in table.data if x not in table.missing
+        }
+        frame = _eager_table(pl, table, data, table.n)
+        return frame.lazy() if lazy else frame
+
+    rows: Any = source.properties
+    present = [x for x in table.data if x not in table.missing]
+    if isinstance(rows, (_LazyFrameRows, _PendingRows)):
+        if lazy or table.pending:
+            plan = _lazy_table(pl, table, is_wgs84(crs))
+            return plan if lazy else _collect(plan)
+        held = rows.collect()  # type: ignore[union-attr]
+        data = {x: held.get_column(x) for x in present}
+    elif isinstance(rows, _FrameRows):
+        held = rows.frame
+        data = {x: held.get_column(x) for x in present}
+    else:
+        # Another tool's frame (pandas)
+        data = _from_pandas(pl, rows.frame, present)
+    assert table.n is not None
+    frame = _eager_table(pl, table, data, table.n)
     return frame.lazy() if lazy else frame

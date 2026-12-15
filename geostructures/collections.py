@@ -34,8 +34,8 @@ from geostructures._frame_in_place import (
     frame_added, frame_clear, frame_delete, frame_extend, frame_insert, frame_pop, frame_set,
 )
 from geostructures._geometry import convex_hull
-from geostructures._pandas_io import shapes_from_pandas
-from geostructures._polars_io import collection_to_html, shapes_from_polars, shapes_to_polars
+from geostructures._pandas_io import shapes_from_pandas, table_to_pandas
+from geostructures._polars_io import collection_to_html, shapes_from_polars, table_to_polars
 from geostructures._shapely_io import LazyPoints, LazyShapes, as_geometry_array, shapes_to_shapely
 from geostructures.geodesic import distance_meters
 from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
@@ -766,11 +766,22 @@ class CollectionBase:
         is a GeoPoint at its longitude and latitude, with start and end times
         read from their columns and every other column stored as a property
         (the frame's index is not read). A 'geometry' column holding shapes
-        gives those shapes, as they are; any other 'geometry' column is
-        dropped. The points are created as they're accessed (see
-        CollectionBase); neither geopandas nor Shapely is needed to read them.
-        A collection of points read this way takes pandas' own methods (see
-        __getattr__).
+        gives those shapes, as they are; any other 'geometry' column is a
+        property beside a geometry_type column, and dropped otherwise. The
+        points are created as they're accessed (see CollectionBase); neither
+        geopandas nor Shapely is needed to read them. A collection of points
+        read this way takes pandas' own methods (see __getattr__).
+
+        It reads back what to_pandas (or to_polars, converted) writes. A geometry_type column (as
+        geostructures writes it: Enum, Categorical or text, every row
+        'GeoPoint' in this version) is not a property, and z and m columns
+        after it are the points' Z and M (before it they are data); a text geometry_type column of the
+        frame's own raises ValueError, so rename or drop it to keep it as
+        data. A 'geometry' column of WKT points, where the frame has no
+        longitude and latitude columns, gives the points. A gs_<name> column
+        beside a column <name> (a column geostructures wrote under another
+        name because a data column had its own) is read as geostructures'
+        <name>.
 
         The longitude, latitude and time columns are held without a copy
         where their type allows (float64 coordinates, microsecond datetimes
@@ -824,13 +835,26 @@ class CollectionBase:
     ):
         """
         Creates a Track or FeatureCollection from a Polars frame. A 'geometry'
-        column holding shapes (as written by to_polars(geometry='shape'))
-        gives those shapes, as they are. Otherwise each row is a GeoPoint at
-        its longitude and latitude, with start and end times read from their
-        columns and every other column stored as a property; the points are
-        created as they're accessed (see CollectionBase), and Shapely is not
-        needed until they are exported to it. A collection of points read
-        this way takes Polars' own methods (see __getattr__).
+        column holding shapes (a pl.Object column of geostructures shapes)
+        gives those shapes, as they are; any other 'geometry' column is a
+        property beside a geometry_type column, and dropped otherwise.
+        Otherwise each row is a GeoPoint at its longitude and latitude, with
+        start and end times read from their columns and every other column
+        stored as a property; the points are created as they're accessed
+        (see CollectionBase), and Shapely is not needed until they are
+        exported to it. A collection of points read this way takes Polars'
+        own methods (see __getattr__).
+
+        It reads back what to_polars (either geometry_as) writes. A geometry_type column (as
+        geostructures writes it: Enum, Categorical or text, every row
+        'GeoPoint' in this version) is not a property, and z and m columns
+        after it are the points' Z and M (before it they are data); a text geometry_type column of the
+        frame's own raises ValueError, so rename or drop it to keep it as
+        data. A 'geometry' column of WKT points, where the frame has no
+        longitude and latitude columns, gives the points. A gs_<name> column
+        beside a column <name> (a column geostructures wrote under another
+        name because a data column had its own) is read as geostructures'
+        <name>.
 
         Args:
             df:
@@ -1094,33 +1118,103 @@ class CollectionBase:
             crs='EPSG:4326' if wgs84 else crs,
         )
 
+    def to_pandas(
+        self,
+        include_properties: Optional[List[str]] = None,
+        return_geometry: bool = True,
+        geometry_as: str = 'wkt',
+        crs: Optional[str] = None,
+    ):
+        """
+        Convert the collection to a pandas DataFrame, one row per shape, with
+        columns in this order: the data columns; the start and end times, when
+        any shape has one; a 'geometry' column of each shape's to_wkt() text.
+        Needs only pandas (geostructures[pandas]).
+
+        Columns are named as to_polars names them. A collection read from a
+        pandas frame gives that frame's own data columns back, sharing their
+        memory (copied under pandas 2 without copy-on-write, where a change
+        to the output would otherwise change the frame), with its index.
+
+        Args:
+            include_properties: (Optional)
+                The data columns to include, in order. Defaults to all of
+                them. A name the collection has no column for is written as
+                missing values.
+
+            return_geometry: (Default True)
+                Whether to write the geometry column
+
+            geometry_as: (Default 'wkt')
+                'wkt', the only form pandas gets: geostructures' own form
+                writes each shape's coordinates as columns, which pandas
+                cannot hold for lines and polygons.
+
+            crs: (Optional)
+                The CRS to project the WKT to, e.g. 'EPSG:3857'. Defaults to
+                None, meaning WGS84.
+
+        Returns:
+            pandas.DataFrame
+        """
+        return table_to_pandas(self, include_properties, return_geometry, geometry_as, crs)
+
     def to_polars(
         self,
         include_properties: Optional[List[str]] = None,
         lazy: bool = False,
-        geometry: str = 'label',
+        return_geometry: bool = True,
+        geometry_as: str = 'geostructures',
+        crs: Optional[str] = None,
     ):
         """
-        Convert the collection to a Polars frame: one row per shape, a
-        `geometry` column, then time and properties as columns.
+        Convert the collection to a Polars frame, one row per shape, with
+        columns in this order: the data columns; the start and end times, when
+        any shape has one; the geometry.
+
+        The time columns take the names the source gave them (one column,
+        written once, where one source column held both), or datetime_start
+        and datetime_end. A collection read from a Polars frame gives that
+        frame's own data columns back, not rebuilt, so that
+        from_polars(df).to_polars().select(df.columns) equals df.
 
         Args:
             include_properties: (Optional)
-                The property keys to include as columns, in order. Defaults
-                to all properties present on any shape.
+                The data columns to include, in order. Defaults to all of
+                them. A name the collection has no column for is written as
+                missing values.
 
             lazy: (Default False)
-                Return a polars.LazyFrame instead of a polars.DataFrame
+                Return a polars.LazyFrame instead of a polars.DataFrame. For
+                a collection holding a LazyFrame nothing is run. Where the
+                plan is not the source's own, the stored points are added
+                inside it after a check that its rows are the collection's,
+                in order: a plan that gives its rows back in another order
+                on a later run raises ValueError when collected.
 
-            geometry: (Default 'label')
-                'label' for a column reading e.g. '<GeoPoint>', or 'shape'
-                for a column holding the shapes themselves. 'shape' creates
-                every shape of a lazily read collection (see CollectionBase).
+            return_geometry: (Default True)
+                Whether to write the geometry columns
+
+            geometry_as: (Default 'geostructures')
+                'geostructures' for geostructures' own columns: geometry_type
+                (a pl.Enum naming each shape's class), then the coordinates,
+                longitude and latitude under the source's names (z and m
+                where the points have them). Points only in this version: a
+                collection holding other shapes raises ValueError. 'wkt' for
+                one 'geometry' column of each shape's to_wkt() text.
+
+            crs: (Optional)
+                The CRS to project the coordinates (or the WKT) to, e.g.
+                'EPSG:3857'. Defaults to None, meaning WGS84.
+
+        A column geostructures writes whose name a data column already has is
+        written as gs_<name>, with a ColumnRenamedWarning. from_polars reads
+        either geometry form back.
 
         Returns:
             polars.DataFrame, or polars.LazyFrame if lazy is True
         """
-        return shapes_to_polars(self._shapes, include_properties, lazy, geometry)
+        return table_to_polars(self, include_properties, lazy, return_geometry, geometry_as, crs)
 
     def to_ragged_array(self, include_z: Optional[bool] = None):
         """
