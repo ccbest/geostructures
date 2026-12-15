@@ -6,7 +6,6 @@ __all__ = ['shapes_from_pandas', 'table_to_pandas']
 
 import contextlib
 from datetime import datetime, timezone
-import importlib.util
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -786,13 +785,30 @@ def _time_series(pd: Any, column: TableColumn, index: Any) -> Any:
     return series
 
 
+def _polars_times(pd: Any, column: Any, index: Any) -> Any:
+    """A Polars Datetime column as a pandas one, through numpy, in its unit and zone, NaT where missing"""
+    unit, zone = column.dtype.time_unit, column.dtype.time_zone
+    values = column.to_physical().fill_null(0).to_numpy().view(f'datetime64[{unit}]')
+    series = pd.Series(values, index=index, name=column.name)
+    if zone is not None:
+        series = series.dt.tz_localize('UTC')
+        if zone != 'UTC':
+            series = series.dt.tz_convert(zone)
+    if column.null_count():
+        series = series.where(column.is_not_null().to_numpy())
+    return series
+
+
 def _polars_series(pd: Any, column: Any, index: Any) -> Any:
     """
     A Polars Series as a pandas one, through numpy (no pyarrow), with the
-    types pyarrow's conversion gives: a datetime by its microseconds, in its
-    zone; a date in milliseconds; an Enum or Categorical as a category (an
-    Enum's categories, or a Categorical's values in the order first seen);
-    anything else as its to_numpy() gives it
+    types pyarrow's conversion gives: a datetime in its unit and zone; a date
+    in milliseconds; an Enum or Categorical as a category (an Enum's
+    categories, ordered, or a Categorical's values in the order first seen); integers
+    with a missing value as float64; Null as object holding None. Where
+    pyarrow cannot convert (Int128, UInt128) the values are kept as Python ints
+    in an object column; a Struct is an object column of dicts. Anything else
+    as its to_numpy() gives it.
     """
     import polars as pl  # pylint: disable=import-outside-toplevel
 
@@ -802,18 +818,20 @@ def _polars_series(pd: Any, column: Any, index: Any) -> Any:
             dtype.categories if isinstance(dtype, pl.Enum)
             else column.drop_nulls().unique(maintain_order=True).cast(pl.String)
         )
-        values = pd.Categorical(column.cast(pl.String).to_numpy(), categories=categories.to_list())
+        values = pd.Categorical(
+            column.cast(pl.String).to_numpy(),
+            categories=categories.to_list(),
+            ordered=isinstance(dtype, pl.Enum),
+        )
         return pd.Series(values, index=index, name=column.name)
     if dtype == pl.Date:
         return pd.Series(column.to_numpy().astype('datetime64[ms]'), index=index, name=column.name)
-    if getattr(dtype, 'time_unit', None) is not None and hasattr(dtype, 'time_zone'):
-        micros = column.dt.cast_time_unit('us').to_physical()
-        has = None if not column.null_count() else column.is_not_null().to_numpy()
-        return _time_series(
-            pd,
-            TableColumn(column.name, 'time', micros.fill_null(0).to_numpy(), has, dtype.time_zone),
-            index,
-        )
+    if isinstance(dtype, pl.Datetime):
+        return _polars_times(pd, column, index)
+    if dtype in (pl.Int128, pl.UInt128, pl.Null) or isinstance(dtype, pl.Struct):
+        return pd.Series(column.to_list(), index=index, name=column.name, dtype=object)
+    if dtype.is_integer() and column.null_count():
+        return pd.Series(column.cast(pl.Float64).to_numpy(), index=index, name=column.name)
     return pd.Series(column.to_numpy(), index=index, name=column.name)
 
 
@@ -822,7 +840,9 @@ def _from_polars(pd: Any, frame: Any) -> Any:
     A Polars DataFrame as a pandas one: the tools' own conversion where pyarrow
     is installed, column by column through numpy where it is not
     """
-    if importlib.util.find_spec('pyarrow') is not None:
+    from geostructures import _polars_io  # pylint: disable=import-outside-toplevel
+
+    if _polars_io._pyarrow():  # pylint: disable=protected-access
         return frame.to_pandas()
     index = pd.RangeIndex(frame.height)
     if not frame.width:

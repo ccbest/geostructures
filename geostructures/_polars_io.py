@@ -18,6 +18,7 @@ import numpy as np
 from geostructures._base import BaseShape
 from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._frame_calls import naive_columns
+from geostructures._light_frames import polars_values
 from geostructures._shapely_io import LazyPoints, LazyShapes, stored_coordinates
 from geostructures._tables_out import (
     GEOMETRY_AS, GEOMETRY_TYPES, WKT_POINT, WKT_POINT_2D, Table, TableColumn, check_geometry_as,
@@ -1554,27 +1555,83 @@ def _data_column(pl: Any, name: str, values: List[Any]) -> Any:
         return pl.Series(name, values, dtype=pl.Object)
 
 
+def _pandas_times(pl: Any, name: str, column: Any) -> Any:
+    """
+    A pandas datetime or timedelta column as a Polars Series, through numpy,
+    in its unit (seconds become milliseconds, as pyarrow makes them)
+    """
+    if column.dt.unit == 's':
+        column = column.dt.as_unit('ms')
+    unit = column.dt.unit
+    if str(column.dtype).startswith('timedelta64'):
+        dtype = pl.Duration(unit)
+    else:
+        tz = column.dt.tz
+        dtype = pl.Datetime(unit, None if tz is None else str(tz))
+    series = pl.Series(name, column.array.asi8).cast(dtype)
+    return _with_missing(pl, series, column.notna().to_numpy() if column.hasnans else None)
+
+
+def _pandas_objects(pl: Any, name: str, values: List[Any]) -> Any:
+    """
+    An object column's values (None where missing) as a Polars Series, typed as
+    pyarrow types them where it can: only missing values as String, ints with
+    floats as Float64 (where every int is exact as a float), dicts as one
+    Struct holding every key (pl.Object where Polars would change a value)
+    """
+    kinds = {type(x) for x in values}
+    kinds.discard(type(None))
+    if not kinds:
+        return pl.Series(name, values, dtype=pl.String)
+    exact = kinds == {int, float} and all(abs(x) <= 2 ** 53 for x in values if isinstance(x, int))
+    if exact:
+        return pl.Series(name, values, dtype=pl.Float64, strict=False)
+    if kinds == {dict}:
+        keys = dict.fromkeys(key for x in values if x is not None for key in x)
+        padded = [None if x is None else {key: x.get(key) for key in keys} for x in values]
+        with contextlib.suppress(Exception):
+            series = pl.Series(name, padded)
+            if series.to_list() == padded:
+                return series
+        return pl.Series(name, values, dtype=pl.Object)
+    return _data_column(pl, name, values)
+
+
 def _pandas_column(pl: Any, name: str, column: Any) -> Any:
     """
-    A pandas column as a Polars Series, through numpy (no pyarrow): numbers and
-    booleans as their arrays, datetimes by their microseconds, anything else
-    from its values, missing ones as None
+    A pandas column as a Polars Series, through numpy (no pyarrow), with the
+    types pyarrow's conversion gives: numbers and booleans as their arrays (a
+    float NaN missing; a nullable number in its own width), datetimes and
+    timedeltas in their unit, a category of strings as Categorical, anything
+    else from its values, missing ones as None. Where it differs from pyarrow:
+    a category of other values, or of none, is converted from its values; a
+    period or interval column is pl.Object of its values (pyarrow: the
+    period's integers; a Struct of the interval's ends); a Decimal column is
+    Decimal with Polars' default precision (pyarrow infers it from the
+    values); nested dicts of different shapes are pl.Object; a column pyarrow
+    refuses (ints and strings, ints too large) keeps every value
     """
     dtype = column.dtype
-    if str(dtype).startswith('datetime64'):
-        if column.dt.unit != 'us':
-            column = column.dt.as_unit('us')
-        tz = column.dt.tz
-        series = pl.Series(name, column.array.asi8).cast(
-            pl.Datetime('us', None if tz is None else str(tz))
-        )
-        return _with_missing(pl, series, column.notna().to_numpy() if column.hasnans else None)
+    if str(dtype).startswith(('datetime64', 'timedelta64')):
+        return _pandas_times(pl, name, column)
     if isinstance(dtype, np.dtype) and dtype.kind in 'biuf':
-        return pl.Series(name, column.to_numpy())
+        return pl.Series(name, column.to_numpy(), nan_to_null=True)
+    width = getattr(dtype, 'numpy_dtype', None)
+    if isinstance(width, np.dtype) and width.kind in 'biuf':
+        # A nullable number (Int8, UInt32, Float32, boolean): its own width, null where missing
+        values = column.to_numpy(dtype=width, na_value=width.type(0))
+        missing = column.isna().to_numpy()
+        return _with_missing(pl, pl.Series(name, values, nan_to_null=True), ~missing if missing.any() else None)
+    if str(dtype) == 'category' and len(dtype.categories) and all(isinstance(x, str) for x in dtype.categories):
+        # The categories, then each row's by its code (-1 where missing)
+        codes = column.cat.codes.to_numpy()
+        categories = pl.Series(name, list(dtype.categories), dtype=pl.Categorical)
+        has = codes >= 0
+        return _with_missing(pl, categories.gather(np.where(has, codes, 0)), None if has.all() else has)
     values = column.tolist()
     for i in np.flatnonzero(column.isna().to_numpy()).tolist():
         values[i] = None
-    return _data_column(pl, name, values)
+    return _pandas_objects(pl, name, values)
 
 
 def _pyarrow() -> bool:
@@ -1798,8 +1855,9 @@ def table_to_polars(  # pylint: disable=too-many-arguments
     source = table.source
     if source is None:
         assert table.rows is not None and table.n is not None
+        # A typed column only where every value stays equal in that type
         data = {
-            x: _data_column(pl, x, [row.get(x) for row in table.rows])
+            x: polars_values(pl, x, [row.get(x) for row in table.rows])
             for x in table.data if x not in table.missing
         }
         frame = _eager_table(pl, table, data, table.n)

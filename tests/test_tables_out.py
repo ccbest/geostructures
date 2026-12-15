@@ -675,8 +675,9 @@ def test_pandas_to_polars_column_by_column(monkeypatch):
     out = _polars_io._from_pandas(pl, df, list(df.columns))
     assert out['f'].to_list()[0] == 1.0 and out['i'].to_list() == [1, 2]
     assert out['n'].to_list() == [1, None] and out['s'].to_list() == ['a', None]
-    assert out['tz'].dtype == pl.Datetime('us', 'Europe/Paris') and out['tz'].to_list()[1] is None
-    assert out['ns'].dtype == pl.Datetime('us') and out['mixed'].dtype == pl.Object
+    assert out['tz'].dtype == pl.Datetime(df['tz'].dt.unit, 'Europe/Paris') and out['tz'].to_list()[1] is None
+    # In its own unit, as pyarrow keeps it
+    assert out['ns'].dtype == pl.Datetime('ns') and out['mixed'].dtype == pl.Object
     assert out['us'].to_list() == out['ns'].to_list()
 
     fc = FeatureCollection.from_pandas(_pandas(_frame()), **FIELDS)
@@ -712,7 +713,7 @@ def test_the_tools_own_conversions_with_pyarrow(monkeypatch):
     assert out['mixed'].dtype == pl.Object and out['mixed'].to_list()[:2] == [1, 'x']
     assert out['name'].to_list() == _frame()['name'].to_list()
 
-    monkeypatch.setattr(_pandas_io.importlib.util, 'find_spec', lambda name: object())
+    monkeypatch.setattr(_polars_io, '_pyarrow', lambda: True)
     monkeypatch.setattr(pl.DataFrame, 'to_pandas', lambda self: calls.append('to_pandas') or pd.DataFrame({'x': [1]}))
     assert _read(_frame()).to_pandas().columns.tolist() == ['x']
     assert calls[-1] == 'to_pandas'

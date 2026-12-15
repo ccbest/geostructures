@@ -394,8 +394,17 @@ to [Semantic Versioning](https://semver.org/).
   own), so round trips don't add another prefix each time. The output never shows the `__row` column frame calls use.
   The `geometry` keyword of earlier development versions (`'label'`, or
   `'shape'` for a column of the shapes themselves) is gone: it was never
-  released. A property whose values have different types across shapes becomes
-  a `pl.Object` column. Requires the `polars` extra
+  released. For a collection built from shapes, a property becomes a typed
+  column only when every value stays equal in that type, and a `pl.Object`
+  column otherwise: ints mixed with floats become `Float64` (unless an int is
+  beyond 2**53), datetimes in several time zones become one UTC `Datetime`
+  column (the same instants), and ints mixed with strings, or dicts with
+  different keys, become `pl.Object` rather than being changed to fit one
+  type. A shape that lacks a property has a null there. A collection read by
+  `from_pandas` converts column by column without pyarrow, giving the types
+  and values pyarrow's own conversion gives (a float NaN as null, a category
+  of strings as `Categorical`, datetimes in their own unit); where pyarrow is
+  installed its own conversion is used. Requires the `polars` extra
   (`pip install geostructures[polars]`).
 - **`collection.to_pandas(include_properties, return_geometry, geometry_as,
   crs)`** converts a collection to a pandas `DataFrame`, with `to_polars`'
@@ -408,7 +417,8 @@ to [Semantic Versioning](https://semver.org/).
   frame or the collection. Needs pandas only (`geostructures[pandas]`); a
   collection holding a Polars frame converts column by column, without
   pyarrow (giving the types pyarrow would: a `Categorical` or `Enum` as a
-  pandas category, a `Date` as `datetime64[ms]`), or with pyarrow's own
+  pandas category, a `Date` as `datetime64[ms]`, datetimes in their own unit,
+  an integer column with a missing value as `float64`), or with pyarrow's own
   conversion where it is installed.
 - **Collections display as a table in notebooks.** A `FeatureCollection` or
   `Track` on a line by itself shows a header, such as

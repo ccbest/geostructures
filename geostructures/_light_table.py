@@ -66,6 +66,29 @@ def _column(values: List[Any]) -> Tuple[np.ndarray, Optional[np.ndarray], bool]:
     return np.fromiter(filled, dtype=object, count=n), mask, False
 
 
+def _fast_column(values: List[Any]) -> Tuple[np.ndarray, Optional[np.ndarray], bool]:
+    """
+    As _column, faster: a column of one Python type with no missing value
+    (float, str, bool, or int within int64) is made in one numpy call; every
+    other column goes to _column
+    """
+    kinds = set(map(type, values))
+    if len(kinds) == 1:
+        kind = kinds.pop()
+        if kind is float:
+            return np.array(values, dtype=np.float64), None, False
+        if kind is str:
+            return np.array(values, dtype=_STRING), None, False
+        if kind is bool:
+            return np.array(values, dtype=bool), None, False
+        if kind is int:
+            try:
+                return np.array(values, dtype=np.int64), None, False
+            except OverflowError:
+                pass
+    return _column(values)
+
+
 class LightTable(Sequence[Dict]):
     """
     The data of a collection held as one numpy array per column (see the
@@ -132,14 +155,15 @@ class LightTable(Sequence[Dict]):
         """
         rows = list(rows)
         for row in rows:
-            if not isinstance(row, Mapping):
+            if type(row) is not dict and not isinstance(row, Mapping):  # pylint: disable=unidiomatic-typecheck
                 raise TypeError(f'Expected each row to be a mapping, not {type(row).__name__}')
 
         columns: Dict[str, np.ndarray] = {}
         present: Dict[str, np.ndarray] = {}
         nan_is_none = set()
+        missing = _MISSING
         for name in dict.fromkeys(key for row in rows for key in row):
-            values, mask, nan_none = _column([row.get(name, _MISSING) for row in rows])
+            values, mask, nan_none = _fast_column([row.get(name, missing) for row in rows])
             columns[name] = values
             if mask is not None:
                 present[name] = mask
