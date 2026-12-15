@@ -254,7 +254,7 @@ def test_subsets_take_every_part(held):
 
     chained = fcol.filter_by_dt(WINDOW).filter_by_intersection(BOX)[1:]
     held_parts = chained._shapes
-    assert held_parts._rows is None and len(held_parts._source.geometries[0]) == len(chained)
+    assert held_parts._rows is None and len(held_parts._source.geometries.longitudes) == len(chained)
     assert len(held_parts._source.times) == len(chained)
     assert len(held_parts._source.properties) == len(chained)
     assert isinstance(held_parts._source.properties, _PandasRows)
@@ -264,7 +264,7 @@ def test_subsets_take_every_part(held):
     # The filters read the subset's own stores, without copying them
     is_point, lons, lats = chained._columns._points
     assert is_point.all()
-    assert lons is held_parts._source.geometries[0] and lats is held_parts._source.geometries[1]
+    assert lons is held_parts._source.geometries.longitudes and lats is held_parts._source.geometries.latitudes
     assert chained._columns._times[0] is held_parts._source.times.starts
 
     _matched(fcol[::-1])
@@ -297,8 +297,8 @@ def test_stores_are_views_of_the_frame(held):
     source = fcol._shapes._source
 
     # Two longitudes are outside Coordinate's range, so both coordinates are copies
-    assert not np.shares_memory(source.geometries[0], frame['longitude'].to_numpy())
-    assert not np.shares_memory(source.geometries[1], frame['latitude'].to_numpy())
+    assert not np.shares_memory(source.geometries.longitudes, frame['longitude'].to_numpy())
+    assert not np.shares_memory(source.geometries.latitudes, frame['latitude'].to_numpy())
     assert np.shares_memory(source.times.starts, frame['datetime_start'].array.asi8)
     assert np.shares_memory(source.times.ends, frame['datetime_end'].array.asi8)
     assert set(source.series) == {'datetime_start', 'datetime_end'}
@@ -311,8 +311,8 @@ def test_stores_are_views_of_the_frame(held):
 
     in_range = frame.assign(longitude=frame['longitude'].clip(-180, 179))
     source = FeatureCollection.from_pandas(in_range)._shapes._source
-    assert np.shares_memory(source.geometries[0], in_range['longitude'].to_numpy())
-    assert np.shares_memory(source.geometries[1], in_range['latitude'].to_numpy())
+    assert np.shares_memory(source.geometries.longitudes, in_range['longitude'].to_numpy())
+    assert np.shares_memory(source.geometries.latitudes, in_range['latitude'].to_numpy())
     assert set(source.series) == {'longitude', 'latitude', 'datetime_start', 'datetime_end'}
 
 

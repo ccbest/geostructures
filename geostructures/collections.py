@@ -36,7 +36,7 @@ from geostructures._frame_in_place import (
 from geostructures._geometry import convex_hull
 from geostructures._pandas_io import shapes_from_pandas
 from geostructures._polars_io import collection_to_html, shapes_from_polars, shapes_to_polars
-from geostructures._shapely_io import LazyShapes, as_geometry_array, shapes_to_shapely
+from geostructures._shapely_io import LazyPoints, LazyShapes, as_geometry_array, shapes_to_shapely
 from geostructures.geodesic import distance_meters
 from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
 from geostructures.structures import GeoLineString, GeoPoint, GeoPolygon
@@ -362,6 +362,9 @@ class CollectionBase:
         shapes = self._shapes
         if not isinstance(shapes, LazyShapes):
             return [i for i, x in enumerate(shapes) if x.has_m]
+        if isinstance(shapes, LazyPoints):
+            # Shapely points built from the store carry no M; the store says
+            return list(range(len(shapes))) if shapes.points.has_m else []
 
         import_optional('shapely')
         import shapely

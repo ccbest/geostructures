@@ -104,7 +104,7 @@ def test_lent_columns_are_the_sources_names(fcol, strict):
     assert set(fcol.flags) == set(fcol.columns)
 
     # The lent columns are the stores, as they are
-    lons, lats = fcol._shapes._source.geometries
+    lons, lats = fcol._shapes._source.geometries.longitudes, fcol._shapes._source.geometries.latitudes
     assert np.array_equal(fcol['lon'].to_numpy(), lons)
     assert np.array_equal(fcol['lat'].to_numpy(), lats)
     assert fcol['t'].to_list() == _frame()['t'].to_list()
@@ -112,7 +112,7 @@ def test_lent_columns_are_the_sources_names(fcol, strict):
 
 def test_lent_columns_copy_nothing(fcol):
     lent, _, _ = _frame_calls._lend(fcol)
-    lons, lats = fcol._shapes._source.geometries
+    lons, lats = fcol._shapes._source.geometries.longitudes, fcol._shapes._source.geometries.latitudes
     assert np.shares_memory(lent['lon'].to_numpy(), lons)
     assert np.shares_memory(lent['lat'].to_numpy(), lats)
     assert np.shares_memory(lent['t'].to_physical().to_numpy(), fcol._shapes._source.times.starts)
@@ -186,7 +186,7 @@ def test_a_source_read_with_a_crs_lends_wgs84_degrees(strict):
         time_end_field='t', crs='EPSG:3857',
     )
     assert col.columns[-3:] == ['longitude', 'latitude', 't']
-    lons, _ = col._shapes._source.geometries
+    lons = col._shapes._source.geometries.longitudes
     assert np.array_equal(col['longitude'].to_numpy(), lons)
     with pytest.raises(pl.exceptions.ColumnNotFoundError):
         col.filter(pl.col('x') > 0)
@@ -284,7 +284,7 @@ def test_a_chain_matches_the_bare_frame(fcol, strict):
 def test_a_call_that_adds_a_column_takes_nothing(fcol, strict):
     out = fcol.with_columns(knots=pl.col('speed') * 2)
     old, new = fcol._shapes._source, out._shapes._source
-    assert new.geometries[0] is old.geometries[0]
+    assert new.geometries.longitudes is old.geometries.longitudes
     assert new.times is old.times
     assert out['knots'].to_list() == (_frame()['speed'] * 2).to_list()
     _matched(out)
@@ -306,7 +306,7 @@ def test_unchanged_rows_are_not_read_back(tmp_path, monkeypatch, strict):
 
     out = col.with_columns(knots=pl.col('speed') * 2)
     assert not read
-    assert out._shapes._source.geometries[0] is col._shapes._source.geometries[0]
+    assert out._shapes._source.geometries.longitudes is col._shapes._source.geometries.longitudes
     _matched(out)
 
     for call in (

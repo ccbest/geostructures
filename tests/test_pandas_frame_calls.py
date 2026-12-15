@@ -86,7 +86,7 @@ def _same_points(out, col):
     without copy-on-write copies every column on assign, the row numbers
     included, so every point is taken again: equal, not the same array
     """
-    lons, before = out._shapes._source.geometries[0], col._shapes._source.geometries[0]
+    lons, before = out._shapes._source.geometries.longitudes, col._shapes._source.geometries.longitudes
     if _pandas_io._copy_on_write(pd):
         assert lons is before
     else:
@@ -173,7 +173,7 @@ def test_lent_columns_are_the_sources_names(fcol, strict):
 
 def test_lent_coordinates_copy_nothing_and_cannot_be_written(fcol):
     calls = fcol._shapes._source.properties.frame_calls
-    lons = fcol._shapes._source.geometries[0]
+    lons = fcol._shapes._source.geometries.longitudes
     _same_points(fcol.assign(x=1), fcol)
 
     rows = fcol._shapes._source.properties
