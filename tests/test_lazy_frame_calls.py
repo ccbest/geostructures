@@ -238,6 +238,26 @@ def test_a_change_to_a_lent_column_is_not_kept(lazy, strict):
     assert len(out.filter(pl.col('lon') > 50)) == 0
 
 
+def test_the_lend_takes_only_the_rows_a_chain_keeps(monkeypatch, lazy, strict):
+    # The stored values are taken after the plan's filters, and a lent column
+    # no call reads is not taken at all
+    taken = []
+    gather = _polars_io._taken
+
+    def _counted(pl_, stored, has, idx):
+        taken.append(len(idx))
+        return gather(pl_, stored, has, idx)
+
+    monkeypatch.setattr(_polars_io, '_taken', _counted)
+    kept = _frame().filter(pl.col('speed') > 30)
+    out = lazy.filter(pl.col('speed') > 30).filter(pl.col('t') > T0 + timedelta(hours=20))
+    assert len(out) == int((kept['t'] > T0 + timedelta(hours=20)).sum()) < len(kept)
+    assert sum(taken) == len(kept)
+    _matched(out)
+    taken.clear()
+    assert len(lazy.filter(pl.col('speed') > 30).sort('k')) == len(kept) and taken == []
+
+
 def test_rows_without_a_time_are_lent_as_missing(strict):
     frame = _frame().with_columns(
         t=pl.when(pl.col('id') % 4 == 0).then(None).otherwise(pl.col('t'))
@@ -494,6 +514,41 @@ def test_collect(lazy, runs, strict):
     assert collected.height == len(collected)
 
 
+@pytest.mark.parametrize('times', ['lent', 'some missing', 'not read'])
+def test_collect_streaming(tmp_path, times, strict):
+    # A source of many chunks, run in batches by the streaming engine: the
+    # same frame as the default engine, the bare chain's rows, and every
+    # point and time its own row's
+    frame = _frame(4000).with_columns(lon=(pl.col('id') % 200) * 0.5, lat=(pl.col('id') % 300) * 0.25)
+    if times == 'some missing':
+        frame = frame.with_columns(t=pl.when(pl.col('id') % 3 == 0).then(None).otherwise(pl.col('t')))
+    path = tmp_path / 'many.parquet'
+    frame.write_parquet(path, row_group_size=100)
+    kwargs = {'time_start_field': 't', 'time_end_field': 't'} if times != 'not read' else {}
+    col = FeatureCollection.from_polars(pl.scan_parquet(path), lon_field='lon', lat_field='lat', **kwargs)
+    by_id = {row['id']: row for row in frame.iter_rows(named=True)}
+
+    bare = _chain(pl.scan_parquet(path), NAMES.lazy()).collect(engine='streaming')
+    for chained in (
+        _chain(col, NAMES.lazy()),
+        col.with_columns(lon=pl.col('lon') * 2).filter(pl.col('lon') > 0)[5:900],
+    ):
+        default = chained.collect()
+        streamed = chained.collect(engine='streaming')
+        assert streamed == default
+        # The same rows in the same order; the labels of a row the join
+        # repeats may come in either order on each engine (the bare chain's too)
+        got, want = (x._shapes._source.properties.frame for x in (streamed, default))
+        assert got['id'].to_list() == want['id'].to_list()
+        assert_frame_equal(got.sort(got.columns, nulls_last=True), want.sort(want.columns, nulls_last=True))
+        for shape in streamed:
+            row = by_id[shape.properties['id']]
+            assert (shape.coordinate.longitude, shape.coordinate.latitude) == (row['lon'], row['lat'])
+            assert (shape.dt and shape.dt.start) == (row['t'] if kwargs else None)
+    assert [x.properties['id'] for x in _chain(col, NAMES.lazy()).collect(engine='streaming')] == \
+        bare['id'].to_list()
+
+
 def test_lazy(strict, runs):
     eager = _read(_frame())
     out = eager.lazy()
@@ -602,3 +657,34 @@ def test_copy_pickle_and_dir(lazy, strict):
             _matched(other.filter(pl.col('speed') > 20).sort('speed'))
             assert len(other.filter(pl.col('speed') > 20)) == int((_frame()['speed'] > 20).sum())
         _matched(col.copy())
+
+
+def test_pickle_after_calls(lazy, strict):
+    # The plan holds the lend's function, which Polars pickles with cloudpickle
+    for col in (_chain(lazy, NAMES.lazy()), lazy.sort('speed').filter(pl.col('t') > T0)):
+        len(col)
+        for pending in (col, col.sort('k')):
+            other = pickle.loads(pickle.dumps(pending))
+            assert other == pending
+            assert_frame_equal(other.collect()._shapes._source.properties.frame,
+                               pending.collect()._shapes._source.properties.frame)
+            _matched(other)
+
+
+def test_pickle_after_calls_without_cloudpickle(monkeypatch, lazy, strict):
+    monkeypatch.setitem(sys.modules, 'cloudpickle', None)
+    # Nothing in the plan needs it before a call, and after a collect()
+    _matched(pickle.loads(pickle.dumps(lazy)))
+    _matched(pickle.loads(pickle.dumps(lazy.filter(pl.col('speed') > 10).collect())))
+    # A pending collection, and one whose rows are known
+    pending = lazy.filter(pl.col('speed') > 10)
+    resolved = pending.sort('k')
+    assert len(resolved) > 0
+    for col in (pending, resolved):
+        with pytest.raises(ImportError, match=r'(?s)needs cloudpickle.*geostructures\[polars\]'):
+            pickle.dumps(col)
+
+
+def test_serialize_is_refused_after_calls(lazy):
+    with pytest.raises(TypeError, match=r'serialize\(\) would show the plan .* collect\(\) it first'):
+        _chain(lazy, NAMES.lazy()).serialize()

@@ -7,6 +7,7 @@ __all__ = ['collection_to_html', 'shapes_from_polars', 'shapes_to_polars', 'tabl
 import contextlib
 import functools
 from datetime import datetime, timezone
+from functools import partial
 import html
 import importlib.util
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -85,6 +86,42 @@ def _named(frame: Any, names: List[str]) -> Any:
     import polars as pl  # pylint: disable=import-outside-toplevel
 
     return frame.select([pl.nth(i).alias(name) for i, name in enumerate(names)])
+
+
+def _picklable(state: Dict[str, Any], plan: Any) -> Dict[str, Any]:
+    """
+    An object's state for pickle, holding the LazyFrame plan. A plan holding
+    a Python function (the lend's, after a frame call) is pickled by Polars
+    with cloudpickle; without it, an ImportError naming the extra rather than
+    Polars' own error
+    """
+    try:
+        import cloudpickle  # noqa: F401  pylint: disable=import-outside-toplevel,unused-import
+    except ImportError:
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        try:
+            plan.serialize()
+        except pl.exceptions.ComputeError as exc:
+            raise ImportError(
+                'Pickling a collection read from a LazyFrame after frame calls needs cloudpickle. '
+                'Please execute the following command to continue:\n'
+                '    pip install geostructures[polars]\n'
+                '(or pip install cloudpickle)'
+            ) from exc
+    return state
+
+
+def _taken(pl: Any, stored: Any, has: Any, idx: Any) -> Any:
+    """
+    The stored values at the positions idx (a batch of '__row'), for a
+    LazyFrame's lend: where has is given, missing at the rows it marks False
+    (rows without a time hold 0 in the store)
+    """
+    taken = stored.gather(idx)
+    if has is None:
+        return taken
+    return pl.select(pl.when(has.gather(idx)).then(taken)).to_series()
 
 
 class _FrameRows(Sequence[Dict]):
@@ -573,6 +610,9 @@ class _LazyFrameRows(Sequence[Dict]):  # pylint: disable=too-many-instance-attri
             return {}
         return self.collect().row(row, named=True)
 
+    def __getstate__(self) -> Dict[str, Any]:
+        return _picklable(self.__dict__, self._plan)
+
     @property
     def columns(self) -> List[str]:
         """The data's column names"""
@@ -697,6 +737,9 @@ class _PendingRows:  # pylint: disable=too-few-public-methods
         # The checked columns as resolve read them, before projection (see
         # _LazyFrameRows.raw)
         self.raw: Optional[Tuple[np.ndarray, np.ndarray]] = None
+
+    def __getstate__(self) -> Dict[str, Any]:
+        return _picklable(self.__dict__, self.plan)
 
     @property
     def frame(self) -> Any:
@@ -856,24 +899,26 @@ class _LazyPolarsFrameCalls:
     def lend(frame: Any, row: str, columns: List[Any]) -> Any:
         """
         The plan with the lent columns added, each taken from the points by
-        '__row' inside the plan; nothing is copied or run
+        '__row' inside the plan; nothing is copied or run. Each is taken in
+        an elementwise map_batches, which Polars places after the plan's
+        filters, so only the rows a chain keeps are taken (and a streaming
+        run takes each batch's own)
         """
         import polars as pl  # pylint: disable=import-outside-toplevel
 
-        idx = pl.col(row).struct.field(_FIELD)
-
-        def _taken(values: np.ndarray) -> Any:
-            return pl.lit(pl.Series(values)).gather(idx)
-
         lent = []
         for column in columns:
-            expr = _taken(column.values)
+            stored = pl.Series(column.values)
+            dtype = stored.dtype
             if column.kind == 'time':
-                expr = expr.cast(pl.Datetime('us', column.zone))
-                if column.has is not None:
-                    # Rows without a time hold 0 in the store; lent as missing
-                    expr = pl.when(_taken(column.has)).then(expr)
-            lent.append(expr.alias(column.name))
+                dtype = pl.Datetime('us', column.zone)
+                stored = stored.cast(dtype)
+            has = None if column.has is None else pl.Series(column.has)
+            lent.append(
+                pl.col(row).struct.field(_FIELD).map_batches(
+                    partial(_taken, pl, stored, has), return_dtype=dtype, is_elementwise=True
+                ).alias(column.name)
+            )
         return frame.with_columns(lent)
 
     @staticmethod

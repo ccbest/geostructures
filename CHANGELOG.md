@@ -788,7 +788,17 @@ to [Semantic Versioning](https://semver.org/).
   1.26 s to 2.24 s, the cost of taking the frame's rows. Every value and
   output is unchanged.
 
+- **Lazy chains run about a quarter faster.** On a collection read from a
+  `LazyFrame`, frame calls take the stored points and times only for the rows
+  the chain's filters keep, and not at all where no call reads them. Results
+  are unchanged, with the default and the streaming engine alike.
+
 ### Packaging & Internal
+
+- **The `polars` extra installs `cloudpickle`.** Pickling a collection read
+  from a `LazyFrame` after frame calls needs it, as its plan now holds a
+  Python function. Without it, that pickle raises an `ImportError` naming
+  `geostructures[polars]` instead of Polars' own `ComputeError`.
 
 - **A `pandas` extra.** `pip install geostructures[pandas]` installs pandas
   alone, which is all `from_pandas` needs, and a missing pandas now points to
