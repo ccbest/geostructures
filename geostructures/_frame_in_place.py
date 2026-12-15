@@ -32,6 +32,7 @@ import numpy as np
 
 from geostructures._base import BaseShape
 from geostructures._frame_calls import _Lent, _calls, _frame, _replace, _state, refuse_in_place
+from geostructures._point_store import PointStore
 from geostructures._shapely_io import LazyPoints, _Source
 from geostructures.structures import GeoPoint
 from geostructures.time import _TimeColumns
@@ -41,8 +42,8 @@ class FrameDroppedWarning(UserWarning):
     """A shape the frame's points cannot hold was added, so the collection no longer holds a frame"""
 
 
-# The rows a change adds: longitudes, latitudes, times and the data frame
-_Rows = Tuple[np.ndarray, np.ndarray, _TimeColumns, Any]
+# The rows a change adds: their points, times and data frame
+_Rows = Tuple[PointStore, _TimeColumns, Any]
 
 
 def _held(fc: Any) -> Optional[_Source]:
@@ -56,9 +57,13 @@ def _held(fc: Any) -> Optional[_Source]:
     return source
 
 
-def _holdable(shape: BaseShape) -> bool:
-    """Whether the points can hold shape: a GeoPoint without Z or M"""
-    return type(shape) is GeoPoint and not shape.has_z and not shape.has_m  # pylint: disable=unidiomatic-typecheck
+def _holdable(shape: BaseShape, points: PointStore) -> bool:
+    """Whether points can hold shape: a GeoPoint with Z and M where the points have them, and only there"""
+    return (
+        type(shape) is GeoPoint  # pylint: disable=unidiomatic-typecheck
+        and shape.has_z == points.has_z
+        and shape.has_m == points.has_m
+    )
 
 
 def _is_track(fc: Any) -> bool:
@@ -103,13 +108,17 @@ def _added(source: _Source, other: Any, stacklevel: int) -> Optional[_Rows]:
     calls = _calls(source)
     from geostructures.collections import CollectionBase  # pylint: disable=import-outside-toplevel,cyclic-import
 
+    points: PointStore = source.geometries
     theirs = _state(other) if isinstance(other, CollectionBase) else None
-    if theirs is not None and type(_calls(theirs)) is type(calls):
-        lons, lats = theirs.geometries
-        return lons, lats, theirs.times, _frame(theirs)
+    if (
+        theirs is not None
+        and type(_calls(theirs)) is type(calls)
+        and (theirs.geometries.has_z, theirs.geometries.has_m) == (points.has_z, points.has_m)
+    ):
+        return theirs.geometries, theirs.times, _frame(theirs)
 
     shapes: List[BaseShape] = list(other)
-    if not all(_holdable(x) for x in shapes):
+    if not all(_holdable(x, points) for x in shapes):
         warnings.warn(
             'A shape that is not a point (or has Z or M values) was added to a collection '
             "holding a frame's points, which cannot hold it; every shape has been built and "
@@ -119,12 +128,17 @@ def _added(source: _Source, other: Any, stacklevel: int) -> Optional[_Rows]:
         )
         return None
 
-    lons = np.array([x.coordinate.longitude for x in shapes], dtype=np.float64)  # type: ignore[attr-defined]
-    lats = np.array([x.coordinate.latitude for x in shapes], dtype=np.float64)  # type: ignore[attr-defined]
+    coords = [x.coordinate for x in shapes]  # type: ignore[attr-defined]
+    added = PointStore(
+        np.array([x.longitude for x in coords], dtype=np.float64),
+        np.array([x.latitude for x in coords], dtype=np.float64),
+        np.array([x.z for x in coords], dtype=np.float64) if points.has_z else None,
+        np.array([x.m for x in coords], dtype=np.float64) if points.has_m else None,
+    )
     times = _TimeColumns.from_intervals([x.dt for x in shapes])
     frame = _frame(source)
     data = calls.rows_frame(frame, [_own(source, calls.columns(frame), x) for x in shapes])
-    return lons, lats, times, data
+    return added, times, data
 
 
 def _settle(fc: Any, points: LazyPoints, order: np.ndarray) -> None:
@@ -151,14 +165,12 @@ def _add(
         return False
 
     calls = _calls(source)
-    lons, lats = source.geometries
-    new_lons, new_lats, new_times, new_data = added
-    n, k = len(lons), len(new_lons)
+    new_points, new_times, new_data = added
+    n, k = len(source.geometries), len(new_points)
     order = place(n, k)  # before anything changes, as it may raise as a list would
     frame = calls.concat(_frame(source), n, new_data, k)
     points = LazyPoints._from_stores(  # pylint: disable=protected-access
-        np.concatenate([lons, new_lons]),
-        np.concatenate([lats, new_lats]),
+        source.geometries.concat(new_points),
         source.times.concat(new_times),
         calls.held(frame, n + k),
         source.columns,

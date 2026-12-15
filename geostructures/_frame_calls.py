@@ -288,7 +288,8 @@ def _lend(fc: Any, empty: bool = False) -> Tuple[Any, _Lent, Any]:
     frame = _frame(source)
     lent = _Lent(source, calls.columns(frame))
 
-    lons, lats = source.geometries
+    points = source.geometries
+    lons, lats = points.longitudes, points.latitudes
     # A lazy frame's lent columns are taken from every point by '__row'
     # inside the plan (where '__row' is numbered too); a frame's are the
     # points as they are
@@ -322,7 +323,8 @@ def _unnumbered(fc: Any) -> Any:
     source = _state(fc)
     assert source is not None
     rows: Any = source.properties
-    lons, lats = source.geometries
+    points = source.geometries
+    lons, lats = points.longitudes, points.latitudes
     columns = [
         LentColumn(lent.longitude, 'number', lons),
         LentColumn(lent.latitude, 'number', lats),
@@ -341,11 +343,11 @@ def _ordered(times: _TimeColumns) -> bool:
 
 def _points(source: _Source, idx: Optional[np.ndarray], data: Any) -> LazyPoints:
     """Points holding data, with source's points and times taken by idx (all, in order, if None)"""
-    (lons, lats), times = source.geometries, source.times
+    points, times = source.geometries, source.times
     if idx is not None:
-        lons, lats, times = lons[idx], lats[idx], times.take(idx)
+        points, times = points.take(idx), times.take(idx)
     return LazyPoints._from_stores(  # pylint: disable=protected-access
-        lons, lats, times, data, source.columns, source.crs
+        points, times, data, source.columns, source.crs
     )
 
 
@@ -587,12 +589,13 @@ def resolve(fc: Any) -> LazyPoints:
     source: _Source = fc.__dict__['_pending']
     calls = _calls(source)
     rows: Any = source.properties
-    lons, _ = source.geometries
+    lons = source.geometries.longitudes
     frame = calls.resolve(rows)
     idx = _matched(calls, frame, rows.row, len(lons))
     n = len(lons) if idx is None else len(idx)
     points = _points(source, idx, calls.resolved(rows, n))
-    calls.check_guard(rows, frame, *points._source.geometries)  # pylint: disable=protected-access
+    held = points._source.geometries  # pylint: disable=protected-access
+    calls.check_guard(rows, frame, held.longitudes, held.latitudes)
 
     fc.__dict__['_shapes'] = points
     del fc.__dict__['_pending']
@@ -608,7 +611,7 @@ def _changed_kind(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> An
     assert source is not None
     calls = _calls(source)
     rows: Any = source.properties
-    lons, _ = source.geometries
+    lons = source.geometries.longitudes
 
     if not calls.lazy:
         frame = rows.frame
@@ -628,7 +631,8 @@ def _changed_kind(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> An
     idx = _matched(calls, frame, lent.row, len(lons))
     n = len(lons) if idx is None else len(idx)
     points = _points(source, idx, calls.eager(frame, rows.columns, n))
-    calls.check_guard(rows, frame, *points._source.geometries)  # pylint: disable=protected-access
+    held = points._source.geometries  # pylint: disable=protected-access
+    calls.check_guard(rows, frame, held.longitudes, held.latitudes)
     return _collection(fc, points, idx is not None, 4)
 
 

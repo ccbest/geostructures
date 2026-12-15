@@ -157,14 +157,15 @@ def test_time_store_from_intervals_and_untimed():
 def test_lazy_points_keep_arrays_and_wrap_by_copy():
     lons, lats = np.array([1.0, 2.0]), np.array([3.0, 4.0])
     points = LazyPoints(lons, lats)
-    assert points._source.geometries[0] is lons  # pylint: disable=protected-access
+    stored = points._source.geometries.longitudes  # pylint: disable=protected-access
+    assert stored.base is lons and not stored.flags.writeable and lons.flags.writeable
     assert points._rows is None and points._source.shapes == {}  # pylint: disable=protected-access
 
     lons = np.array([1.0, 190.0])
     lons.flags.writeable = False
     points = LazyPoints(lons, lats, columns={'longitude': 'x', 'latitude': 'y', 'datetime_start': 't'},
                         series={'x': 'X', 't': 'T'})
-    stored = points._source.geometries[0]  # pylint: disable=protected-access
+    stored = points._source.geometries.longitudes  # pylint: disable=protected-access
     assert stored is not lons and lons.tolist() == [1.0, 190.0]
     assert stored.tolist() == [1.0, Coordinate(190.0, 4.0).longitude]
     assert points._source.series == {'t': 'T'}  # pylint: disable=protected-access
@@ -189,7 +190,7 @@ def test_lazy_points_rows_and_created():
 def test_shape_columns_two_coordinate_arrays():
     points = LazyPoints(np.array([1.0, 2.0]), np.array([3.0, 4.0]))
     columns = ShapeColumns(points)
-    assert columns.point_lons is points._source.geometries[0]  # pylint: disable=protected-access
+    assert columns.point_lons is points._source.geometries.longitudes  # pylint: disable=protected-access
     assert columns.point_lats.tolist() == [3.0, 4.0]
     assert columns.point_coords.tolist() == [[1.0, 3.0], [2.0, 4.0]]
 
@@ -204,7 +205,7 @@ def test_from_polars_stores_are_views_of_the_frame():
     before = frame.clone()
     fcol = FeatureCollection.from_polars(frame)
     source = _source(fcol)
-    lons, lats = source.geometries
+    lons, lats = source.geometries.longitudes, source.geometries.latitudes
     times = source.times
 
     assert np.shares_memory(lons, frame.get_column('longitude').to_numpy())
@@ -241,7 +242,7 @@ def test_from_polars_copies_where_it_must():
     frame = pl.concat([_frame(3), _frame(3)], rechunk=False)
     assert frame.get_column('longitude').n_chunks() == 2
     fcol = FeatureCollection.from_polars(frame)
-    lons, _ = _source(fcol).geometries
+    lons = _source(fcol).geometries.longitudes
     assert lons.tolist() == frame.get_column('longitude').to_list()
     assert np.shares_memory(lons, _source(fcol).series['longitude'].to_numpy())
 

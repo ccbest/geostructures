@@ -19,6 +19,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union, 
 import numpy as np
 
 from geostructures._base import BaseShape
+from geostructures._point_store import PointStore
 from geostructures.coordinates import Coordinate
 from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
 from geostructures.structures import (
@@ -228,9 +229,9 @@ def _carried_shapes(shapes: Dict[int, BaseShape], idx: np.ndarray) -> Dict[int, 
 class _Source:  # pylint: disable=too-few-public-methods
     """
     The data a LazyShapes (and every subset taken from it) creates its shapes
-    from. For a LazyPoints, geometries is a (longitudes, latitudes) pair of
-    arrays. shapes maps a source row to its shape, once created. columns, for
-    a collection read from a frame, maps each role ('longitude', 'latitude',
+    from. For a LazyPoints, geometries is a PointStore. shapes maps a source
+    row to its shape, once created. columns, for a collection read from a
+    frame, maps each role ('longitude', 'latitude',
     'datetime_start', 'datetime_end') to the source column that filled it,
     series holds each source column a store is a view of, and crs is the CRS
     the source's coordinates were projected from (None for WGS84).
@@ -463,6 +464,12 @@ class LazyPoints(LazyShapes):
         crs: (Optional)
             For points read from a frame: the CRS their coordinates were
             projected from, if not WGS84
+
+        z: (Optional)
+            The Z value of each point, if the points have Z
+
+        m: (Optional)
+            The M value of each point, if the points have M
     """
 
     def __init__(  # pylint: disable=super-init-not-called,too-many-arguments
@@ -474,6 +481,8 @@ class LazyPoints(LazyShapes):
         columns: Optional[Dict[str, str]] = None,
         series: Optional[Dict[str, Any]] = None,
         crs: Optional[str] = None,
+        z: Optional[np.ndarray] = None,
+        m: Optional[np.ndarray] = None,
     ):
         # Store what Coordinate would; it wraps values outside its range
         lons, lats, wrapped = stored_coordinates(longitudes, latitudes)
@@ -487,7 +496,12 @@ class LazyPoints(LazyShapes):
         n = len(lons)
         self._set_source(
             _Source(
-                (lons, lats),
+                PointStore(
+                    lons,
+                    lats,
+                    None if z is None else np.asarray(z, dtype=np.float64),
+                    None if m is None else np.asarray(m, dtype=np.float64),
+                ),
                 times if times is not None else _TimeColumns.untimed(n),
                 properties if properties is not None else [None] * n,
                 columns,
@@ -500,8 +514,7 @@ class LazyPoints(LazyShapes):
     @classmethod
     def _from_stores(  # pylint: disable=too-many-arguments
         cls,
-        longitudes: np.ndarray,
-        latitudes: np.ndarray,
+        points: PointStore,
         times: _TimeColumns,
         properties: Sequence,
         columns: Optional[Dict[str, str]],
@@ -510,8 +523,8 @@ class LazyPoints(LazyShapes):
         """Points from stores already checked and wrapped (taken from another LazyPoints)"""
         new = cls.__new__(cls)
         new._set_source(
-            _Source((longitudes, latitudes), times, properties, columns, crs=crs),
-            len(longitudes),
+            _Source(points, times, properties, columns, crs=crs),
+            len(points),
         )
         return new
 
@@ -519,15 +532,15 @@ class LazyPoints(LazyShapes):
         self._source, self._rows, self._n = source, None, n
         match = getattr(source.properties, 'match_points', None)
         if match is not None:
-            match(*source.geometries)
+            points = source.geometries
+            match(points.longitudes, points.latitudes)
 
     def _shape(self, row: int) -> BaseShape:
         source = self._source
         shape = source.shapes.get(row)
         if shape is None:
-            lons, lats = source.geometries
             shape = GeoPoint(
-                Coordinate(float(lons[row]), float(lats[row])),
+                source.geometries.coordinate(row),
                 dt=source.times.interval(row),
                 properties=source.properties[row],
             )
@@ -553,11 +566,10 @@ class LazyPoints(LazyShapes):
             new._set_source(source, n)
             return new
 
-        lons, lats = source.geometries
         properties = source.properties
         take = getattr(properties, 'take', None)
         new_source = _Source(
-            (lons[idx], lats[idx]),
+            source.geometries.take(idx),
             source.times.take(idx),
             take(idx) if take is not None else [properties[i] for i in idx.tolist()],
             source.columns,
@@ -569,16 +581,34 @@ class LazyPoints(LazyShapes):
 
     @property
     def geometries(self) -> np.ndarray:
-        """Shapely points, built from the coordinates each time they're asked for"""
-        lons, lats = self._source.geometries
-        return _shapely().points(self._taken(lons), self._taken(lats))
+        """
+        Shapely points, built from the coordinates (and Z, where the points
+        have it) each time they're asked for. Shapely points carry no M, as
+        GeoPoint.to_shapely gives none.
+        """
+        points = self._source.geometries
+        z = points.z
+        return _shapely().points(
+            self._taken(points.longitudes),
+            self._taken(points.latitudes),
+            None if z is None else self._taken(z),
+        )
+
+    @property
+    def points(self) -> PointStore:
+        """The point store: every point's coordinates, in order"""
+        return self._source.geometries
 
     def type_names(self) -> List[str]:
         return ['GeoPoint'] * len(self)
 
     def point_columns(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        lons, lats = self._source.geometries
-        return np.ones(len(self), dtype=bool), self._taken(lons), self._taken(lats)
+        points = self._source.geometries
+        return (
+            np.ones(len(self), dtype=bool),
+            self._taken(points.longitudes),
+            self._taken(points.latitudes),
+        )
 
     def unchanged_geometries(self) -> np.ndarray:
         # The coordinates are stored as the shapes store them, without M values

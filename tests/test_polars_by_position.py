@@ -249,7 +249,7 @@ def test_subsets_take_every_part(source):
 
     chained = fcol.filter_by_dt(WINDOW).filter_by_intersection(BOX)[1:]
     held = chained._shapes
-    assert held._rows is None and len(held._source.geometries[0]) == len(chained)
+    assert held._rows is None and len(held._source.geometries.longitudes) == len(chained)
     assert len(held._source.times) == len(chained)
     assert len(held._source.properties) == len(chained)
     assert _created(chained) == int(any(x is made for x in chained))
@@ -257,7 +257,7 @@ def test_subsets_take_every_part(source):
 
     # The filters read the subset's own stores, without copying them
     is_point, lons, lats = chained._columns._points
-    assert lons is held._source.geometries[0] and lats is held._source.geometries[1]
+    assert lons is held._source.geometries.longitudes and lats is held._source.geometries.latitudes
     assert chained._columns._times[0] is held._source.times.starts
 
     _matched(fcol[::-1])

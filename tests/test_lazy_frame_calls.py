@@ -186,7 +186,7 @@ def test_every_kind_of_call_keeps_the_parts_matched(lazy, strict):
 def test_a_call_that_adds_a_column_takes_nothing(lazy, strict):
     out = lazy.with_columns(knots=pl.col('speed') * 2)
     old, new = lazy._shapes._source, out._shapes._source
-    assert new.geometries[0] is old.geometries[0]
+    assert new.geometries.longitudes is old.geometries.longitudes
     assert new.times is old.times
 
 
@@ -482,7 +482,7 @@ def test_collect(lazy, runs, strict):
     out = lazy.collect()
     assert isinstance(out._shapes._source.properties, _FrameRows)
     assert out == _read(_frame())
-    assert out._shapes._source.geometries[0] is lazy._shapes._source.geometries[0]
+    assert out._shapes._source.geometries.longitudes is lazy._shapes._source.geometries.longitudes
     assert runs['n'] == 1
 
     chained = _chain(lazy, NAMES.lazy())
@@ -500,7 +500,7 @@ def test_lazy(strict, runs):
     assert type(out) is FeatureCollection
     rows = out._shapes._source.properties
     assert isinstance(rows, _LazyFrameRows) and rows.guard == ()
-    assert out._shapes._source.geometries[0] is eager._shapes._source.geometries[0]
+    assert out._shapes._source.geometries.longitudes is eager._shapes._source.geometries.longitudes
     assert out == eager
 
     chained = _chain(out, NAMES.lazy())
@@ -520,8 +520,7 @@ def test_lazy(strict, runs):
 def test_a_plan_whose_rows_come_back_in_another_order():
     col = _read(_frame().lazy())
     out = col.sort('speed')
-    lons, lats = out.__dict__['_pending'].geometries
-    out.__dict__['_pending'].geometries = (lons[::-1].copy(), lats[::-1].copy())
+    out.__dict__['_pending'].geometries = out.__dict__['_pending'].geometries.take(np.arange(N)[::-1])
     with pytest.raises(ValueError, match='LazyFrame gave back different points'):
         len(out)
     with pytest.raises(ValueError, match='LazyFrame gave back different points'):
