@@ -112,20 +112,6 @@ def test_shapes_to_polars_geometry_label():
     assert frame.filter(pl.col('geometry') == '<GeoPoint>').height == 2
 
 
-def test_shapes_to_polars_geometry_shape():
-    shapes = [_point(properties={'a': 1}), GeoPolygon(_SQUARE, properties={'a': 2})]
-    frame = shapes_to_polars(shapes, geometry='shape')
-
-    assert frame.schema['geometry'] == pl.Object
-    assert all(a is b for a, b in zip(frame['geometry'].to_list(), shapes))
-    assert frame.filter(pl.col('a') == 2)['geometry'].to_list()[0] is shapes[1]
-
-
-def test_shapes_to_polars_geometry_invalid():
-    with pytest.raises(ValueError):
-        shapes_to_polars([_point()], geometry='wkt')
-
-
 def test_shapes_to_polars_lazy():
     frame = shapes_to_polars([_point(properties={'a': 1})], lazy=True)
     assert isinstance(frame, pl.LazyFrame)
@@ -133,10 +119,9 @@ def test_shapes_to_polars_lazy():
 
 
 def test_shapes_to_polars_empty():
-    for geometry in ('label', 'shape'):
-        frame = shapes_to_polars([], geometry=geometry)
-        assert frame.columns == ['geometry']
-        assert frame.height == 0
+    frame = shapes_to_polars([])
+    assert frame.columns == ['geometry']
+    assert frame.height == 0
 
 
 def test_shapes_to_polars_geometry_property():
@@ -226,8 +211,11 @@ def test_to_polars_creates_no_shapes():
     lazy, eager = _lazy_and_eager(_timed_points(10_000))
 
     frame = lazy.to_polars()
-    assert frame.columns == ['geometry', 'datetime_start', 'datetime_end', 'speed', 'label']
+    assert frame.columns == [
+        'speed', 'label', 'datetime_start', 'datetime_end', 'geometry_type', 'longitude', 'latitude',
+    ]
     assert_frame_equal(frame, eager.to_polars())
+    assert_frame_equal(lazy.to_polars(geometry_as='wkt'), eager.to_polars(geometry_as='wkt'))
     assert_frame_equal(
         lazy.to_polars(include_properties=['label', 'missing']),
         eager.to_polars(include_properties=['label', 'missing']),
@@ -266,13 +254,9 @@ def test_lazily_held_shapes_match_eager(seed):
 
     lazy, eager = _lazy_and_eager(_random_dataframe(random.Random(seed), 300))
 
-    frame = lazy.to_polars()
+    frame = lazy.to_polars(return_geometry=False)
     assert lazy._shapes.created().sum() == 0
-    _assert_same_frame(frame, eager.to_polars())
-    assert set(frame['geometry'].unique()) == {
-        '<GeoPoint>', '<GeoLineString>', '<GeoPolygon>',
-        '<MultiGeoPoint>', '<MultiGeoLineString>', '<MultiGeoPolygon>',
-    }
+    _assert_same_frame(frame, eager.to_polars(return_geometry=False))
     assert lazy._repr_html_() == eager._repr_html_()
     assert lazy._shapes.created().sum() == 0
 
@@ -280,10 +264,13 @@ def test_lazily_held_shapes_match_eager(seed):
     lazy[3].set_property('added', 1, inplace=True)
     eager[3].set_property('added', 1, inplace=True)
     assert lazy._shapes.created().sum() == 1
-    assert 'added' in lazy.to_polars().columns
-    _assert_same_frame(lazy.to_polars(), eager.to_polars())
+    assert 'added' in lazy.to_polars(return_geometry=False).columns
+    _assert_same_frame(lazy.to_polars(return_geometry=False), eager.to_polars(return_geometry=False))
     assert lazy._repr_html_() == eager._repr_html_()
     assert lazy._shapes.created().sum() == 1
+
+    # WKT is each shape's own text, so the shapes are built for it
+    _assert_same_frame(lazy.to_polars(geometry_as='wkt'), eager.to_polars(geometry_as='wkt'))
 
 
 def test_lazily_held_shapes_without_times_or_properties():
@@ -291,25 +278,28 @@ def test_lazily_held_shapes_without_times_or_properties():
     lazy = FeatureCollection.from_shapely(geometries)
     eager = FeatureCollection(list(FeatureCollection.from_shapely(geometries)))
 
-    assert lazy.to_polars().columns == ['geometry']
-    assert_frame_equal(lazy.to_polars(), eager.to_polars())
     assert lazy._repr_html_() == eager._repr_html_()
     assert lazy._repr_html_().startswith(
         '<p>FeatureCollection: 2 shapes x 0 fields (GeoLineString, GeoPoint)</p>'
     )
     assert lazy._shapes.created().sum() == 0
+    assert lazy.to_polars(geometry_as='wkt').columns == ['geometry']
+    assert_frame_equal(lazy.to_polars(geometry_as='wkt'), eager.to_polars(geometry_as='wkt'))
 
     empty = FeatureCollection.from_shapely([])
-    assert empty.to_polars().shape == (0, 1)
+    assert empty.to_polars().shape == (0, 3)
+    assert empty.to_polars(geometry_as='wkt').shape == (0, 1)
     assert empty._repr_html_() == FeatureCollection([])._repr_html_()
 
 
-def test_to_polars_geometry_shape_creates_shapes():
+def test_to_polars_geometry_shape_is_gone():
     lazy, _ = _lazy_and_eager(_timed_points(20))
 
-    frame = lazy.to_polars(geometry='shape')
-    assert lazy._shapes.created().all()
-    assert all(a is b for a, b in zip(frame['geometry'].to_list(), lazy.geoshapes))
+    with pytest.raises(ValueError, match="geometry_as must be 'geostructures' or 'wkt', not 'shape'"):
+        lazy.to_polars(geometry_as='shape')
+    with pytest.raises(TypeError):
+        lazy.to_polars(geometry='shape')
+    assert lazy._shapes.created().sum() == 0
 
 
 # from_polars
@@ -402,7 +392,7 @@ def test_from_polars_geometry_column_of_shapes():
     ]
     for cls in (FeatureCollection, Track):
         original = cls(shapes)
-        frame = original.to_polars(geometry='shape').with_columns(extra=pl.lit(1))
+        frame = pl.DataFrame({'geometry': pl.Series(list(original), dtype=pl.Object), 'extra': 1})
         restored = cls.from_polars(frame)
 
         # The shapes are used as they are; the frame's other columns aren't read
@@ -410,7 +400,8 @@ def test_from_polars_geometry_column_of_shapes():
         assert all(a is b for a, b in zip(restored, original))
         assert all('extra' not in x.properties for x in restored)
 
-    assert FeatureCollection.from_polars(FeatureCollection([]).to_polars(geometry='shape')) == FeatureCollection([])
+    empty = pl.DataFrame({'geometry': pl.Series([], dtype=pl.Object)})
+    assert FeatureCollection.from_polars(empty) == FeatureCollection([])
 
 
 def test_from_polars_rejects_missing_or_bad_coordinates():
@@ -418,8 +409,8 @@ def test_from_polars_rejects_missing_or_bad_coordinates():
         FeatureCollection.from_polars(pl.DataFrame({'longitude': [1.0]}))
     with pytest.raises(ValueError, match="'x' and 'y'.*missing 'x', 'y'"):
         FeatureCollection.from_polars(pl.DataFrame({'longitude': [1.0], 'latitude': [2.0]}), lon_field='x', lat_field='y')
-    # A geometry column that isn't shapes doesn't count as geometry
-    with pytest.raises(ValueError, match='missing'):
+    # A geometry column of text that isn't WKT points, or that isn't shapes, doesn't count as geometry
+    with pytest.raises(ValueError, match="row 0's geometry is '<GeoPoint>'"):
         FeatureCollection.from_polars(pl.DataFrame({'geometry': ['<GeoPoint>']}))
     with pytest.raises(ValueError, match='missing'):
         FeatureCollection.from_polars(pl.DataFrame({'geometry': pl.Series([object()], dtype=pl.Object)}))
@@ -520,7 +511,7 @@ def test_from_polars_round_trip_through_shapes():
         for i in range(20)
     ]
     original = Track(shapes)
-    assert Track.from_polars(original.to_polars(geometry='shape')) == original
+    assert Track.from_polars(pl.DataFrame({'geometry': pl.Series(shapes, dtype=pl.Object)})) == original
 
     # Written with longitudes and latitudes as columns and read back
     frame = original.to_polars().with_columns(
@@ -528,7 +519,8 @@ def test_from_polars_round_trip_through_shapes():
         latitude=pl.Series([x.coordinate.latitude for x in original]),
     )
     restored = Track.from_polars(frame)
-    _same_points(list(restored), _points_one_at_a_time(frame))
+    # geometry_type names each row's class, so it is not a property
+    _same_points(list(restored), _points_one_at_a_time(frame.drop('geometry_type')))
     assert [x.coordinate for x in restored] == [x.coordinate for x in original]
     assert [x.dt for x in restored] == [x.dt for x in original]
     assert [x._properties for x in restored] == [x._properties for x in original]

@@ -10,11 +10,12 @@ column the shape lacks is missing in its row, and a property the frame lacks
 becomes a new column, missing in every other row. A value a column's type
 cannot hold raises the tool's own error, and the collection is unchanged.
 
-A shape the points cannot hold (anything but a GeoPoint without Z or M) is
-not added this way: with a FrameDroppedWarning, the collection builds every
-shape and becomes a list of shapes, as one built from shapes is, and takes
-no frame calls. A collection holding a lazy frame refuses every one of these
-(TypeError), as its rows are not known until the plan runs.
+A shape the points cannot hold (anything but a GeoPoint with Z and M where
+the points have them, and only there) is not added this way: with a
+FrameDroppedWarning, the collection builds every shape and becomes a list of
+shapes, as one built from shapes is, and takes no frame calls. A collection
+holding a lazy frame refuses every one of these (TypeError), as its rows are
+not known until the plan runs.
 
 Each function returns False (or None) for a collection that holds no frame,
 which then does what it does today.
@@ -34,12 +35,9 @@ from geostructures._base import BaseShape
 from geostructures._frame_calls import _Lent, _calls, _frame, _replace, _state, refuse_in_place
 from geostructures._point_store import PointStore
 from geostructures._shapely_io import LazyPoints, _Source
+from geostructures.errors import FrameDroppedWarning
 from geostructures.structures import GeoPoint
 from geostructures.time import _TimeColumns
-
-
-class FrameDroppedWarning(UserWarning):
-    """A shape the frame's points cannot hold was added, so the collection no longer holds a frame"""
 
 
 # The rows a change adds: their points, times and data frame
@@ -55,6 +53,17 @@ def _held(fc: Any) -> Optional[_Source]:
     if source is not None:
         refuse_in_place(fc)
     return source
+
+
+def _dimensions(points: PointStore) -> str:
+    """What the points hold besides longitude and latitude, as the warning says it"""
+    if points.has_z and points.has_m:
+        return 'with Z and M'
+    if points.has_z:
+        return 'with Z and without M'
+    if points.has_m:
+        return 'with M and without Z'
+    return 'without Z or M'
 
 
 def _holdable(shape: BaseShape, points: PointStore) -> bool:
@@ -120,9 +129,10 @@ def _added(source: _Source, other: Any, stacklevel: int) -> Optional[_Rows]:
     shapes: List[BaseShape] = list(other)
     if not all(_holdable(x, points) for x in shapes):
         warnings.warn(
-            'A shape that is not a point (or has Z or M values) was added to a collection '
-            "holding a frame's points, which cannot hold it; every shape has been built and "
-            'the collection holds a list of shapes from now on, so it takes no frame calls.',
+            f"A shape was added that the collection's points cannot hold: they hold "
+            f'GeoPoints {_dimensions(points)} only, and the shape is not one. Every shape '
+            'has been built and the collection holds a list of shapes from now on, so it '
+            'takes no frame calls.',
             FrameDroppedWarning,
             stacklevel=stacklevel + 1,
         )

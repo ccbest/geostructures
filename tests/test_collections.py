@@ -820,13 +820,15 @@ def test_collection_to_polars():
 
     frame = FeatureCollection(shapes).to_polars()
     assert isinstance(frame, pl.DataFrame)
-    assert frame.columns == ['geometry', 'datetime_start', 'datetime_end', 'i']
+    assert frame.columns == [
+        'i', 'datetime_start', 'datetime_end', 'geometry_type', 'longitude', 'latitude',
+    ]
     assert frame['i'].to_list() == [1, 0]
 
     # A Track's rows come out in time order
-    frame = Track(shapes).to_polars(include_properties=['i'], geometry='shape')
+    frame = Track(shapes).to_polars(include_properties=['i'], geometry_as='wkt')
     assert frame['i'].to_list() == [0, 1]
-    assert frame['geometry'].to_list()[0] is shapes[1]
+    assert frame['geometry'].to_list() == ['POINT(1 1)', 'POINT(0 0)']
 
     assert isinstance(Track(shapes).to_polars(lazy=True), pl.LazyFrame)
 
