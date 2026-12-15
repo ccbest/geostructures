@@ -42,7 +42,7 @@ installing these dependencies using the below commands will ensure the correct v
   * Add dataframe support for geopandas and pandas
 
 * `pip install geostructures[pandas]`
-  * Add support for reading pandas DataFrames into collections, and frame calls on them (pandas only, without geopandas)
+  * Add support for reading pandas DataFrames into collections and writing them back (`from_pandas`, `to_pandas`), and frame calls on them (pandas only, without geopandas)
 
 * `pip install geostructures[polars]`
   * Add support for reading Polars DataFrames and LazyFrames into collections (`from_polars`, `to_polars`), and frame calls on them
@@ -380,6 +380,12 @@ parse_shapefile('/path/to/file.zip')
 collection.to_geopandas()
 collection.from_geopandas( a geopandas DataFrame )
 
+# Creates a Polars or pandas DataFrame (see "Polars and pandas tables" below)
+collection.to_polars()
+collection.from_polars( a polars DataFrame or LazyFrame, lon_field=..., lat_field=... )
+collection.to_pandas()
+collection.from_pandas( a pandas DataFrame, lon_field=..., lat_field=... )
+
 # Creates a GeoJSON FeatureCollection
 collection.to_geojson()
 collection.from_geojson( { a geojson featurecollection } )
@@ -394,6 +400,67 @@ collection.from_shapefile('shapefile_name.zip')
 # Shapefiles may contain multiple feature layers, so you can control which ones get read 
 collection.from_shapefile('shapefile_name.zip', read_layers=['layer1', 'layer2'])
 ```
+
+#### Polars and pandas tables
+`to_polars()` writes a collection out as a Polars `DataFrame`, and `to_pandas()` as a pandas
+`DataFrame` (`pip install geostructures[polars]` or `geostructures[pandas]`). The columns come
+in this order: the data columns, then the times (under the source's names, with their zone, or
+`datetime_start` and `datetime_end` where it had none; a column used for both is written once),
+then the geometry.
+
+```python
+from datetime import datetime, timezone
+import polars as pl
+from geostructures import FeatureCollection
+
+df = pl.DataFrame({
+    'vessel': ['a', 'a', 'b', 'b'],
+    'speed': [3.0, 7.5, 12.0, 0.5],
+    'lon': [-0.12, -0.11, -0.10, -0.09],
+    'lat': [51.50, 51.51, 51.52, 51.53],
+    't': [datetime(2025, 1, 1, h, tzinfo=timezone.utc) for h in range(4)],
+})
+fields = dict(time_start_field='t', time_end_field='t', lon_field='lon', lat_field='lat')
+fc = FeatureCollection.from_polars(df, **fields)
+
+fc.to_polars().columns                       # ['vessel', 'speed', 't', 'geometry_type', 'lon', 'lat']
+fc.to_polars().select(df.columns).equals(df) # True
+fc.to_polars(geometry_as='wkt').columns      # ['vessel', 'speed', 't', 'geometry']
+fc.to_pandas()['geometry'][0]                # 'POINT(-0.12 51.5)'
+FeatureCollection.from_polars(fc.to_polars(), **fields) == fc   # True
+```
+
+- **Polars, `geometry_as='geostructures'`** (the default) writes `geometry_type`, a `pl.Enum` of
+  geostructures' shape class names, then the longitude and latitude under the source's names
+  (`longitude` and `latitude` where it had none, or was read with `crs=`), then `z` and `m` where
+  the points have them. In this version it writes points only; a collection holding other shapes
+  raises `ValueError` and points you to `geometry_as='wkt'`.
+- **`geometry_as='wkt'`** writes one `geometry` column, each row the shape's `to_wkt()`, for
+  every kind of shape. **pandas output is always WKT**, points included.
+- `return_geometry=False` leaves the geometry out, `include_properties=[...]` chooses the data
+  columns and their order, and `crs=` projects the coordinates or the WKT.
+- `to_polars(lazy=True)` gives a `LazyFrame`. From a collection read from a `LazyFrame` with no
+  frame calls made on it, and nothing converted on the way in (no `crs=`, no WKT output, no
+  coordinates wrapped into range, no times converted or with gaps, no subset), that is the
+  source's own plan, so nothing runs and a later filter reaches the source. Where geostructures
+  has to add its own columns to the plan, it first checks that the plan still gives the
+  collection's rows in order, and raises `ValueError` if it does not (a `unique()` without
+  `maintain_order`, for instance).
+- A column geostructures writes whose name a data column already has is written as
+  `gs_<name>` (then `gs_<name>_1`, ...), with a `ColumnRenamedWarning` once a session, and the
+  data column keeps its name. `from_polars` and `from_pandas` read a `gs_<name>` column beside a
+  `<name>` column as geostructures' own, so round trips don't add a prefix each time. That
+  goes for a frame of your own too: one with both `lon` and `gs_lon` columns reads `gs_lon` as
+  the longitude.
+
+**Reading them back.** `from_polars` and `from_pandas` recognise `geometry_type` and don't keep
+it as a property; every row must be `'GeoPoint'` in this version. A text `geometry_type` column
+that is not one of geostructures' shape class names (a GIS export's own `'Point'`, for instance)
+raises `ValueError` asking you to rename or drop it. Columns `z` and `m` after `geometry_type`
+are the points' Z and M; before it they stay data. A `geometry` column of WKT points is read as
+the points when the frame has no longitude and latitude columns, and comes back as `longitude`
+and `latitude` on the next `to_polars()`. Through WKT, coordinates come back within 1e-12
+degrees rather than bit for bit.
 
 #### Frame calls on a collection
 A collection read from a Polars or pandas frame keeps that frame, and you can call the
@@ -805,13 +872,19 @@ fc.group_by('vessel', maintain_order=True).first().columns  # ['vessel', 'speed'
 types (added in Polars 1.36) would let it be a type Polars refuses to compute on, but they are
 marked unstable, so geostructures does not use them yet.
 
-The warnings above are `UserWarning` subclasses:
-`geostructures._frame_calls.NotACollectionWarning`,
-`geostructures._frame_calls.RowsRefusedWarning`,
-`geostructures._frame_calls.TrackOrderWarning` and
-`geostructures._frame_in_place.FrameDroppedWarning`. `warnings.filterwarnings` can match them
-by class or by message. The notes that are logged once rather than warned (the `gs_` names,
-pandas 2) go through the `geostructures` logger.
+The warnings above, and `ColumnRenamedWarning` from `to_polars` and `to_pandas`, are
+`UserWarning` subclasses in `geostructures.errors`: `NotACollectionWarning`,
+`RowsRefusedWarning`, `TrackOrderWarning`, `FrameDroppedWarning` and `ColumnRenamedWarning`.
+`warnings.filterwarnings` can match them by class or by message:
+
+```python
+import warnings
+from geostructures.errors import TrackOrderWarning
+warnings.simplefilter('error', TrackOrderWarning)   # a Track that would become a FeatureCollection raises
+```
+
+The notes that are logged once rather than warned (the `gs_` names a frame call lends, pandas 2)
+go through the `geostructures` logger.
 
 #### Bounding Shapes by Time
 All shapes can be bound by time instants or intervals
