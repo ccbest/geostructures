@@ -14,6 +14,7 @@ import numpy as np
 
 from geostructures._base import BaseShape
 from geostructures._crs import WGS84, is_wgs84, project_xy
+from geostructures._frame_calls import naive_columns
 from geostructures._shapely_io import LazyPoints, LazyShapes, stored_coordinates
 from geostructures.time import _endpoint, _TimeColumns
 from geostructures.utils.conditional_imports import import_optional
@@ -25,8 +26,12 @@ _TIME_KEYS = ('datetime_start', 'datetime_end')
 
 # The hidden names a LazyFrame-held collection's plan keeps the source's own
 # longitude and latitude columns under, for the row-order check (see
-# _LazyFrameRows); never in anything handed to the user
+# _LazyFrameRows), with '_1', '_2'... added where the data has the name;
+# never in anything handed to the user
 _GUARD = ('__gs_lon', '__gs_lat')
+
+# The one field of the struct '__row' is lent as
+_FIELD = '__row'
 
 # Collections longer than this show only their first and last _HTML_EDGE shapes
 _HTML_MAX_ROWS = 10
@@ -122,7 +127,7 @@ class _PolarsFrameCalls:
     (see geostructures._frame_calls): lending columns, reading '__row' back,
     and the methods that summarise a frame rather than give its rows.
 
-    '__row' is lent as a one-field struct, Struct({'i': Int64}), so that
+    '__row' is lent as a one-field struct, Struct({'__row': Int64}), so that
     Polars' numeric and integer selectors (cs.numeric(), cs.integer()) pass
     it by; anything that does change it is caught by positions().
     """
@@ -154,13 +159,15 @@ class _PolarsFrameCalls:
         'iter_slices', 'partition_by', 'row', 'rows', 'rows_by_key', 'serialize', 'show',
         'transpose',
         'melt', 'pivot', 'unpivot',
+        # Groups (step 5 designs grouping), and a column's place by name
+        'get_column_index', 'group_by', 'group_by_dynamic', 'rolling',
     })
 
     @staticmethod
     def _series(pl: Any, column: Any) -> Any:
         """A lent column as a Series, sharing the store's memory"""
         if column.kind == 'row':
-            return pl.Series('i', column.values).to_frame().to_struct(column.name)
+            return pl.Series(_FIELD, column.values).to_frame().to_struct(column.name)
         series = pl.Series(column.name, column.values)
         if column.kind == 'time':
             series = series.cast(pl.Datetime('us', column.zone))
@@ -279,6 +286,11 @@ class _PolarsFrameCalls:
         return frame.clear()
 
     @staticmethod
+    def fields(frame: Any) -> Dict[str, List[str]]:
+        """The struct columns of frame, each with its fields' names"""
+        return _fields(frame.schema)
+
+    @staticmethod
     def held(frame: Any, n: int) -> _FrameRows:
         """The data of a collection of n rows"""
         return _FrameRows(frame, n)
@@ -289,6 +301,35 @@ class _PolarsFrameCalls:
         import polars as pl  # pylint: disable=import-outside-toplevel
 
         return isinstance(value, pl.DataFrame)
+
+    @staticmethod
+    def is_missing_mask(key: Any) -> bool:
+        """Whether key is a boolean mask with missing values"""
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        return isinstance(key, pl.Series) and key.dtype == pl.Boolean and key.null_count() > 0
+
+    @staticmethod
+    def item_key(key: Any, frame: Any, row: str) -> Any:
+        """
+        The key frame[rows, columns] takes on the lent frame, whose last
+        column is '__row': a column's position counts the other columns
+        alone, '__row' is not a column (Polars' own error), and every column
+        chosen keeps '__row', so the rows are still a collection's
+        """
+        if len(key) != 2:
+            return key
+        rows, columns = key
+        chosen = frame.clear().drop(row)[:, columns]
+        if not hasattr(chosen, 'columns'):
+            return rows, chosen.name
+        names = chosen.columns
+        return rows, (names + [row] if len(names) == frame.width - 1 else names)
+
+    @staticmethod
+    def kept_fields(frame: Any, keep: Dict[str, List[str]]) -> Any:
+        """frame with each struct column of keep holding those fields alone"""
+        return _kept_fields(frame, keep)
 
     @staticmethod
     def lazied(plan: Any, columns: List[str], n: int) -> '_LazyFrameRows':
@@ -323,6 +364,11 @@ class _PolarsFrameCalls:
         return frame.with_columns(lent)
 
     @staticmethod
+    def lent_like(frame: Any) -> List[str]:
+        """The columns of frame of '__row's own type"""
+        return _lent_like(frame.schema)
+
+    @staticmethod
     def mutates(name: str, kwargs: Dict[str, Any]) -> bool:  # pylint: disable=unused-argument
         """Whether the method name changes the frame it is called on: no Polars method is treated so"""
         return False
@@ -344,9 +390,9 @@ class _PolarsFrameCalls:
         if row not in frame.columns:
             return 'changed', None
         column = frame.get_column(row)
-        if column.dtype != pl.Struct({'i': pl.Int64}):
+        if column.dtype != pl.Struct({_FIELD: pl.Int64}):
             return 'changed', None
-        field = column.struct.field('i')
+        field = column.struct.field(_FIELD)
         if column.null_count() or field.null_count():
             return 'nulls', None
         return 'ok', field.to_numpy()
@@ -404,10 +450,10 @@ class _PolarsFrameCalls:
         if row not in result.columns:
             return False
         column = result.get_column(row)
-        if column.dtype != pl.Struct({'i': pl.Int64}) or column.null_count():
+        if column.dtype != pl.Struct({_FIELD: pl.Int64}) or column.null_count():
             return False
-        field = column.struct.field('i')
-        lent_field = lent.get_column(row).struct.field('i')
+        field = column.struct.field(_FIELD)
+        lent_field = lent.get_column(row).struct.field(_FIELD)
         if field.null_count() or field.chunk_lengths() != lent_field.chunk_lengths():
             return False
 
@@ -424,12 +470,44 @@ class _PolarsFrameCalls:
             return False
 
     @staticmethod
+    def without(value: Any, row: str) -> Any:  # pylint: disable=unused-argument
+        """A call's result that is not a frame: Polars gives none indexed by the columns"""
+        return value
+
+    @staticmethod
     def writing() -> Any:
         """The context a call that changes the frame in place runs in: none is needed"""
         return contextlib.nullcontext()
 
 
 _FRAME_CALLS = _PolarsFrameCalls()
+
+
+def _fields(schema: Any) -> Dict[str, List[str]]:
+    """The struct columns of schema, each with its fields' names"""
+    import polars as pl  # pylint: disable=import-outside-toplevel
+
+    return {
+        x: [field.name for field in y.fields]
+        for x, y in schema.items() if isinstance(y, pl.Struct)
+    }
+
+
+def _kept_fields(frame: Any, keep: Dict[str, List[str]]) -> Any:
+    """frame (or a plan) with each struct column of keep holding those fields alone"""
+    import polars as pl  # pylint: disable=import-outside-toplevel
+
+    return frame.with_columns([
+        pl.struct([pl.col(x).struct.field(y) for y in fields]).alias(x)
+        for x, fields in keep.items()
+    ])
+
+
+def _lent_like(schema: Any) -> List[str]:
+    """The columns of schema of '__row's own type"""
+    import polars as pl  # pylint: disable=import-outside-toplevel
+
+    return [x for x, y in schema.items() if y == pl.Struct({_FIELD: pl.Int64})]
 
 
 class _LazyFrameRows(Sequence[Dict]):
@@ -439,7 +517,7 @@ class _LazyFrameRows(Sequence[Dict]):
     gather) rather than collecting.
 
     The plan also yields the source's longitude and latitude columns (under
-    the hidden names in _GUARD, for a plan from_polars made). When it is
+    hidden names from _GUARD, for a plan from_polars made). When it is
     collected they are read as from_polars read them and compared with the
     stored points (see match_points): a plan that gives its rows back in
     another order on a later run (unique, group_by or a join without
@@ -491,7 +569,7 @@ class _LazyFrameRows(Sequence[Dict]):
     @property
     def frame_calls(self) -> '_LazyPolarsFrameCalls':
         """What frame calls need to know about Polars (see geostructures._frame_calls)"""
-        return _LAZY_FRAME_CALLS
+        return _LazyPolarsFrameCalls(self.guard)
 
     @property
     def guard(self) -> Tuple[str, ...]:
@@ -559,7 +637,7 @@ class _PendingRows:  # pylint: disable=too-few-public-methods
     @property
     def frame_calls(self) -> '_LazyPolarsFrameCalls':
         """What frame calls need to know about Polars (see geostructures._frame_calls)"""
-        return _LAZY_FRAME_CALLS
+        return _LazyPolarsFrameCalls(self.guard)
 
 
 class _LazyPolarsFrameCalls:
@@ -580,9 +658,6 @@ class _LazyPolarsFrameCalls:
 
     indexers: frozenset = frozenset()
 
-    # The row-order check's columns (see check_guard)
-    hidden = _GUARD
-
     # As for a DataFrame: reducers keeping the column names, the methods that
     # run the plan or describe it, which would show '__row', and the reshapes
     summaries = frozenset({
@@ -591,11 +666,16 @@ class _LazyPolarsFrameCalls:
         'collect_async', 'collect_batches', 'collect_schema', 'execute', 'explain', 'fetch',
         'inspect', 'profile', 'serialize', 'show', 'show_graph',
         'melt', 'pivot', 'unpivot',
+        'group_by', 'group_by_dynamic', 'rolling',
     })
 
-    @staticmethod
+    def __init__(self, guard: Tuple[str, ...]):
+        # The row-order check's columns the plan keeps, under hidden names
+        # (see check_guard)
+        self.hidden = guard
+
     def call(  # pylint: disable=too-many-arguments
-        frame: Any, row: str, name: str, args: Tuple, kwargs: Dict[str, Any]
+        self, frame: Any, row: str, name: str, args: Tuple, kwargs: Dict[str, Any]
     ) -> Any:
         """The plan's method name, called on the lent plan"""
         import polars as pl  # pylint: disable=import-outside-toplevel
@@ -613,11 +693,11 @@ class _LazyPolarsFrameCalls:
                 # _frame_calls to name back)
                 return getattr(frame, name)(*args, **kwargs)
             kept = chosen.collect_schema().names()
-            keep = [x for x in (row, *_GUARD) if x in names and x not in kept]
+            keep = [x for x in (row, *self.hidden) if x in names and x not in kept]
             return getattr(frame, name)(*keep, *args, **kwargs)
         if name == 'unique' and not args and kwargs.get('subset') is None:
             # Unique over every column but '__row' and the hidden ones
-            hidden = {row, *_GUARD}
+            hidden = {row, *self.hidden}
             kwargs = {**kwargs, 'subset': [x for x in names if x not in hidden]}
         return getattr(frame, name)(*args, **kwargs)
 
@@ -648,11 +728,10 @@ class _LazyPolarsFrameCalls:
         """
         return True, getattr(empty, name)
 
-    @staticmethod
-    def drop(frame: Any, names: List[str]) -> Any:
+    def drop(self, frame: Any, names: List[str]) -> Any:
         """A plan handed to the user, without the columns names or the hidden ones"""
         present = frame.collect_schema().names()
-        return frame.drop([x for x in (*names, *_GUARD) if x in present])
+        return frame.drop([x for x in (*names, *self.hidden) if x in present])
 
     @staticmethod
     def dropped_at(frame: Any, at: List[int]) -> Any:
@@ -678,11 +757,31 @@ class _LazyPolarsFrameCalls:
         return pl.LazyFrame(schema=frame.collect_schema())
 
     @staticmethod
+    def fields(frame: Any) -> Dict[str, List[str]]:
+        """The struct columns of frame's plan, each with its fields' names"""
+        return _fields(frame.collect_schema())
+
+    @staticmethod
     def is_frame(value: Any) -> bool:
         """Whether value is a polars.LazyFrame"""
         import polars as pl  # pylint: disable=import-outside-toplevel
 
         return isinstance(value, pl.LazyFrame)
+
+    @staticmethod
+    def is_missing_mask(key: Any) -> bool:
+        """A LazyFrame takes no mask: see _PolarsFrameCalls.is_missing_mask"""
+        return _PolarsFrameCalls.is_missing_mask(key)
+
+    @staticmethod
+    def item_key(key: Any, frame: Any, row: str) -> Any:  # pylint: disable=unused-argument
+        """A LazyFrame takes no key but a slice (its own TypeError)"""
+        return key
+
+    @staticmethod
+    def kept_fields(frame: Any, keep: Dict[str, List[str]]) -> Any:
+        """The plan with each struct column of keep holding those fields alone"""
+        return _kept_fields(frame, keep)
 
     @staticmethod
     def lend(frame: Any, row: str, columns: List[Any]) -> Any:
@@ -692,7 +791,7 @@ class _LazyPolarsFrameCalls:
         """
         import polars as pl  # pylint: disable=import-outside-toplevel
 
-        idx = pl.col(row).struct.field('i')
+        idx = pl.col(row).struct.field(_FIELD)
 
         def _taken(values: np.ndarray) -> Any:
             return pl.lit(pl.Series(values)).gather(idx)
@@ -719,6 +818,11 @@ class _LazyPolarsFrameCalls:
         return frame.with_columns([_PolarsFrameCalls._series(pl, x) for x in columns])
 
     @staticmethod
+    def lent_like(frame: Any) -> List[str]:
+        """The columns of frame's plan of '__row's own type"""
+        return _lent_like(frame.collect_schema())
+
+    @staticmethod
     def mutates(name: str, kwargs: Dict[str, Any]) -> bool:  # pylint: disable=unused-argument
         """Whether the method name changes the plan it is called on: none does"""
         return False
@@ -738,11 +842,10 @@ class _LazyPolarsFrameCalls:
         import polars as pl  # pylint: disable=import-outside-toplevel
 
         return rows.plan.with_row_index(row).with_columns(
-            pl.struct(pl.col(row).cast(pl.Int64).alias('i')).alias(row)
+            pl.struct(pl.col(row).cast(pl.Int64).alias(_FIELD)).alias(row)
         )
 
-    @staticmethod
-    def pending(result: Any, row: str, lent: List[str], rows: Any) -> Optional[_PendingRows]:
+    def pending(self, result: Any, row: str, lent: List[str], rows: Any) -> Optional[_PendingRows]:
         """
         The data of the collection a call gave, from its plan: without the
         lent columns lent, keeping '__row' and the checked columns. None
@@ -752,23 +855,22 @@ class _LazyPolarsFrameCalls:
         import polars as pl  # pylint: disable=import-outside-toplevel
 
         schema = result.collect_schema()
-        if schema.get(row) != pl.Struct({'i': pl.Int64}):
+        if schema.get(row) != pl.Struct({_FIELD: pl.Int64}):
             return None
         names = schema.names()
         drop = [x for x in lent if x in names]
         guard = rows.guard if all(x in names for x in rows.guard) else ()
-        hidden = {row, *drop, *_GUARD}
+        hidden = {row, *drop, *self.hidden}
         return _PendingRows(
             result.drop(drop), row, [x for x in names if x not in hidden], guard, rows.crs
         )
 
-    @staticmethod
-    def row_places(frame: Any, lent: Any, row: str) -> List[int]:
+    def row_places(self, frame: Any, lent: Any, row: str) -> List[int]:
         """The places in the plan of '__row' renamed, and of the hidden columns: by their types"""
         row_type = lent.collect_schema()[row]
         return [
             i for i, (name, dtype) in enumerate(frame.collect_schema().items())
-            if dtype == row_type or name in _GUARD
+            if dtype == row_type or name in self.hidden
         ]
 
     @staticmethod
@@ -797,9 +899,6 @@ class _LazyPolarsFrameCalls:
         and explain() unoptimized (optimized, Polars leaves them out)
         """
         return name == 'serialize' or (name == 'explain' and kwargs.get('optimized') is False)
-
-
-_LAZY_FRAME_CALLS = _LazyPolarsFrameCalls()
 
 
 def check_guard(
@@ -966,6 +1065,36 @@ def _time_endpoints(pl: Any, frame: Any, field: str):
     return micros, present, tzs, None
 
 
+def _naive(pl: Any, frame: Any, start: str, end: str) -> Dict[str, bool]:
+    """
+    Whether each time role's source column is a datetime without a timezone;
+    an endpoint without a column of its own takes the other's (see
+    _TimeColumns.from_endpoints)
+    """
+    schema = frame.schema
+
+    def _one(field: str) -> Optional[bool]:
+        if field not in schema:
+            return None
+        dtype = schema[field]
+        return isinstance(dtype, pl.Datetime) and dtype.time_zone is None
+
+    first, last = _one(start), _one(end)
+    return {
+        'datetime_start': bool(first if first is not None else last),
+        'datetime_end': bool(last if last is not None else first),
+    }
+
+
+def _free(name: str, taken: List[str]) -> str:
+    """name, or name with '_1', '_2'... added, whichever is not in taken"""
+    free, k = name, 0
+    while free in taken:
+        k += 1
+        free = f'{name}_{k}'
+    return free
+
+
 def shapes_from_polars(
     df: Any,
     time_start_field: str = 'datetime_start',
@@ -1068,19 +1197,23 @@ def shapes_from_polars(
     if lazy:
         # The plan keeps the coordinate columns, under hidden names, for the
         # row-order check
+        guard_lon, guard_lat = (_free(x, data_columns) for x in _GUARD)
         plan = df.select(
             *data_columns,
-            pl.col(lon_field).alias(_GUARD[0]),
-            pl.col(lat_field).alias(_GUARD[1]),
+            pl.col(lon_field).alias(guard_lon),
+            pl.col(lat_field).alias(guard_lat),
         )
-        rows = _LazyFrameRows(plan, n, data_columns, *_GUARD, crs)
+        rows = _LazyFrameRows(plan, n, data_columns, guard_lon, guard_lat, crs)
     else:
         rows = _FrameRows(df.drop(store_fields), n)
 
-    columns = {
-        'longitude': lon_field, 'latitude': lat_field,
-        'datetime_start': time_start_field, 'datetime_end': time_end_field,
-    }
+    columns = naive_columns(
+        {
+            'longitude': lon_field, 'latitude': lat_field,
+            'datetime_start': time_start_field, 'datetime_end': time_end_field,
+        },
+        _naive(pl, stores, time_start_field, time_end_field),
+    )
     return LazyPoints(
         lons, lats, times, rows, columns, {k: v for k, v in series.items() if v is not None},
         None if wgs84 else crs,

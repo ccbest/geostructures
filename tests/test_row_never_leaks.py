@@ -207,17 +207,17 @@ def test_a_pandas_row_renamed_among_other_changes_is_found_by_its_memory():
     assert list(out.columns) == ['n', 'lon', 'lat', 't']
 
 
-def test_a_pandas_row_copied_is_found_by_its_values():
-    # Where pandas copied it, the one int64 column of a new name holding its
-    # values; id (0, 1, 2, ... too) had its name in the frame, so is kept
+def test_a_pandas_row_copied_is_found_by_its_type():
+    # Where pandas copied it, the column of a new name of '__row''s own type;
+    # id (0, 1, 2, ... too) had its name in the frame, so is kept
     fc = _collection('pandas')
     with pytest.warns(NotACollectionWarning):
         out = fc.pipe(lambda d: d.rename(columns={'__row': 'r'}).drop(columns='name').copy())
     assert list(out.columns) == ['id', 'lon', 'lat', 't']
-    # Two of new names holding them: neither is dropped
+    # A data column renamed too, holding the same values, is data
     with pytest.warns(NotACollectionWarning):
         out = fc.pipe(lambda d: d.rename(columns={'__row': 'r', 'id': 'j'}).drop(columns='name').copy())
-    assert list(out.columns) == ['j', 'r', 'lon', 'lat', 't']
+    assert list(out.columns) == ['j', 'lon', 'lat', 't']
 
 
 def test_a_rename_of_a_lent_column_is_discarded():

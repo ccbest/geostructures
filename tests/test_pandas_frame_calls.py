@@ -198,6 +198,19 @@ def test_lent_times():
     assert col['end'].tolist() == two['end'].tolist()
 
 
+def test_times_without_a_zone_are_lent_without_one(strict):
+    """F4: a naive source is lent naive, so a naive comparison works as on the bare frame"""
+    frame = _frame()
+    frame['t'] = frame['t'].dt.tz_localize(None)
+    col = _read(frame)
+    assert str(col.dtypes['t']) == 'datetime64[us]'
+    assert col['t'].tolist() == frame['t'].tolist()
+    out = col[col['t'] > pd.Timestamp('2024-01-01 10:00')]
+    assert _ids(out) == frame[frame['t'] > pd.Timestamp('2024-01-01 10:00')]['id'].tolist()
+    assert out[0].dt.start == T0 + timedelta(hours=11)
+    assert str(_read(_frame()).dtypes['t']) == 'datetime64[us, UTC]'
+
+
 def test_rows_without_a_time_are_lent_as_missing(strict):
     frame = _frame()
     frame['t'] = frame['t'].where(frame['id'] % 4 != 0)
@@ -213,6 +226,22 @@ def test_a_frame_without_data_columns(strict):
     assert _lons(out) == [2.0, 3.0]
     assert out.columns.tolist() == ['lon', 'lat']
     assert out[0].properties == {}
+
+
+def test_data_columns_with_both_lent_names(strict):
+    """F5: the data's '__row' and 'gs_row' both stay, and '__row' is lent as 'gs_row_1'"""
+    before = set(_WARNINGS)
+    frame = _frame().assign(__row=lambda x: x['id'] * 2, gs_row=lambda x: x['id'] * 3)
+    col = _read(frame)
+    assert {'__row', 'gs_row'} <= set(col.columns) and 'gs_row_1' not in col.columns
+    out = col.assign(z=1).query('speed > 10')
+    assert [(x.properties['__row'], x.properties['gs_row']) for x in out] == [
+        (x.properties['id'] * 2, x.properties['id'] * 3) for x in out
+    ]
+    _matched(out)
+    assert col.pipe(lambda x: 'gs_row_1' in x.columns)
+    # The once-only warning is left for the tests that read it
+    _WARNINGS.intersection_update(before)
 
 
 # ---------------------------------------------------------------- the cycle
@@ -262,10 +291,13 @@ def test_a_call_that_adds_a_column_takes_nothing(fcol, strict):
 def test_unchanged_is_false_for_any_other_row_numbers(fcol):
     lent, lent_names, calls = _frame_calls._lend(fcol)
     row = lent_names.row
-    assert calls.unchanged(lent.assign(x=1), lent, row)
+    if _pandas_io._copy_on_write(pd):
+        # Without copy-on-write, pandas 2 copies every column for assign, so
+        # the rows are read back instead (and come out the same)
+        assert calls.unchanged(lent.assign(x=1), lent, row)
     for result in (
         lent.drop(columns=row),
-        lent.assign(**{row: lent[row].astype('float64')}),
+        lent.assign(**{row: lent[row].astype(object)}),
         pd.concat([lent, lent[[row]]], axis=1),  # two columns of that name
         lent.iloc[::-1],
         lent.iloc[:-1],
@@ -295,10 +327,88 @@ def test_rows_with_no_point_are_refused(fcol):
             assert call() is fcol
 
 
+# ---------------------------------------------------------------- value calls over the whole frame
+
+
+def _numbers(n=10):
+    """Numbers alone (so every call below works on the bare frame), each row's lon its position"""
+    return pd.DataFrame({
+        'speed': np.arange(float(n)),
+        'k': np.arange(n) % 3,
+        'lon': np.arange(float(n)),
+        'lat': np.zeros(n),
+    }, index=np.arange(n) * 10)
+
+
+def _where_in_place(x):
+    x.where(x['speed'] < 5, 5, inplace=True)
+
+
+def _whole_row(x):
+    x.loc[0] = 1
+
+
 @pytest.mark.parametrize('call', [
-    lambda x: x.astype({'__row': float}),
+    lambda x: x.clip(0, 5),
+    lambda x: x.where(x['speed'] < 5, 5),
+    lambda x: x.where(x['speed'] > 1),
+    lambda x: x.mask(x['speed'] > 5, 5),
+    lambda x: x.replace(0, np.nan),
+    lambda x: x.replace(3.0, 30.0),
+    lambda x: x.round(-1),
+    lambda x: x.diff(),
+    lambda x: x.pct_change(),
+    lambda x: x.abs(),
+    lambda x: x.mul(2),
+    lambda x: x.rsub(1),
+    lambda x: x.cumsum(),
+    lambda x: x.where(x['speed'] > 2).fillna(0),
+    lambda x: x.where(x['speed'] > 2).ffill(),
+    lambda x: x.where(x['speed'] > 2).interpolate(),
+    lambda x: x.astype(float),
+    lambda x: x.transform(np.log1p),
+    lambda x: x.transform(lambda c: c),
+    lambda x: x.apply(lambda c: c * 2),
+    lambda x: x.sort_values('speed', ascending=False).clip(0, 5),
+    lambda x: x.query('speed > 3').round(-1),
+])
+def test_value_calls_change_the_data_alone(call, mode):
+    """F1, F2: every row keeps its point, and the data is what the bare frame gives"""
+    bare = call(_numbers())
+    col = FeatureCollection.from_pandas(_numbers(), lon_field='lon', lat_field='lat')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        out = call(col)
+    assert type(out) is FeatureCollection
+    assert _lons(out) == (bare.index // 10).astype(float).tolist()
+    pd.testing.assert_frame_equal(
+        out._shapes._source.properties.frame, bare.drop(columns=['lon', 'lat'])
+    )
+
+
+@pytest.mark.parametrize('call', [_where_in_place, _whole_row])
+def test_value_calls_in_place_change_the_data_alone(call, mode):
+    bare = _numbers()
+    call(bare)
+    col = FeatureCollection.from_pandas(_numbers(), lon_field='lon', lat_field='lat')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        call(col)
+    assert _lons(col) == np.arange(10.0).tolist()
+    pd.testing.assert_frame_equal(
+        col._shapes._source.properties.frame, bare.drop(columns=['lon', 'lat'])
+    )
+
+
+def test_a_cast_naming_the_row_numbers_keeps_the_rows(fcol, strict):
+    out = fcol.astype({'__row': float})
+    assert type(out) is FeatureCollection
+    _matched(out)
+
+
+@pytest.mark.parametrize('call', [
     lambda x: x.set_index('__row'),
-    lambda x: x.drop(columns=['__row']),
+    lambda x: x.drop(columns=['__row'], errors='ignore'),
 ])
 def test_a_frame_that_is_not_the_rows_is_the_tools_own(fcol, call):
     with pytest.warns(NotACollectionWarning, match='plain pandas frame'):
@@ -320,6 +430,105 @@ def test_the_tools_own_errors_come_through(fcol):
         fcol.sort_values('nope')
     with pytest.raises(KeyError):
         _ = fcol['nope']
+
+
+def test_a_row_or_a_result_per_column_has_no_row_numbers(fcol, strict):
+    """F3: a Series indexed by the columns has no '__row' entry, and is typed as on the bare frame"""
+    bare = _frame()[fcol.columns.tolist()]
+    for out, expected in (
+        (fcol.iloc[0], bare.iloc[0]),
+        (fcol.head(1).squeeze(), bare.head(1).squeeze()),
+        (fcol.apply(lambda x: x.max()), bare.apply(lambda x: x.max())),
+    ):
+        pd.testing.assert_series_equal(out, expected)
+    # Numbers alone, with a unique index
+    numbers = FeatureCollection.from_pandas(_numbers(), lon_field='lon', lat_field='lat')
+    bare = _numbers()[numbers.columns]
+    for out, expected in (
+        (numbers.iloc[3], bare.iloc[3]),
+        (numbers.loc[30], bare.loc[30]),
+        (numbers.xs(30), bare.xs(30)),
+        (numbers.apply(lambda x: x.sum()), bare.apply(lambda x: x.sum())),
+    ):
+        pd.testing.assert_series_equal(out, expected)
+
+
+def test_functions_given_the_frame(fcol, strict):
+    """pipe and apply give the user's function the lent frame; what comes back never shows '__row'"""
+    assert fcol.pipe(lambda x: '__row' in x.columns)
+    out = fcol.pipe(lambda x: x.query('speed > 10'))
+    assert type(out) is FeatureCollection
+    _matched(out)
+    with pytest.warns(NotACollectionWarning):
+        out = fcol.apply(lambda row: row, axis=1)
+    _no_row(out)
+
+
+def test_a_whole_row_is_written_to_the_data_alone(strict):
+    """A row written whole (a row Series, or a value per column) leaves the points as they were"""
+    col = _read(_frame().reset_index(drop=True))
+    col.iloc[0] = col.iloc[2]
+    col.loc[1] = [99, 'q', 1.0, 'cargo', 0, -1.0, -2.0, T0]
+    col.loc[3, :] = col.loc[4]
+    col.iloc[5, :] = col.iloc[6]
+    assert [x.properties['id'] for x in col][:7] == [2, 99, 2, 4, 4, 6, 6]
+    assert _lons(col)[:3] == [-30.0, -28.5, -27.0]
+    col.loc[7, ['name', 'speed']] = ['z', 0.5]
+    assert col[7].properties['name'] == 'z'
+
+
+def test_calls_that_name_the_row_numbers_fail_as_on_the_bare_frame(fcol):
+    """'__row' is not there for query, eval and drop; set_axis counts the data and lent columns"""
+    for call, error in (
+        (lambda x: x.query('__row > 0'), Exception),
+        (lambda x: x.eval('__row + 1'), Exception),
+        (lambda x: x.drop(columns='__row'), KeyError),
+        (lambda x: x.drop(columns=['speed', '__row']), KeyError),
+        (lambda x: x.set_axis(['a', 'b'], axis=1), ValueError),
+    ):
+        with pytest.raises(error) as raised:
+            call(fcol)
+        assert 'gs_row' not in str(raised.value)
+    names = [f'c{i}' for i in range(len(fcol.columns))]
+    for out in (fcol.set_axis(names, axis=1), fcol.set_axis(labels=names, axis='columns')):
+        assert type(out) is FeatureCollection
+        assert list(out.columns)[:5] == names[:5]
+    assert type(fcol.set_axis(list(range(N)))) is FeatureCollection
+    assert type(fcol.drop(columns=['speed'])) is FeatureCollection
+
+
+def test_pandas_has_no_struct_fields(fcol):
+    calls = _frame_calls._lend(fcol)[2]
+    frame = pd.DataFrame({'a': [1]})
+    assert calls.fields(frame) == {}
+    assert calls.kept_fields(frame, {}) is frame
+
+
+def test_columns_with_reserved_names_are_dropped_silently(fcol, caplog, strict):
+    """F3: a new column named '__gs_...' or '__row...' never reaches the data (reserved prefixes)"""
+    with caplog.at_level(logging.WARNING, logger='geostructures'):
+        out = fcol.assign(__gs_flag=1, __rowid=2, flag=3)
+    assert type(out) is FeatureCollection
+    assert '__gs_flag' not in out.columns and '__rowid' not in out.columns and 'flag' in out.columns
+    assert not caplog.text
+
+
+def test_grouping_gives_no_row_numbers(fcol, strict):
+    """F3: step 5 designs grouping; until then a group's result never holds '__row'"""
+    for out in (
+        fcol.groupby('track').sum(numeric_only=True),
+        fcol.groupby('track').first(),
+        fcol.groupby('track').agg('max'),
+        fcol.resample('6h', on='t').size(),
+        fcol.rolling(2).sum(numeric_only=True),
+        fcol.expanding().mean(numeric_only=True),
+        fcol.ewm(2).mean(numeric_only=True),
+    ):
+        assert '__row' not in getattr(out, 'columns', out.index)
+    assert fcol.groupby('track').first().columns.tolist() == fcol.columns.tolist()[:1] + [
+        'name', 'speed', 'kind', 'lon', 'lat', 't'
+    ]
+    assert '__row' not in fcol.keys() and fcol.get('__row') is None
 
 
 def test_summaries_are_the_tools_own(fcol, strict):
@@ -487,11 +696,9 @@ def test_pop_insert_and_update(strict):
 @pytest.mark.filterwarnings('ignore::DeprecationWarning')
 def test_in_place_calls_that_lose_the_rows_are_refused(fcol):
     before = _ids(fcol)
-    with pytest.warns(RowsRefusedWarning, match='rows that have no point or time, so it was not applied'):
-        fcol.where(fcol['speed'] > 5, inplace=True)
     with pytest.warns(NotACollectionWarning, match="'__row' column is gone or was changed"):
         fcol.drop(columns=['__row'], inplace=True)
-    with pytest.warns(RowsRefusedWarning):
+    with pytest.warns(RowsRefusedWarning, match='rows that have no point or time, so it was not applied'):
         fcol.loc[999, 'speed'] = 1.0
     assert _ids(fcol) == before
 
@@ -528,6 +735,58 @@ def test_indexers_read(fcol, strict):
     assert isinstance(fcol.loc[mask, 'speed'], pd.Series)
     assert fcol.iat[2, 0] == 2
     assert fcol.iloc[2]['speed'] == _frame()['speed'].iloc[2]
+
+
+def test_a_columns_position_counts_the_data_and_lent_columns(fcol, strict):
+    """F3: no position reaches '__row', and it is not a label to [], loc or at either"""
+    for i, name in enumerate(fcol.columns):
+        assert fcol.iloc[:, i].name == name
+        assert fcol.iat[3, i] == fcol[name].iloc[3]
+    assert fcol.iloc[:, -1].name == 't' and fcol.iat[0, -1] == _frame()['t'].iloc[0]
+    for key in (slice(None), slice(0, None)):
+        out = fcol.iloc[1:4, key]
+        assert type(out) is FeatureCollection and _ids(out) == [1, 2, 3]
+    with pytest.warns(NotACollectionWarning):
+        out = fcol.iloc[:, [0, 2]]
+    assert out.columns.tolist() == [fcol.columns[0], fcol.columns[2]]
+    for indexer in (fcol.iloc, fcol.iat):
+        with pytest.raises(IndexError):
+            indexer[0, len(fcol.columns)]  # pylint: disable=pointless-statement
+    for key in ('__row', ['id', '__row']):
+        with pytest.raises(KeyError):
+            fcol.loc[:, key]  # pylint: disable=pointless-statement
+    with pytest.raises(KeyError):
+        fcol.at[_frame().index[0], '__row']  # pylint: disable=pointless-statement
+    for key in ('__row', ('id', 'speed')):
+        with pytest.raises(KeyError):
+            fcol[key]  # pylint: disable=pointless-statement
+
+
+def test_a_mask_with_missing_values(fcol):
+    """F7: the error says what to do"""
+    mask = pd.array([True, None] * (N // 2), dtype='boolean')
+    for key in (mask, pd.Series(mask)):
+        with pytest.raises(ValueError, match='has missing values.*Fill them first'):
+            fcol[key]  # pylint: disable=pointless-statement
+    assert len(fcol[mask.fillna(False)]) == N // 2
+
+
+def test_the_tools_warnings_point_at_the_users_line(fcol, monkeypatch):
+    """F7: a warning pandas gives during a call is shown at the line making it"""
+    def _warned(name):
+        method = getattr(pd.DataFrame, name)
+
+        def _call(self, *args, **kwargs):
+            warnings.warn(f'{name} is deprecated', FutureWarning, stacklevel=2)
+            return method(self, *args, **kwargs)
+        monkeypatch.setattr(pd.DataFrame, name, _call)
+
+    for name in ('query', 'insert'):
+        _warned(name)
+    for call in (lambda: fcol.query('speed > 3'), lambda: fcol.insert(0, 'x', 1)):
+        with pytest.warns(FutureWarning) as caught:
+            call()
+        assert {x.filename for x in caught} == {__file__}
 
 
 def test_indexers_without_the_rows_are_the_tools_own(fcol):
@@ -601,14 +860,17 @@ def test_polars_item_assignment_is_polars_own():
 
 
 def test_the_adapter_reads_row_numbers():
+    from geostructures._pandas_row import RowArray  # pylint: disable=import-outside-toplevel
+
     calls = _PandasFrameCalls(_PandasRows(_frame()))
-    frame = pd.DataFrame({'__row': [0, 1, 2]})
-    assert calls.positions(frame, '__row')[0] == 'ok'
+    frame = pd.DataFrame({'__row': RowArray(np.arange(3))})
+    status, positions = calls.positions(frame, '__row')
+    assert status == 'ok' and positions.tolist() == [0, 1, 2]
+    assert calls.positions(frame.iloc[:0], '__row')[0] == 'ok'
     assert calls.positions(frame, 'other') == ('changed', None)
-    assert calls.positions(frame.astype('Int64').shift(1), '__row') == ('nulls', None)
-    assert calls.positions(frame.astype(float), '__row') == ('changed', None)
-    assert calls.positions(frame.astype(float).shift(1), '__row') == ('nulls', None)
-    assert calls.positions(frame.astype(str), '__row') == ('changed', None)
+    assert calls.positions(frame.shift(1), '__row') == ('nulls', None)
+    assert calls.positions(pd.DataFrame({'__row': [0, 1, 2]}), '__row') == ('changed', None)
+    assert calls.positions(frame.astype(object), '__row') == ('changed', None)
     assert calls.positions(pd.concat([frame, frame], axis=1), '__row') == ('changed', None)
 
 

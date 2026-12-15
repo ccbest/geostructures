@@ -269,6 +269,32 @@ def test_lent_times_and_a_source_read_with_a_crs(strict):
         col.filter(pl.col('x') > 0)
 
 
+def test_times_without_a_zone_are_lent_without_one(strict):
+    """F4, as on a DataFrame"""
+    frame = _frame().with_columns(pl.col('t').dt.replace_time_zone(None))
+    col = _read(frame.lazy())
+    assert col.collect_schema()['t'] == pl.Datetime('us')
+    after = pl.col('t') > datetime(2024, 1, 1, 10)
+    out = col.filter(after)
+    assert len(out) == N - 11
+    assert out.collect().filter(after).height == N - 11
+
+
+def test_hidden_names_the_source_has(strict):
+    """F6: a source column named like a hidden one is the user's data, and the plan works"""
+    frame = _frame().with_columns(__gs_lon=pl.lit(1.0), __gs_lon_1=pl.lit(2.0), __gs_lat=pl.lit(3.0))
+    col = _read(frame.lazy())
+    assert col._shapes._source.properties.guard == ('__gs_lon_2', '__gs_lat_1')
+    out = col.filter(pl.col('speed') > 10).sort('speed')
+    assert len(out) == int((frame['speed'] > 10).sum())
+    _matched(out)
+    assert [x.properties['__gs_lon'] for x in out] == [1.0] * len(out)
+    assert out.collect().columns == col.collect().columns == [
+        'id', 'name', 'speed', 'k', '__gs_lon', '__gs_lon_1', '__gs_lat', 'lon', 'lat', 't'
+    ]
+    assert out.collect()['__gs_lat'].to_list() == [3.0] * len(out)
+
+
 def test_a_source_without_a_time_lends_none(strict):
     col = FeatureCollection.from_polars(_frame().drop('t').lazy(), lon_field='lon', lat_field='lat')
     assert col.collect_schema().names() == ['id', 'name', 'speed', 'k', 'lon', 'lat']
@@ -313,11 +339,52 @@ def test_results_that_are_not_rows(lazy):
     assert not isinstance(lazy.group_by('name'), pl.LazyFrame)
 
 
+def test_a_struct_a_call_makes_holds_no_hidden_fields(lazy):
+    """F3: pl.struct(pl.all()) on a plan holds neither '__row' nor the hidden columns"""
+    out = lazy.with_columns(pl.struct(pl.all()).alias('s'), pl.struct('__gs_lon').alias('g'))
+    assert list(out[0].properties['s']) == ['id', 'name', 'speed', 'k', 'lon', 'lat', 't']
+    assert 'g' not in out.collect_schema().names()
+    _matched(out)
+
+
+def test_columns_a_call_makes_from_hidden_ones_are_dropped(lazy, strict):
+    """F3: pl.all() reaches '__row' and the hidden columns; what it makes from them is dropped"""
+    out = lazy.with_columns(pl.all().name.suffix('_x'))
+    assert out.collect_schema().names() == [
+        'id', 'name', 'speed', 'k', 'id_x', 'name_x', 'speed_x', 'k_x', 'lon_x', 'lat_x', 't_x',
+        'lon', 'lat', 't',
+    ]
+    _hidden(out.collect())
+    assert len(out) == N
+    _matched(out)
+
+
+def test_grouping_gives_no_hidden_columns(lazy, strict):
+    for out in (
+        lazy.group_by('name', maintain_order=True).agg(pl.all()),
+        lazy.group_by_dynamic('t', every='4h').agg(pl.col('speed').max()),
+        lazy.rolling('t', period='2h').agg(pl.col('speed').sum()),
+    ):
+        assert isinstance(out, pl.LazyFrame)
+        _hidden(out)
+    assert lazy.group_by('name', maintain_order=True).agg(pl.all()).collect_schema().names() == [
+        'name', 'id', 'speed', 'k', 'lon', 'lat', 't'
+    ]
+
+
+def test_pipe_gives_the_lent_plan(lazy, strict):
+    """The user's function gets the lent plan; what it gives back is a collection without them"""
+    assert '__row' in lazy.pipe(lambda x: x.collect_schema().names())
+    out = lazy.pipe(lambda x: x.filter(pl.col('speed') > 10))
+    _matched(out)
+    _hidden(out.collect())
+
+
 def test_rows_that_cannot_be_matched_raise_when_resolved(lazy):
     for call in (
         lambda x: x.join(pl.LazyFrame({'id': [-1]}), on='id', how='full'),
         lambda x: x.with_columns(pl.all().shift(1)),
-        lambda x: x.with_columns(pl.col('__row').struct.with_fields(pl.field('i') + N)),
+        lambda x: x.with_columns(pl.col('__row').struct.with_fields(pl.field('__row') + N)),
     ):
         out = call(lazy)
         with pytest.raises(ValueError, match="lazy chain's rows cannot be matched"):

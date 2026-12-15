@@ -6,12 +6,14 @@ __all__ = ['shapes_from_pandas']
 
 import contextlib
 from datetime import datetime, timezone
+import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
 from geostructures._base import BaseShape
 from geostructures._crs import WGS84, is_wgs84, project_xy
+from geostructures._frame_calls import naive_columns
 from geostructures._shapely_io import LazyPoints
 from geostructures.time import _endpoint, _TimeColumns
 from geostructures.utils.conditional_imports import import_optional
@@ -113,6 +115,17 @@ def _warn_old(pd: Any) -> None:
         )
 
 
+def _names(row: str, value: Any) -> bool:
+    """Whether value (a call's arguments) holds the name row, in a string or a container"""
+    if isinstance(value, str):
+        return re.search(rf'(?<![\w.]){re.escape(row)}(?!\w)', value) is not None
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, (list, tuple, set)):
+        return any(_names(row, x) for x in value)
+    return False
+
+
 class _PandasFrameCalls:
     """
     The pandas part of frame calls on a collection holding a pandas.DataFrame
@@ -120,9 +133,13 @@ class _PandasFrameCalls:
     the methods that summarise a frame rather than give its rows, and the
     calls that change the frame in place.
 
-    '__row' is lent as an int64 column; anything that changes it is caught by
-    positions(). Bound to the rows it lends from, which keep the Series their
-    lent coordinates are made from.
+    '__row' is lent as a column of its own type (see
+    geostructures._pandas_row), which pandas' value calls (arithmetic, clip,
+    where, replace, round, diff, a numpy function) leave as it is, so they
+    change the data as on the bare frame and every row keeps its point; it
+    changes only with the rows, and anything that changes it otherwise is
+    caught by positions(). Bound to the rows it lends from, which keep the
+    Series their lent coordinates are made from.
     """
 
     tool = 'pandas'
@@ -151,6 +168,8 @@ class _PandasFrameCalls:
         'boxplot', 'duplicated', 'equals', 'get', 'hist', 'info', 'items', 'iterrows',
         'itertuples', 'keys', 'transpose',
         'melt', 'pivot', 'pivot_table', 'stack', 'unstack',
+        # Groups and windows (step 5 designs grouping)
+        'ewm', 'expanding', 'groupby', 'resample', 'rolling',
     })
 
     # Methods that change the frame they are called on, rather than give a new one
@@ -163,10 +182,24 @@ class _PandasFrameCalls:
     def call(  # pylint: disable=too-many-arguments
         frame: Any, row: str, name: str, args: Tuple, kwargs: Dict[str, Any]
     ) -> Any:
-        """The frame's method name, called on the lent frame"""
+        """
+        The frame's method name, called on the lent frame. A call that names
+        '__row' (drop, query, eval) or counts the columns (set_axis) is first
+        tried on the frame without it and without rows, so that it fails as
+        it would were '__row' not there
+        """
         if name == 'drop_duplicates' and not args and kwargs.get('subset') is None:
             # Over every column but '__row', which differs on every row
             kwargs = {**kwargs, 'subset': [x for x in frame.columns if x != row]}
+        if name in ('drop', 'eval', 'query', 'set_axis'):
+            axis = kwargs['axis'] if 'axis' in kwargs else args[1] if len(args) > 1 else 0
+            columns = name == 'set_axis' and axis in (1, 'columns')
+            if columns or _names(row, (args, kwargs)):
+                probe = _PandasFrameCalls.data(frame.iloc[:0], [row])
+                getattr(probe, name)(*args, **{**kwargs, **({'inplace': False} if 'inplace' in kwargs else {})})
+            if columns:
+                labels = [*(args[0] if args else kwargs['labels']), row]
+                args, kwargs = (labels, *args[1:]), {k: v for k, v in kwargs.items() if k != 'labels'}
         return getattr(frame, name)(*args, **kwargs)
 
     @staticmethod
@@ -235,9 +268,49 @@ class _PandasFrameCalls:
         return frame.iloc[:0]
 
     @staticmethod
+    def fields(frame: Any) -> Dict[str, List[str]]:  # pylint: disable=unused-argument
+        """The struct columns of frame: pandas has none"""
+        return {}
+
+    @staticmethod
     def held(frame: Any, n: int) -> _PandasRows:  # pylint: disable=unused-argument
         """The data of a collection of n rows"""
         return _PandasRows(frame)
+
+    def indexer_key(  # pylint: disable=too-many-arguments
+        self, indexer: str, key: Any, frame: Any, row: str, write: bool = False
+    ) -> Any:
+        """
+        The key for indexer (loc, iloc, at, iat) on the lent frame, whose
+        last column is '__row': a column's position (iloc, iat) counts the
+        other columns alone, and choosing every column by position keeps
+        '__row', as choosing them by label (loc) does; a column label of
+        '__row' (loc, at) raises pandas' own KeyError. A key to write to
+        (write) chooses the other columns alone, a whole row among them
+        """
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        if write and indexer in ('loc', 'iloc') and not isinstance(key, tuple):
+            key = (key, slice(None))
+        if not isinstance(key, tuple) or len(key) != 2:
+            return key
+        rows, columns = key
+        if indexer in ('loc', 'at'):
+            labels = columns if isinstance(columns, list) else [columns]
+            if any(isinstance(x, str) and x == row for x in labels):
+                getattr(self.data(frame.iloc[:0], [row]), indexer)[key]  # pylint: disable=expression-not-assigned
+            if write and indexer == 'loc' and not pd.api.types.is_scalar(columns):
+                # The labels chosen from a frame without '__row'
+                return rows, list(self.data(frame.iloc[:0], [row]).loc[:, columns].columns)
+            return key
+        # The columns chosen, by position, from a frame without '__row'
+        probe = pd.DataFrame(columns=range(frame.shape[1] - 1))
+        chosen = probe.iloc[:, columns]
+        if isinstance(chosen, pd.Series):
+            return rows, chosen.name
+        positions = list(chosen.columns)
+        whole = len(positions) == probe.shape[1] and not write
+        return rows, (positions + [len(positions)] if whole else positions)
 
     @staticmethod
     def is_frame(value: Any) -> bool:
@@ -245,6 +318,26 @@ class _PandasFrameCalls:
         import pandas as pd  # pylint: disable=import-outside-toplevel
 
         return isinstance(value, pd.DataFrame)
+
+    @staticmethod
+    def is_missing_mask(key: Any) -> bool:
+        """Whether key is a boolean mask with missing values"""
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        return (
+            isinstance(key, (pd.Series, pd.api.extensions.ExtensionArray))
+            and pd.api.types.is_bool_dtype(key.dtype) and bool(key.isna().any())
+        )
+
+    @staticmethod
+    def item_key(key: Any, frame: Any, row: str) -> Any:  # pylint: disable=unused-argument
+        """The key for frame[key]: pandas takes a tuple as one column label"""
+        return key
+
+    @staticmethod
+    def kept_fields(frame: Any, keep: Dict[str, List[str]]) -> Any:  # pylint: disable=unused-argument
+        """frame as it is: pandas has no struct columns"""
+        return frame
 
     def lend(self, frame: Any, columns: List[Any]) -> Any:
         """
@@ -261,6 +354,7 @@ class _PandasFrameCalls:
         write raises rather than move a point.
         """
         import pandas as pd  # pylint: disable=import-outside-toplevel
+        from geostructures._pandas_row import RowArray  # pylint: disable=import-outside-toplevel
 
         _warn_old(pd)
         index = frame.index
@@ -270,21 +364,28 @@ class _PandasFrameCalls:
             if column.kind == 'number':
                 series = self._rows.kept(pd, values, index)
             elif column.kind == 'time':
-                series = pd.Series(
-                    values.view('datetime64[us]'), index=index, copy=False
-                ).dt.tz_localize('UTC')
-                if column.zone != 'UTC':
-                    series = series.dt.tz_convert(column.zone)
+                series = pd.Series(values.view('datetime64[us]'), index=index, copy=False)
+                if column.zone is not None:
+                    series = series.dt.tz_localize('UTC')
+                    if column.zone != 'UTC':
+                        series = series.dt.tz_convert(column.zone)
                 if column.has is not None:
                     # Rows without a time hold 0 in the store; lent as missing
                     series = series.where(column.has)
             else:
-                series = pd.Series(values, index=index, copy=False)
+                series = pd.Series(RowArray(values), index=index, copy=False)
             lent[column.name] = series
 
         if frame.columns.has_duplicates:
             return pd.concat([frame, pd.DataFrame(lent)], axis=1)
         return pd.DataFrame({**{x: frame[x] for x in frame.columns}, **lent}, copy=False)
+
+    @staticmethod
+    def lent_like(frame: Any) -> List[str]:
+        """The columns of frame of '__row's own type"""
+        from geostructures._pandas_row import RowDtype  # pylint: disable=import-outside-toplevel
+
+        return [x for x, y in frame.dtypes.items() if isinstance(y, RowDtype)]
 
     def mutates(self, name: str, kwargs: Dict[str, Any]) -> bool:
         """Whether the method name changes the frame it is called on"""
@@ -300,49 +401,36 @@ class _PandasFrameCalls:
         """
         The positions '__row' holds: ('ok', positions); ('nulls', None) where
         some are missing; ('changed', None) where '__row' is gone or no longer
-        a column of integers
+        the type it was lent as
         """
         import pandas as pd  # pylint: disable=import-outside-toplevel
+        from geostructures._pandas_row import RowDtype  # pylint: disable=import-outside-toplevel
 
         if row not in frame.columns:
             return 'changed', None
         column = frame[row]
-        if not isinstance(column, pd.Series):
-            # More than one column of that name
+        if not isinstance(column, pd.Series) or not isinstance(column.dtype, RowDtype):
+            # More than one column of that name, or of another type
             return 'changed', None
-        integer = pd.api.types.is_integer_dtype(column.dtype)
-        if integer or pd.api.types.is_float_dtype(column.dtype):
-            if column.hasnans:
-                return 'nulls', None
-            if integer:
-                return 'ok', column.to_numpy(dtype=np.int64)
-        return 'changed', None
+        positions = column.array.positions  # type: ignore[attr-defined]
+        if len(positions) and positions.min() < 0:
+            return 'nulls', None
+        return 'ok', positions
 
     @staticmethod
     def row_places(frame: Any, lent: Any, row: str) -> List[int]:
         """
-        The place in frame of '__row' renamed: lent as int64, which data
-        columns share, it is found among the columns the call named anew, as
-        the one holding its very memory, or where pandas copied it, the one
-        int64 column holding its values. None where two hold them: neither is
-        dropped. A column of a name the frame had is never taken for it
+        The places in frame of '__row' renamed: found by its own type, among
+        the columns the call named anew. A column of a name the frame had is
+        never taken for it
         """
-        values = lent[row].to_numpy()
+        from geostructures._pandas_row import RowDtype  # pylint: disable=import-outside-toplevel
+
         lent_names = set(lent.columns)
-        same, equal = [], []
-        for i in range(frame.shape[1]):
-            if frame.columns[i] in lent_names:
-                # A name the frame had: the user's column, or one lent
-                continue
-            column = frame.iloc[:, i]
-            if column.dtype != values.dtype or len(column) != len(values):
-                continue
-            held = column.to_numpy()
-            if np.shares_memory(held, values):
-                same.append(i)
-            elif np.array_equal(held, values):
-                equal.append(i)
-        return same or (equal if len(equal) == 1 else [])
+        return [
+            i for i, (name, dtype) in enumerate(frame.dtypes.items())
+            if name not in lent_names and isinstance(dtype, RowDtype)
+        ]
 
     @staticmethod
     def rows_frame(frame: Any, rows: List[Dict]) -> Any:
@@ -384,10 +472,24 @@ class _PandasFrameCalls:
             return False
 
         def _where(series: Any) -> Tuple[int, Any, int]:
-            values = series.to_numpy()
+            values = series.array.positions
             return values.__array_interface__['data'][0], values.strides, len(values)
 
         return _where(column) == _where(lent[row])
+
+    @staticmethod
+    def without(value: Any, row: str) -> Any:
+        """
+        value, a call's result that is not a frame, without a '__row' entry:
+        a row (iloc[0]) or a result per column (apply) is a Series indexed by
+        the columns, typed as if '__row' had not been there
+        """
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        if not isinstance(value, pd.Series) or row not in value.index:
+            return value
+        value = value.drop(row)
+        return value.infer_objects() if value.dtype == object else value
 
     @staticmethod
     def writing() -> Any:
@@ -466,6 +568,25 @@ def _time_endpoints(pd: Any, df: Any, field: str):
             micros[i], tzs[i] = _endpoint(default_to_zulu(value))
             present[i] = True
     return micros, present, tzs, None
+
+
+def _naive(pd: Any, frame: Any, start: str, end: str) -> Dict[str, bool]:
+    """
+    Whether each time role's source column is a datetime without a timezone;
+    an endpoint without a column of its own takes the other's (see
+    _TimeColumns.from_endpoints)
+    """
+    def _one(field: str) -> Optional[bool]:
+        if field not in frame.columns:
+            return None
+        column = frame[field]
+        return bool(pd.api.types.is_datetime64_any_dtype(column) and column.dt.tz is None)
+
+    first, last = _one(start), _one(end)
+    return {
+        'datetime_start': bool(first if first is not None else last),
+        'datetime_end': bool(last if last is not None else first),
+    }
 
 
 def shapes_from_pandas(
@@ -559,10 +680,13 @@ def shapes_from_pandas(
     times = _TimeColumns.from_endpoints(*start[:3], *end[:3])
 
     rows = _PandasRows(_data(pd, df, [x for x in names if x not in store_fields]))
-    columns = {
-        'longitude': lon_field, 'latitude': lat_field,
-        'datetime_start': time_start_field, 'datetime_end': time_end_field,
-    }
+    columns = naive_columns(
+        {
+            'longitude': lon_field, 'latitude': lat_field,
+            'datetime_start': time_start_field, 'datetime_end': time_end_field,
+        },
+        _naive(pd, df, time_start_field, time_end_field),
+    )
     return LazyPoints(
         lons, lats, times, rows, columns, {k: v for k, v in series.items() if v is not None},
         None if wgs84 else crs,
