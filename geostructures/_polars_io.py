@@ -2,7 +2,10 @@
 Conversion between a sequence of shapes and a Polars frame
 """
 
-__all__ = ['collection_to_html', 'shapes_from_polars', 'shapes_to_polars', 'table_to_polars']
+__all__ = [
+    'collection_to_html', 'frame_has', 'held_from_frame', 'held_from_light', 'light_columns',
+    'light_from_held', 'shapes_from_polars', 'shapes_to_polars', 'table_to_polars',
+]
 
 import contextlib
 import functools
@@ -18,7 +21,8 @@ import numpy as np
 from geostructures._base import BaseShape
 from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._frame_calls import naive_columns
-from geostructures._light_frames import polars_values
+from geostructures._light_frames import light_to_polars, polars_to_light, polars_values
+from geostructures._light_table import LightTable
 from geostructures._shapely_io import LazyPoints, LazyShapes, stored_coordinates
 from geostructures._tables_out import (
     GEOMETRY_AS, GEOMETRY_TYPES, WKT_POINT, WKT_POINT_2D, Table, TableColumn, check_geometry_as,
@@ -159,6 +163,13 @@ class _FrameRows(Sequence[Dict]):
     def frame_calls(self) -> '_PolarsFrameCalls':
         """What frame calls need to know about Polars (see geostructures._frame_calls)"""
         return _FRAME_CALLS
+
+    def rows(self, idx: Sequence[int]) -> List[Dict]:
+        """The rows at the positions idx, as dicts, taken together: each equals the row read alone"""
+        frame = self._frame
+        if not frame.width:
+            return [{} for _ in range(len(idx))]
+        return frame[np.asarray(idx, dtype=np.intp)].rows(named=True)
 
     def take(self, idx: np.ndarray) -> '_FrameRows':
         """The rows idx selects, in its order"""
@@ -1440,6 +1451,69 @@ def shapes_from_polars(
     return points
 
 
+def frame_has(name: str) -> bool:
+    """Whether polars is installed and its DataFrame has the attribute name"""
+    try:
+        import polars as tool  # pylint: disable=import-outside-toplevel
+    except ImportError:
+        return False
+    return hasattr(tool.DataFrame, name)
+
+
+def held_from_frame(rows: Any) -> _FrameRows:
+    """
+    as_frame('polars') from a collection holding another tool's frame
+    (pandas): its data, converted by the tools' own conversion where pyarrow
+    is installed and column by column through numpy where it is not
+    """
+    import_optional('polars')
+    import polars as pl
+
+    frame = rows.frame
+    names = list(frame.columns)
+    series = _from_pandas(pl, frame, names)
+    return _FrameRows(pl.DataFrame([series[x] for x in names]), len(rows))
+
+
+def held_from_light(table: LightTable, converted: Optional[Dict[str, Dict[str, Any]]] = None) -> _FrameRows:
+    """
+    as_frame('polars') from a collection holding no frame: its light table
+    into Polars (reusing and keeping the columns in converted, a list's table's)
+    """
+    import_optional('polars')
+    import polars as pl
+
+    columns = light_columns(table, converted)
+    frame = pl.DataFrame(list(columns.values())) if columns else pl.DataFrame()
+    return _FrameRows(frame, len(table))
+
+
+def light_columns(table: LightTable, converted: Optional[Dict[str, Dict[str, Any]]]) -> Dict[str, Any]:
+    """
+    Each column of a light table as a Polars Series (see _light_frames), in
+    its order. Where converted is given (a list's table's, ListTable.converted),
+    the columns it already holds are reused and the others kept in it, so a
+    second output converts nothing; a Series is never changed in place.
+    """
+    if converted is None:
+        frame = light_to_polars(table)
+        return {x: frame.get_column(x) for x in table.columns}
+    done = converted.setdefault('polars', {})
+    missing = [x for x in table.columns if x not in done]
+    if missing:
+        frame = light_to_polars(table.select(missing))
+        done.update((x, frame.get_column(x)) for x in missing)
+    return {x: done[x] for x in table.columns}
+
+
+def light_from_held(rows: _FrameRows) -> LightTable:
+    """as_frame('light') from a collection holding a Polars DataFrame"""
+    frame = rows.frame
+    if not frame.width:
+        return LightTable({}, {}, len(rows))
+    return polars_to_light(frame)
+
+
 def _is_label(pl: Any, dtype: Any) -> bool:
     """Whether a geometry_type column's type can name shape classes: Enum, Categorical or String"""
     return isinstance(dtype, (pl.Enum, pl.Categorical)) or dtype == pl.String
@@ -1854,12 +1928,17 @@ def table_to_polars(  # pylint: disable=too-many-arguments
     table = make_table(fc, include_properties, return_geometry, geometry_as, crs, stacklevel)
     source = table.source
     if source is None:
-        assert table.rows is not None and table.n is not None
-        # A typed column only where every value stays equal in that type
-        data = {
-            x: polars_values(pl, x, [row.get(x) for row in table.rows])
-            for x in table.data if x not in table.missing
-        }
+        assert table.n is not None
+        if table.light is not None:
+            # The light table's columns (see _light_frames for their types)
+            data = light_columns(table.light, table.converted)
+        else:
+            assert table.rows is not None
+            # A typed column only where every value stays equal in that type
+            data = {
+                x: polars_values(pl, x, [row.get(x) for row in table.rows])
+                for x in table.data if x not in table.missing
+            }
         frame = _eager_table(pl, table, data, table.n)
         return frame.lazy() if lazy else frame
 

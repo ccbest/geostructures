@@ -24,6 +24,9 @@ from geostructures._base import (
     PolygonLikeMixin, PointLikeMixin, LineLikeMixin, MultiShapeBase, BaseShape,
     _cached_property_names
 )
+from geostructures._as_frame import check_tool
+from geostructures._list_table import ListTable, list_table
+from geostructures._as_frame import as_frame as frame_holder
 from geostructures._crs import WGS84, is_wgs84, project_geometries
 from geostructures._columnar import ShapeColumns, points_in_shape, shape_envelope
 from geostructures._frame_calls import (
@@ -90,14 +93,39 @@ class CollectionBase:
     shape only when it is first accessed. Indexing, iterating, filtering and
     exporting create only the shapes they need; accessing `geoshapes`, or
     modifying the collection, creates them all.
+
+    A collection built from a list of shapes keeps that list, and builds a
+    table of their properties, times and points the first time to_polars,
+    to_pandas or as_frame needs it (dropped when the collection is changed
+    in place). as_frame='polars' or 'pandas' (the last keyword of
+    FeatureCollection(...) and Track(...)) holds the data in that tool's
+    frame from the start, as FeatureCollection(shapes).as_frame(...) does;
+    the default, 'light', keeps the list.
     """
 
     _shapes: Union[List[BaseShape], LazyShapes]
 
     @validate_call(config={'arbitrary_types_allowed': True})
-    def __init__(self, geoshapes: List[BaseShape]):
+    def __init__(self, geoshapes: List[BaseShape], as_frame: str = 'light'):
         super().__init__()
+        check_tool(as_frame)
         self._shapes = list(geoshapes)
+        if as_frame != 'light':
+            # As FeatureCollection(shapes).as_frame(as_frame) holds them
+            self._shapes = frame_holder(self, as_frame)._shapes
+            for name in _cached_property_names(type(self)):  # type: ignore[arg-type]
+                self.__dict__.pop(name, None)
+
+    def __getstate__(self) -> Dict[str, Any]:
+        # A list's table is rebuilt when next needed, so pickles stay the size
+        # of the shapes alone. A list of shapes is copied, so copy.copy gives
+        # a collection whose in-place changes leave this one (and the table
+        # it keeps) as it is
+        state = self.__dict__.copy()
+        state.pop('_list_table', None)
+        if isinstance(state.get('_shapes'), list):
+            state['_shapes'] = list(state['_shapes'])
+        return state
 
     @classmethod
     def _from_shapes(
@@ -337,6 +365,16 @@ class CollectionBase:
         """Arrays derived from the shapes, used to filter the whole collection at once"""
         return ShapeColumns(self._shapes)
 
+    @cached_property
+    def _list_table(self) -> ListTable:
+        """
+        The table of a collection built from a list of shapes (its shapes'
+        properties, times and points), built the first time to_polars,
+        to_pandas or as_frame needs it, and dropped, as every value cached
+        here is, when the collection is changed in place
+        """
+        return list_table(self._shapes)
+
     def _repr_html_(self) -> Optional[str]:
         """Notebook display: a header and the table. None (so repr is used) without Polars"""
         try:
@@ -461,6 +499,45 @@ class CollectionBase:
                 break
 
         return mask
+
+    def as_frame(self: _COL_TYPE, tool: str) -> _COL_TYPE:
+        """
+        A collection of the same class with its data held by tool: 'light'
+        (geostructures' own light table), 'polars' or 'pandas'. Only the data
+        changes holder; every point and time stays as it is, and so does the
+        collection (a Track stays a Track, in its order). A collection already
+        held by tool is returned itself.
+
+            fc.as_frame('polars').filter(pl.col('speed') > 5)
+
+        Held by Polars or pandas, the collection takes frame calls (see
+        __getattr__), and a shape it hands out carries its row's properties as
+        the frame has them then: a column added by a frame call shows in
+        fc[i].properties. Held in the light table, or as a list of shapes, it
+        takes none. A collection holding a LazyFrame is collected first (with
+        the check that its rows are still its points, in order) for 'light'
+        or 'pandas'; for 'polars' it is itself.
+
+        Frames hold points only in this version: a collection holding any
+        other shape raises ValueError for 'polars' or 'pandas' (to_polars()
+        and to_pandas() give a table of it), and gives itself for 'light'.
+
+        The data of a collection built from shapes is their properties, as
+        to_polars writes them. A property some shapes lack is a missing value
+        in a frame, so taken back into the light table those shapes have it,
+        as None.
+
+        Args:
+            tool:
+                'light', 'polars' or 'pandas'. Any other value raises
+                ValueError; a tool that is not installed raises ImportError
+                naming the extra to install (geostructures[polars],
+                geostructures[pandas]).
+
+        Returns:
+            A collection of this one's class
+        """
+        return frame_holder(self, tool)
 
     def filter(self, *args: Any, **kwargs: Any):
         """
@@ -1530,9 +1607,9 @@ class Track(CollectionBase):
     """
 
     @validate_call(config={'arbitrary_types_allowed': True})
-    def __init__(self, geoshapes: List[BaseShape]):
+    def __init__(self, geoshapes: List[BaseShape], as_frame: str = 'light'):
         self._check_timed(geoshapes)
-        super().__init__(sorted(geoshapes, key=_start_micros))
+        super().__init__(sorted(geoshapes, key=_start_micros), as_frame)
 
     @staticmethod
     def _check_timed(shapes: Sequence[Any]) -> None:

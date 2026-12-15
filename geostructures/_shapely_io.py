@@ -42,6 +42,10 @@ _TYPE_NAMES = {
     _MULTIPOLYGON: 'MultiGeoPolygon',
 }
 
+# The number of shapes a LazyPoints creates together when every one is asked
+# for (see LazyPoints.__iter__)
+_BATCH = 10_000
+
 
 def _shapely():
     import_optional('shapely')
@@ -527,6 +531,31 @@ class LazyPoints(LazyShapes):
             len(points),
         )
         return new
+
+    def __iter__(self) -> Iterator[BaseShape]:
+        # Where the data can give many rows at once (rows(idx)), the shapes
+        # not yet created are made a batch at a time, their rows taken together
+        bulk = getattr(self._source.properties, 'rows', None)
+        if bulk is None:
+            yield from super().__iter__()
+            return
+        shapes = self._source.shapes
+        for first in range(0, self._n, _BATCH):
+            batch = range(first, min(first + _BATCH, self._n))
+            missing = [row for row in batch if row not in shapes]
+            if missing:
+                self._create(missing, bulk(missing))
+            for row in batch:
+                yield shapes[row]
+
+    def _create(self, rows: List[int], properties: List[Dict]) -> None:
+        """Creates the shapes of the source rows given, with their properties"""
+        source = self._source
+        points, times = source.geometries, source.times
+        for row, props in zip(rows, properties):
+            source.shapes[row] = GeoPoint(
+                points.coordinate(row), dt=times.interval(row), properties=props,
+            )
 
     def _set_source(self, source: _Source, n: int) -> None:
         self._source, self._rows, self._n = source, None, n

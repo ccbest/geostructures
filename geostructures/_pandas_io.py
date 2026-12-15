@@ -2,7 +2,10 @@
 Reading a pandas DataFrame of points into a collection
 """
 
-__all__ = ['shapes_from_pandas', 'table_to_pandas']
+__all__ = [
+    'frame_has', 'held_from_frame', 'held_from_light', 'light_from_held', 'shapes_from_pandas',
+    'table_to_pandas',
+]
 
 import contextlib
 from datetime import datetime, timezone
@@ -14,6 +17,8 @@ import numpy as np
 from geostructures._base import BaseShape
 from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._frame_calls import _state, naive_columns
+from geostructures._light_frames import light_to_pandas, pandas_to_light
+from geostructures._light_table import LightTable
 from geostructures._shapely_io import LazyPoints
 from geostructures._tables_out import (
     WKT_POINT, WKT_POINT_2D, TableColumn, check_geometry_as, geometry_type_error, own_name, wkt_points,
@@ -90,6 +95,19 @@ class _PandasRows(Sequence[Dict]):
         series = pd.Series(view, index=index, copy=False)
         self._kept[id(values)] = (values, series)
         return series
+
+    def rows(self, idx: Sequence[int]) -> List[Dict]:
+        """The rows at the positions idx, as dicts, read column by column: each equals the row read alone"""
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        frame = self._frame
+        positions = np.asarray(idx, dtype=np.intp)
+        out: List[Dict] = [{} for _ in range(len(positions))]
+        for j, name in enumerate(frame.columns):
+            values = frame.iloc[positions, j]
+            for row, value in zip(out, values.tolist() if values.dtype.kind in 'biuf' else list(values)):
+                row[name] = _box(pd, value)
+        return out
 
     def take(self, idx: np.ndarray) -> '_PandasRows':
         """The rows idx selects, in its order"""
@@ -850,6 +868,52 @@ def _from_polars(pd: Any, frame: Any) -> Any:
     return pd.concat([_polars_series(pd, x, index) for x in frame.get_columns()], axis=1)
 
 
+def frame_has(name: str) -> bool:
+    """Whether pandas is installed and its DataFrame has the attribute name"""
+    try:
+        import pandas as tool  # pylint: disable=import-outside-toplevel
+    except ImportError:
+        return False
+    return hasattr(tool.DataFrame, name)
+
+
+def held_from_frame(rows: Any) -> _PandasRows:
+    """
+    as_frame('pandas') from a collection holding another tool's frame
+    (a Polars DataFrame): its data, converted by the tools' own conversion
+    where pyarrow is installed and column by column through numpy where it
+    is not. Copied under pandas 2 without copy-on-write, where a write to the
+    new frame could otherwise reach the Polars frame's memory
+    """
+    import_optional('pandas')
+    import pandas as pd
+
+    _warn_old(pd)
+    frame = rows.frame
+    if not frame.width:
+        return _PandasRows(pd.DataFrame(index=pd.RangeIndex(len(rows))))
+    converted = _from_polars(pd, frame)
+    return _PandasRows(converted if _copy_on_write(pd) else converted.copy(deep=True))
+
+
+def held_from_light(table: LightTable, converted: Any = None) -> _PandasRows:  # pylint: disable=unused-argument
+    """
+    as_frame('pandas') from a collection holding no frame: its light table
+    into pandas (converted, the columns a list's table keeps for Polars, is
+    not used: pandas columns are written to in place, so each frame gets its own)
+    """
+    import_optional('pandas')
+    import pandas as pd
+
+    _warn_old(pd)
+    return _PandasRows(light_to_pandas(table))
+
+
+def light_from_held(rows: _PandasRows) -> LightTable:
+    """as_frame('light') from a collection holding a pandas DataFrame (its index is not kept)"""
+    return pandas_to_light(rows.frame)
+
+
 def _joined(pd: Any, columns: List[Any], index: Any) -> Any:
     """Series side by side as a frame, without a copy"""
     if not columns:
@@ -896,6 +960,11 @@ def table_to_pandas(
             x: frame[x] if share else frame[x].copy(deep=True)
             for x in table.data if x not in table.missing
         }
+    elif table.light is not None:
+        # The light table's columns (see _light_frames for their types)
+        held = light_to_pandas(table.light)
+        index = held.index
+        data = {x: held[x] for x in table.light.columns}
     else:
         assert table.rows is not None
         index = pd.RangeIndex(table.n)

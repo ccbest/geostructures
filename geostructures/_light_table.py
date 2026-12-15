@@ -171,6 +171,39 @@ class LightTable(Sequence[Dict]):
                 nan_is_none.add(name)
         return cls(columns, present, len(rows), frozenset(nan_is_none))
 
+    def rows(self, idx: Sequence[int]) -> List[Dict]:
+        """
+        The rows at the positions idx, as dicts, read column by column: each
+        equals the row read alone (table[i])
+        """
+        positions = np.asarray(idx, dtype=np.intp)
+        out: List[Dict] = [{} for _ in range(len(positions))]
+        for name, values in self._columns.items():
+            taken = values[positions]
+            kind = taken.dtype.kind
+            # tolist() gives Python values (None for NaT), as .item() does
+            listed = list(taken) if kind in 'OT' else taken.tolist()
+            if kind == 'f' and name in self._nan_is_none:
+                listed = [None if math.isnan(x) else x for x in listed]
+            present = self._present.get(name)
+            if present is None:
+                for row, value in zip(out, listed):
+                    row[name] = value
+            else:
+                for row, value, has in zip(out, listed, present[positions].tolist()):
+                    if has:
+                        row[name] = value
+        return out
+
+    def select(self, names: Sequence[str]) -> 'LightTable':
+        """The columns names (each one the table has), in that order, sharing their arrays"""
+        return LightTable(
+            {name: self._columns[name] for name in names},
+            {name: self._present[name] for name in names if name in self._present},
+            self._n,
+            frozenset(x for x in self._nan_is_none if x in names),
+        )
+
     def take(self, idx: np.ndarray) -> 'LightTable':
         """The rows idx selects, in its order"""
         present = {}

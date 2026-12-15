@@ -35,6 +35,8 @@ import numpy as np
 from geostructures._base import BaseShape
 from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._frame_calls import _NAIVE, _state, _zone_name
+from geostructures._light_table import LightTable
+from geostructures._list_table import table_of
 from geostructures._shapely_io import LazyPoints, LazyShapes, _Source, _shapely
 from geostructures.errors import ColumnRenamedWarning
 from geostructures.structures import GeoPoint
@@ -82,7 +84,9 @@ class Table(NamedTuple):
     """
     What a table output holds. source is the collection's _Source where it
     holds a frame (frame calls' state: pending where a lazy chain's rows are
-    not yet known); rows the properties of each row otherwise. data names
+    not yet known); light the light table holding the data of one built from
+    a list of shapes (its table) or held in one; rows the properties of each
+    row otherwise. data names
     the data columns in order, missing those the data lacks (written as
     missing values), and columns follow them. role maps each column of
     columns to the role its values fill ('longitude', 'datetime_start', 'z',
@@ -97,6 +101,9 @@ class Table(NamedTuple):
     columns: List[TableColumn]
     role: Dict[str, str]
     n: Optional[int]
+    light: Optional[LightTable] = None
+    # For a list's table: its columns already converted, by tool (ListTable.converted)
+    converted: Optional[Dict[str, Dict[str, Any]]] = None
 
 
 def check_geometry_as(geometry_as: str, allowed: Sequence[str], tool: str) -> None:
@@ -309,25 +316,20 @@ def _wkt(shapes: Sequence[BaseShape], points: Optional[_Points]) -> List[str]:
     return [x.to_wkt() for x in shapes]
 
 
-def _data_rows(shapes: Sequence[BaseShape]) -> Tuple[List[Dict], _TimeColumns]:
+def _data_rows(shapes: LazyShapes) -> Tuple[List[Dict], _TimeColumns]:
     """
-    The properties of each row of a collection without a frame, without the
-    times its shapes' properties carry, and the times; shapes a LazyShapes has
-    not created yet are read from its source and stay uncreated
+    The properties of each row of lazily created shapes held without a
+    frame, without the times its shapes' properties carry, and the times;
+    shapes not created yet are read from their source and stay uncreated
     """
-    if isinstance(shapes, LazyShapes):
-        created = shapes.created()
-        source = shapes._source  # pylint: disable=protected-access
-        rows = [
-            shapes[i]._properties if created[i]  # pylint: disable=protected-access
-            else (source.properties[shapes._row(i)] or {})  # pylint: disable=protected-access
-            for i in range(len(shapes))
-        ]
-        return rows, shapes.time_columns()
-    return (
-        [x._properties for x in shapes],  # pylint: disable=protected-access
-        _TimeColumns.from_intervals([x.dt for x in shapes]),
-    )
+    created = shapes.created()
+    source = shapes._source  # pylint: disable=protected-access
+    rows = [
+        shapes[i]._properties if created[i]  # pylint: disable=protected-access
+        else (source.properties[shapes._row(i)] or {})  # pylint: disable=protected-access
+        for i in range(len(shapes))
+    ]
+    return rows, shapes.time_columns()
 
 
 def _chosen(
@@ -363,6 +365,8 @@ def table(  # pylint: disable=too-many-arguments,too-many-locals
     source = _state(fc)
     pending = source is not None and '_pending' in fc.__dict__
     rows: Optional[List[Dict]] = None
+    light: Optional[LightTable] = None
+    converted: Optional[Dict[str, Dict[str, Any]]] = None
     shapes: Sequence[BaseShape] = []
     points: Optional[_Points] = None
     if source is not None:
@@ -379,17 +383,39 @@ def table(  # pylint: disable=too-many-arguments,too-many-locals
             source_rows = shapes._source  # pylint: disable=protected-access
             store = source_rows.geometries
             points = _Points(store.longitudes, store.latitudes, store.z, None, store.m, None)
-            rows = [dict(source_rows.properties[i] or {}) for i in range(len(shapes))]
-            times, roles = source_rows.times, source_rows.columns or {}
+            if isinstance(source_rows.properties, LightTable):
+                light = source_rows.properties
+            else:
+                rows = [dict(source_rows.properties[i] or {}) for i in range(len(shapes))]
+            times, roles = source_rows.times, dict(source_rows.columns or {})
+            if source_rows.crs is not None:
+                # A source read with a crs holds WGS84 degrees, not its x and
+                # y, so they go out as longitude and latitude (as frame-held)
+                roles.pop(_LONGITUDE, None)
+                roles.pop(_LATITUDE, None)
+        elif isinstance(shapes, list):
+            # Built from a list: its table, built once and kept
+            listed = table_of(fc)
+            light, times, roles = listed.data, listed.times, {}
+            converted = listed.converted
+            if return_geometry:
+                kept = listed.store
+                points = (
+                    _of_shapes(shapes) if kept is None
+                    else _Points(kept.longitudes, kept.latitudes, kept.z, None, kept.m, None)
+                )
         else:
-            rows, times = _data_rows(shapes)
+            rows, times = _data_rows(shapes)  # type: ignore[arg-type]
             if not rows:
                 # No row has a time
                 times = _TimeColumns.untimed(0)
             roles = {}
             if return_geometry:
                 points = _of_shapes(shapes)
-        names = list(dict.fromkeys(k for row in rows for k in row))
+        names = (
+            light.columns if light is not None
+            else list(dict.fromkeys(k for row in rows for k in row))  # type: ignore[union-attr]
+        )
         n = len(shapes)
 
     columns = _time_columns(times, roles)
@@ -416,6 +442,8 @@ def table(  # pylint: disable=too-many-arguments,too-many-locals
     return Table(
         source, pending, rows, data, missing, named,
         {column.name: role for (role, _), column in zip(columns, named)}, n,
+        None if light is None else light.select([x for x in data if x not in missing]),
+        converted,
     )
 
 

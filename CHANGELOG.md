@@ -420,6 +420,49 @@ to [Semantic Versioning](https://semver.org/).
   pandas category, a `Date` as `datetime64[ms]`, datetimes in their own unit,
   an integer column with a missing value as `float64`), or with pyarrow's own
   conversion where it is installed.
+- **`collection.as_frame(tool)` moves a collection's data into Polars, pandas
+  or geostructures' own light table.** `tool` is `'polars'`, `'pandas'` or
+  `'light'`; the result is a new collection of the same class (a `Track`
+  stays a `Track`, in its order), and the original is unchanged. Only the
+  data changes holder: every point and time stays exactly as it was. Moved
+  into Polars or pandas, a collection takes frame calls, so
+  `FeatureCollection(shapes).as_frame('polars').filter(pl.col('speed') > 5)`
+  works, and a shape it hands out carries its row as the frame has it then (a
+  column added by `with_columns` shows in `fc[i].properties`). Between Polars
+  and pandas the tools' own conversion is used (column by column without
+  pyarrow, as `to_pandas` and `to_polars` do), and the source's column names
+  are kept. A collection holding a `LazyFrame` is collected first for
+  `'pandas'` or `'light'`, with the same row-order check as `collect()`. A
+  collection already held by the tool asked for is returned itself, and
+  `'light'` on a collection built from shapes is that collection. Moved into
+  the light table, a collection takes no frame calls. Frames hold points only
+  for now: a collection holding other shapes raises `ValueError` for
+  `'polars'` or `'pandas'` (`to_polars()` and `to_pandas()` still give a table
+  of it). A property some shapes lack is a missing value in a frame, so it
+  comes back as `None` in those rows. Another name raises `ValueError`, and a
+  tool that is not installed raises `ImportError` naming the extra to install.
+- **`FeatureCollection(shapes, as_frame='polars')` and
+  `Track(shapes, as_frame=...)`**, a new last keyword, give the same
+  collection as `FeatureCollection(shapes).as_frame(...)`. The default,
+  `'light'`, keeps the list of shapes exactly as before.
+- **A collection built from shapes keeps its table.** The first `to_polars()`,
+  `to_pandas()` or `as_frame()` builds one table of the shapes' properties,
+  times and points, and later calls reuse it; it is dropped when the
+  collection is changed in place (`append`, `del fc[i]` and the rest), and
+  built again when a shape in it is changed in place (the deprecated
+  `inplace=True` methods). Nothing is built when the collection is made, and
+  `fc[i]` is still the shape given. The table is left out of pickles, and
+  `copy.copy(fc)` now gets its own list of the shapes, so changing the copy
+  in place no longer changes the original (it shared the list before).
+  `to_pandas()` on such a collection now
+  keeps a column of mixed values (ints with floats, say) as an `object`
+  column holding the values as they are, rather than letting pandas convert
+  them.
+- **A frame call on a collection that holds no frame says what to do.** The
+  `AttributeError` now ends "use fc.as_frame('polars') or
+  fc.as_frame('pandas') first", or, for a collection holding shapes other
+  than points, that frames hold points only for now and `to_polars()` or
+  `to_pandas()` give a table.
 - **Collections display as a table in notebooks.** A `FeatureCollection` or
   `Track` on a line by itself shows a header, such as
   `FeatureCollection: 4,000 shapes x 6 fields (GeoPoint)`, and its
@@ -726,6 +769,12 @@ to [Semantic Versioning](https://semver.org/).
   unchanged.
 
 ### Performance
+
+- **Handing out every shape of a frame-held collection takes the rows
+  together.** Iterating, `geoshapes` and geostructures' in-place methods on a
+  collection holding a Polars `DataFrame`, a pandas frame or the light table
+  read the rows of 10,000 shapes at a time rather than one by one. The shapes
+  and their properties are the same.
 
 - **Polygons and lines convert to shapely from numpy arrays.** Each shape
   computes its vertices once as an array of positions and keeps it alongside

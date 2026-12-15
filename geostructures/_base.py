@@ -80,6 +80,16 @@ _RE_MULTILINESTRING_WKT = re.compile(
 
 SHAPE_VAR = TypeVar('SHAPE_VAR', bound='BaseShape')
 
+# One count of every change made to a shape in place (a deprecated attribute
+# assignment or inplace method), so a value worked out from shapes and kept,
+# such as a list-built collection's table, can tell it may be out of date
+_IN_PLACE_CHANGES = [0]
+
+
+def in_place_changes() -> int:
+    """How many times a shape has been changed in place so far (see _IN_PLACE_CHANGES)"""
+    return _IN_PLACE_CHANGES[0]
+
 
 @lru_cache(maxsize=None)
 def _cached_property_names(cls: type) -> Tuple[str, ...]:
@@ -172,6 +182,7 @@ class BaseShape(ABC):
         )
         self._before_assign((name,))
         self._clear_caches()
+        _IN_PLACE_CHANGES[0] += 1
         object.__setattr__(self, name, value)
 
     def __getstate__(self):
@@ -330,6 +341,7 @@ class BaseShape(ABC):
             f'and {method}() will always return a new shape; pass inplace=False and '
             'use the returned shape instead.'
         )
+        _IN_PLACE_CHANGES[0] += 1
         return True
 
     def _set_attrs(self, **attrs):
