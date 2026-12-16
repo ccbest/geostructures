@@ -740,7 +740,12 @@ to [Semantic Versioning](https://semver.org/).
   holding any other geometry, points with and without Z together, or
   repeated column names is read as before. `from_shapely` and
   `from_ragged_array` given only points keep just their coordinates, so
-  `as_frame('polars')` or `as_frame('pandas')` moves them into a frame.
+  `as_frame('polars')` or `as_frame('pandas')` moves them into a frame. The
+  cost is a little time on the way in and out: for 1 million points
+  `from_shapely` takes about 0.1 s more, and `to_shapely()` and
+  `to_ragged_array()` on such a collection take about 0.2 s more on pandas 3
+  (about 0.5 s on pandas 2), as the shapely points are built again from the
+  coordinates rather than handed back as they came in.
 - **`crs=` on `from_ragged_array()` and `to_ragged_array()`**, as the last
   keyword, with the meaning it has on `from_shapely` and `to_shapely`:
   coordinates read in `crs` are projected to WGS84, and coordinates written
