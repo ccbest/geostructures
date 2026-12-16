@@ -318,6 +318,14 @@ to [Semantic Versioning](https://semver.org/).
   may use CPU-specific vectorized trig routines. Vincenty and Karney outlines
   are still computed point by point.
 
+- **`to_geopandas()` gives its columns in a fixed order: the data columns,
+  then `datetime_start` and `datetime_end`, then `geometry`.** The order came
+  from a Python set, so it changed from one session to the next (string
+  hashing is randomised). Data columns now come in the order the collection
+  holds them (a frame's own order, or the order the shapes' properties first
+  name them), and `include_properties` still gives its own order. The
+  columns, their names and types, the values and the CRS label are as before.
+
 ### Features
 
 - **Collections filter with numpy.** `filter_by_dt`, `filter_by_intersection`,
@@ -719,6 +727,25 @@ to [Semantic Versioning](https://semver.org/).
   imported from where they were. Errors stay Python's own types.
 - **`filter_by_predicate(function)`** filters a collection to the shapes for
   which a function returns True: what `filter(function)` did.
+- **`from_geopandas()` holds a frame of points as a pandas frame, so the
+  collection takes pandas' own methods.** When every geometry is a point,
+  the attribute columns are kept as a pandas `DataFrame` (the times and the
+  coordinates as arrays), as `from_pandas` keeps a frame, so
+  `FeatureCollection.from_geopandas(gdf).query('speed < 5')` works, and
+  reading 1 million points with 14 attribute columns takes about 0.3 s
+  instead of about 7.7 s. Each shape's `properties` and `dt` are exactly as
+  before, values and types. The columns share the GeoDataFrame's memory
+  where pandas copies on write, and are copied where it does not (pandas 2
+  by default), so a change to either never reaches the other. A frame
+  holding any other geometry, points with and without Z together, or
+  repeated column names is read as before. `from_shapely` and
+  `from_ragged_array` given only points keep just their coordinates, so
+  `as_frame('polars')` or `as_frame('pandas')` moves them into a frame.
+- **`crs=` on `from_ragged_array()` and `to_ragged_array()`**, as the last
+  keyword, with the meaning it has on `from_shapely` and `to_shapely`:
+  coordinates read in `crs` are projected to WGS84, and coordinates written
+  are projected to `crs`. Without it nothing changes and pyproj is not
+  imported.
 - **`crs=` on `from_shapely`, `from_polars`, `from_geopandas`, `to_shapely` and
   `to_geopandas`**, on `FeatureCollection` and `Track`. geostructures still
   works in WGS84 throughout; the keyword says what CRS the coordinates are in
@@ -770,6 +797,12 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Performance
 
+- **`to_geopandas()` takes a frame-held collection's data column by column.**
+  For a collection of points held in a pandas or Polars frame or the light
+  table, the data columns come from the held data rather than from one dict
+  of properties per shape, each with the type and values it had before: 1
+  million points with 14 attribute columns take about 1.2 s instead of
+  about 12.6 s (2.1 s instead of 12.0 s on pandas 2).
 - **Handing out every shape of a frame-held collection takes the rows
   together.** Iterating, `geoshapes` and geostructures' in-place methods on a
   collection holding a Polars `DataFrame`, a pandas frame or the light table
