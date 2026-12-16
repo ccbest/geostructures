@@ -1,0 +1,8218 @@
+{
+ "bad_time": {
+  "error": [
+   "ValueError",
+   "Invalid isoformat string: 'not a time'"
+  ],
+  "logged": [],
+  "warnings": []
+ },
+ "deleted": {
+  "logged": [
+   "Datetime does not contain timezone information; Zulu/UTC time assumed. (this warning will not repeat)"
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     118.946282,
+     36.353372,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      0
+     ],
+     "day": [
+      "date",
+      "2021-01-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt0"
+     ],
+     "ratio": [
+      "float",
+      0.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     132.691129,
+     79.581306,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      1
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt1"
+     ],
+     "ratio": [
+      "float",
+      0.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     -100.82644,
+     -76.934221,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-04"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt3"
+     ],
+     "ratio": [
+      "float",
+      0.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -96.62522,
+     -1.585051,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      4
+     ],
+     "day": [
+      "date",
+      "2021-05-05"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      0.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     -2.59797,
+     -28.766111,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      5
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt5"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "inf_line": {
+  "hangs": true
+ },
+ "late_end": {
+  "error": [
+   "ValueError",
+   "end date 2020-01-01 00:00:00+00:00 must not be less than start date 2020-01-02 00:00:00+00:00"
+  ],
+  "logged": [],
+  "warnings": []
+ },
+ "layers": {
+  "logged": [
+   "Datetime does not contain timezone information; Zulu/UTC time assumed. (this warning will not repeat)"
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -99.362347,
+     -83.478249,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      0
+     ],
+     "day": [
+      "date",
+      "2021-01-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt0"
+     ],
+     "ratio": [
+      "float",
+      0.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     6.65163,
+     -10.407817,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      1
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt1"
+     ],
+     "ratio": [
+      "float",
+      0.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -150.483878,
+     23.237042,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      2
+     ],
+     "day": [
+      "date",
+      "2021-03-03"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt2"
+     ],
+     "ratio": [
+      "float",
+      0.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     27.723416,
+     -59.038461,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-04"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt3"
+     ],
+     "ratio": [
+      "float",
+      0.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -148.168901,
+     -79.086183,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      4
+     ],
+     "day": [
+      "date",
+      "2021-05-05"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      0.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     -16.006367,
+     -70.09793,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      5
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt5"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     60.031814,
+     -72.960658,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      6
+     ],
+     "day": [
+      "date",
+      "2021-07-07"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt6"
+     ],
+     "ratio": [
+      "float",
+      0.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -132.971296,
+     7.999597,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-08-08"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt7"
+     ],
+     "ratio": [
+      "float",
+      1.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     152.640632,
+     86.664141,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      8
+     ],
+     "day": [
+      "date",
+      "2021-09-09"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt8"
+     ],
+     "ratio": [
+      "float",
+      1.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     154.514294,
+     -48.937984,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      9
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      1.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -9.104938,
+     -30.232557,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      10
+     ],
+     "day": [
+      "date",
+      "2021-11-11"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt10"
+     ],
+     "ratio": [
+      "float",
+      1.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     75.791652,
+     59.482397,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-12-12"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt11"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     -127.635699,
+     33.415016,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      12
+     ],
+     "day": [
+      "date",
+      "2021-01-13"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt12"
+     ],
+     "ratio": [
+      "float",
+      1.714286
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -116.921819,
+     -28.736152,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      13
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt13"
+     ],
+     "ratio": [
+      "float",
+      1.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     96.326955,
+     43.084325,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      14
+     ],
+     "day": [
+      "date",
+      "2021-03-15"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      2.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -40.937661,
+     44.562691,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-16"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt15"
+     ],
+     "ratio": [
+      "float",
+      2.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     115.815855,
+     -57.759797,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      16
+     ],
+     "day": [
+      "date",
+      "2021-05-17"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt16"
+     ],
+     "ratio": [
+      "float",
+      2.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     159.023586,
+     -63.496847,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      17
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt17"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -103.793188,
+     -18.245647,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      18
+     ],
+     "day": [
+      "date",
+      "2021-07-19"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt18"
+     ],
+     "ratio": [
+      "float",
+      2.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     58.417757,
+     -3.032846,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-08-20"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      2.714286
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     65.077077,
+     -40.761619,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      20
+     ],
+     "day": [
+      "date",
+      "2021-09-21"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt20"
+     ],
+     "ratio": [
+      "float",
+      2.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     116.840008,
+     64.524929,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      21
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt21"
+     ],
+     "ratio": [
+      "float",
+      3.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -139.224352,
+     83.50107,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      22
+     ],
+     "day": [
+      "date",
+      "2021-11-23"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt22"
+     ],
+     "ratio": [
+      "float",
+      3.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     -170.070864,
+     -85.597614,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-12-24"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt23"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -75.279512,
+     -82.732322,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      24
+     ],
+     "day": [
+      "date",
+      "2021-01-25"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      3.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     42.876407,
+     -11.517763,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      25
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt25"
+     ],
+     "ratio": [
+      "float",
+      3.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     161.621998,
+     55.971154,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      26
+     ],
+     "day": [
+      "date",
+      "2021-03-27"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt26"
+     ],
+     "ratio": [
+      "float",
+      3.714286
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     162.374504,
+     -39.273002,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-28"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt27"
+     ],
+     "ratio": [
+      "float",
+      3.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -81.248869,
+     36.927859,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      28
+     ],
+     "day": [
+      "date",
+      "2021-05-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt28"
+     ],
+     "ratio": [
+      "float",
+      4.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -164.452265,
+     46.44238,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      29
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     0.0,
+     0.0,
+     null,
+     null
+    ],
+    "properties": {
+     "extra": [
+      "float",
+      0.0
+     ],
+     "name": [
+      "str",
+      "o0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     1.0,
+     -1.0,
+     null,
+     null
+    ],
+    "properties": {
+     "extra": [
+      "float",
+      1.5
+     ],
+     "name": [
+      "str",
+      "o1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     2.0,
+     -2.0,
+     null,
+     null
+    ],
+    "properties": {
+     "extra": [
+      "float",
+      3.0
+     ],
+     "name": [
+      "str",
+      "o2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     3.0,
+     -3.0,
+     null,
+     null
+    ],
+    "properties": {
+     "extra": [
+      "float",
+      4.5
+     ],
+     "name": [
+      "str",
+      "o3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     80.953126,
+     39.97955,
+     null,
+     null
+    ],
+    "properties": {
+     "tag": [
+      "str",
+      "t0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -172.948792,
+     7.869764,
+     null,
+     null
+    ],
+    "properties": {
+     "tag": [
+      "str",
+      "t1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     172.126782,
+     -47.059579,
+     null,
+     null
+    ],
+    "properties": {
+     "tag": [
+      "str",
+      "t2"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "lines": {
+  "logged": [
+   "Datetime does not contain timezone information; Zulu/UTC time assumed. (this warning will not repeat)"
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     [
+      [
+       0.0,
+       0.0,
+       null,
+       null
+      ],
+      [
+       1.0,
+       1.0,
+       null,
+       null
+      ]
+     ],
+     [
+      [
+       0.0,
+       5.0,
+       null,
+       null
+      ],
+      [
+       1.0,
+       6.0,
+       null,
+       null
+      ]
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "line0"
+     ]
+    },
+    "type": "MultiGeoLineString"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     [
+      1.0,
+      0.0,
+      null,
+      null
+     ],
+     [
+      2.0,
+      1.0,
+      null,
+      null
+     ],
+     [
+      3.0,
+      0.0,
+      null,
+      null
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "line1"
+     ]
+    },
+    "type": "GeoLineString"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     [
+      [
+       2.0,
+       0.0,
+       null,
+       null
+      ],
+      [
+       3.0,
+       1.0,
+       null,
+       null
+      ]
+     ],
+     [
+      [
+       2.0,
+       5.0,
+       null,
+       null
+      ],
+      [
+       3.0,
+       6.0,
+       null,
+       null
+      ]
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "line2"
+     ]
+    },
+    "type": "MultiGeoLineString"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     [
+      3.0,
+      0.0,
+      null,
+      null
+     ],
+     [
+      4.0,
+      1.0,
+      null,
+      null
+     ],
+     [
+      5.0,
+      0.0,
+      null,
+      null
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "line3"
+     ]
+    },
+    "type": "GeoLineString"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     [
+      [
+       4.0,
+       0.0,
+       null,
+       null
+      ],
+      [
+       5.0,
+       1.0,
+       null,
+       null
+      ]
+     ],
+     [
+      [
+       4.0,
+       5.0,
+       null,
+       null
+      ],
+      [
+       5.0,
+       6.0,
+       null,
+       null
+      ]
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "line4"
+     ]
+    },
+    "type": "MultiGeoLineString"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     [
+      5.0,
+      0.0,
+      null,
+      null
+     ],
+     [
+      6.0,
+      1.0,
+      null,
+      null
+     ],
+     [
+      7.0,
+      0.0,
+      null,
+      null
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "line5"
+     ]
+    },
+    "type": "GeoLineString"
+   }
+  ],
+  "warnings": []
+ },
+ "mixed": {
+  "logged": [
+   "Datetime does not contain timezone information; Zulu/UTC time assumed. (this warning will not repeat)",
+   "Polygon violates the right hand rule. Inverting coordinate order; this warning will not repeat."
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -99.362347,
+     -83.478249,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      0
+     ],
+     "day": [
+      "date",
+      "2021-01-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt0"
+     ],
+     "ratio": [
+      "float",
+      0.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     6.65163,
+     -10.407817,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      1
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt1"
+     ],
+     "ratio": [
+      "float",
+      0.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -150.483878,
+     23.237042,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      2
+     ],
+     "day": [
+      "date",
+      "2021-03-03"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt2"
+     ],
+     "ratio": [
+      "float",
+      0.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     27.723416,
+     -59.038461,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-04"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt3"
+     ],
+     "ratio": [
+      "float",
+      0.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -148.168901,
+     -79.086183,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      4
+     ],
+     "day": [
+      "date",
+      "2021-05-05"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      0.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     -16.006367,
+     -70.09793,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      5
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt5"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     60.031814,
+     -72.960658,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      6
+     ],
+     "day": [
+      "date",
+      "2021-07-07"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt6"
+     ],
+     "ratio": [
+      "float",
+      0.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -132.971296,
+     7.999597,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-08-08"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt7"
+     ],
+     "ratio": [
+      "float",
+      1.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     152.640632,
+     86.664141,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      8
+     ],
+     "day": [
+      "date",
+      "2021-09-09"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt8"
+     ],
+     "ratio": [
+      "float",
+      1.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     154.514294,
+     -48.937984,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      9
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      1.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -9.104938,
+     -30.232557,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      10
+     ],
+     "day": [
+      "date",
+      "2021-11-11"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt10"
+     ],
+     "ratio": [
+      "float",
+      1.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     75.791652,
+     59.482397,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-12-12"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt11"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     -127.635699,
+     33.415016,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      12
+     ],
+     "day": [
+      "date",
+      "2021-01-13"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt12"
+     ],
+     "ratio": [
+      "float",
+      1.714286
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -116.921819,
+     -28.736152,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      13
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt13"
+     ],
+     "ratio": [
+      "float",
+      1.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     96.326955,
+     43.084325,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      14
+     ],
+     "day": [
+      "date",
+      "2021-03-15"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      2.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -40.937661,
+     44.562691,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-16"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt15"
+     ],
+     "ratio": [
+      "float",
+      2.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     115.815855,
+     -57.759797,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      16
+     ],
+     "day": [
+      "date",
+      "2021-05-17"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt16"
+     ],
+     "ratio": [
+      "float",
+      2.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     159.023586,
+     -63.496847,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      17
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt17"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -103.793188,
+     -18.245647,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      18
+     ],
+     "day": [
+      "date",
+      "2021-07-19"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt18"
+     ],
+     "ratio": [
+      "float",
+      2.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     58.417757,
+     -3.032846,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-08-20"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      2.714286
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     65.077077,
+     -40.761619,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      20
+     ],
+     "day": [
+      "date",
+      "2021-09-21"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt20"
+     ],
+     "ratio": [
+      "float",
+      2.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     116.840008,
+     64.524929,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      21
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt21"
+     ],
+     "ratio": [
+      "float",
+      3.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -139.224352,
+     83.50107,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      22
+     ],
+     "day": [
+      "date",
+      "2021-11-23"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt22"
+     ],
+     "ratio": [
+      "float",
+      3.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     -170.070864,
+     -85.597614,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-12-24"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt23"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -75.279512,
+     -82.732322,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      24
+     ],
+     "day": [
+      "date",
+      "2021-01-25"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      3.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     42.876407,
+     -11.517763,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      25
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt25"
+     ],
+     "ratio": [
+      "float",
+      3.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     161.621998,
+     55.971154,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      26
+     ],
+     "day": [
+      "date",
+      "2021-03-27"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt26"
+     ],
+     "ratio": [
+      "float",
+      3.714286
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     162.374504,
+     -39.273002,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-28"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt27"
+     ],
+     "ratio": [
+      "float",
+      3.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -81.248869,
+     36.927859,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      28
+     ],
+     "day": [
+      "date",
+      "2021-05-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt28"
+     ],
+     "ratio": [
+      "float",
+      4.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -164.452265,
+     46.44238,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      29
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     [
+      [
+       0.0,
+       0.0,
+       null,
+       null
+      ],
+      [
+       10.0,
+       0.0,
+       null,
+       null
+      ],
+      [
+       10.0,
+       10.0,
+       null,
+       null
+      ],
+      [
+       0.0,
+       10.0,
+       null,
+       null
+      ],
+      [
+       0.0,
+       0.0,
+       null,
+       null
+      ]
+     ],
+     [
+      [
+       2.0,
+       2.0,
+       null,
+       null
+      ],
+      [
+       2.0,
+       4.0,
+       null,
+       null
+      ],
+      [
+       4.0,
+       4.0,
+       null,
+       null
+      ],
+      [
+       4.0,
+       2.0,
+       null,
+       null
+      ],
+      [
+       2.0,
+       2.0,
+       null,
+       null
+      ]
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "with hole"
+     ]
+    },
+    "type": "GeoPolygon"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     [
+      [
+       [
+        20.0,
+        20.0,
+        null,
+        null
+       ],
+       [
+        25.0,
+        20.0,
+        null,
+        null
+       ],
+       [
+        25.0,
+        25.0,
+        null,
+        null
+       ],
+       [
+        20.0,
+        25.0,
+        null,
+        null
+       ],
+       [
+        20.0,
+        20.0,
+        null,
+        null
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        30.0,
+        30.0,
+        null,
+        null
+       ],
+       [
+        35.0,
+        30.0,
+        null,
+        null
+       ],
+       [
+        35.0,
+        35.0,
+        null,
+        null
+       ],
+       [
+        30.0,
+        35.0,
+        null,
+        null
+       ],
+       [
+        30.0,
+        30.0,
+        null,
+        null
+       ]
+      ]
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "two parts"
+     ]
+    },
+    "type": "MultiGeoPolygon"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     [
+      [
+       40.0,
+       40.0,
+       null,
+       null
+      ],
+      [
+       41.0,
+       41.0,
+       null,
+       null
+      ],
+      [
+       40.0,
+       41.0,
+       null,
+       null
+      ],
+      [
+       40.0,
+       40.0,
+       null,
+       null
+      ]
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "triangle"
+     ]
+    },
+    "type": "GeoPolygon"
+   }
+  ],
+  "warnings": []
+ },
+ "nan_point": {
+  "hangs": true
+ },
+ "null_shape": {
+  "error": [
+   "Exception",
+   "Shape type \"NULL\" cannot be represented as GeoJSON."
+  ],
+  "logged": [],
+  "warnings": []
+ },
+ "pointm": {
+  "logged": [
+   "Datetime does not contain timezone information; Zulu/UTC time assumed. (this warning will not repeat)"
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -99.362347,
+     -63.461325,
+     null,
+     0.1979643833210143
+    ],
+    "properties": {
+     "count": [
+      "int",
+      0
+     ],
+     "day": [
+      "date",
+      "2021-01-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt0"
+     ],
+     "ratio": [
+      "float",
+      0.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     6.65163,
+     -58.134312,
+     null,
+     2.642946316300108
+    ],
+    "properties": {
+     "count": [
+      "int",
+      1
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt1"
+     ],
+     "ratio": [
+      "float",
+      0.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -150.483878,
+     47.894408,
+     null,
+     2.2966794144270186
+    ],
+    "properties": {
+     "count": [
+      "int",
+      2
+     ],
+     "day": [
+      "date",
+      "2021-03-03"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt2"
+     ],
+     "ratio": [
+      "float",
+      0.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     27.723416,
+     -20.354479,
+     null,
+     0.311747895749378
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-04"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt3"
+     ],
+     "ratio": [
+      "float",
+      0.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -148.168901,
+     57.584419,
+     null,
+     3.206640845696875
+    ],
+    "properties": {
+     "count": [
+      "int",
+      4
+     ],
+     "day": [
+      "date",
+      "2021-05-05"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      0.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     -16.006367,
+     79.067593,
+     null,
+     4.263164192403284
+    ],
+    "properties": {
+     "count": [
+      "int",
+      5
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt5"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     60.031814,
+     -51.606669,
+     null,
+     2.96470509052142
+    ],
+    "properties": {
+     "count": [
+      "int",
+      6
+     ],
+     "day": [
+      "date",
+      "2021-07-07"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt6"
+     ],
+     "ratio": [
+      "float",
+      0.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -132.971296,
+     29.045701,
+     null,
+     1.3004872386861162
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-08-08"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt7"
+     ],
+     "ratio": [
+      "float",
+      1.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     152.640632,
+     32.356759,
+     null,
+     4.1994076051570435
+    ],
+    "properties": {
+     "count": [
+      "int",
+      8
+     ],
+     "day": [
+      "date",
+      "2021-09-09"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt8"
+     ],
+     "ratio": [
+      "float",
+      1.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     154.514294,
+     58.093635,
+     null,
+     2.547479407607547
+    ],
+    "properties": {
+     "count": [
+      "int",
+      9
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      1.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -9.104938,
+     -69.223281,
+     null,
+     2.554444422332665
+    ],
+    "properties": {
+     "count": [
+      "int",
+      10
+     ],
+     "day": [
+      "date",
+      "2021-11-11"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt10"
+     ],
+     "ratio": [
+      "float",
+      1.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     75.791652,
+     -84.560374,
+     null,
+     3.7651510385108895
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-12-12"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt11"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "pointm_nodata": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     0.0,
+     0.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "m0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     1.0,
+     1.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "m1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     2.0,
+     2.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "m2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     3.0,
+     3.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "m3"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "pointm_partial": {
+  "logged": [
+   "Datetime does not contain timezone information; Zulu/UTC time assumed. (this warning will not repeat)"
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     39.13662,
+     2.427028,
+     null,
+     0.7396101789247828
+    ],
+    "properties": {
+     "count": [
+      "int",
+      0
+     ],
+     "day": [
+      "date",
+      "2021-01-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt0"
+     ],
+     "ratio": [
+      "float",
+      0.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     88.702843,
+     66.56308,
+     null,
+     4.098133595596385
+    ],
+    "properties": {
+     "count": [
+      "int",
+      1
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt1"
+     ],
+     "ratio": [
+      "float",
+      0.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     100.489664,
+     58.156247,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      2
+     ],
+     "day": [
+      "date",
+      "2021-03-03"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt2"
+     ],
+     "ratio": [
+      "float",
+      0.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     -75.947792,
+     -47.037114,
+     null,
+     3.9354847077740054
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-04"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt3"
+     ],
+     "ratio": [
+      "float",
+      0.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     69.178636,
+     58.207418,
+     null,
+     0.9580812951006762
+    ],
+    "properties": {
+     "count": [
+      "int",
+      4
+     ],
+     "day": [
+      "date",
+      "2021-05-05"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      0.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     152.534048,
+     -85.233526,
+     null,
+     4.0118208056726505
+    ],
+    "properties": {
+     "count": [
+      "int",
+      5
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt5"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "points": {
+  "logged": [
+   "Datetime does not contain timezone information; Zulu/UTC time assumed. (this warning will not repeat)"
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -99.362347,
+     -83.478249,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      0
+     ],
+     "day": [
+      "date",
+      "2021-01-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt0"
+     ],
+     "ratio": [
+      "float",
+      0.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     6.65163,
+     -10.407817,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      1
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt1"
+     ],
+     "ratio": [
+      "float",
+      0.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -150.483878,
+     23.237042,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      2
+     ],
+     "day": [
+      "date",
+      "2021-03-03"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt2"
+     ],
+     "ratio": [
+      "float",
+      0.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     27.723416,
+     -59.038461,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-04"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt3"
+     ],
+     "ratio": [
+      "float",
+      0.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -148.168901,
+     -79.086183,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      4
+     ],
+     "day": [
+      "date",
+      "2021-05-05"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      0.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     -16.006367,
+     -70.09793,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      5
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt5"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     60.031814,
+     -72.960658,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      6
+     ],
+     "day": [
+      "date",
+      "2021-07-07"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt6"
+     ],
+     "ratio": [
+      "float",
+      0.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -132.971296,
+     7.999597,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-08-08"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt7"
+     ],
+     "ratio": [
+      "float",
+      1.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     152.640632,
+     86.664141,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      8
+     ],
+     "day": [
+      "date",
+      "2021-09-09"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt8"
+     ],
+     "ratio": [
+      "float",
+      1.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     154.514294,
+     -48.937984,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      9
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      1.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -9.104938,
+     -30.232557,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      10
+     ],
+     "day": [
+      "date",
+      "2021-11-11"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt10"
+     ],
+     "ratio": [
+      "float",
+      1.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     75.791652,
+     59.482397,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-12-12"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt11"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     -127.635699,
+     33.415016,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      12
+     ],
+     "day": [
+      "date",
+      "2021-01-13"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt12"
+     ],
+     "ratio": [
+      "float",
+      1.714286
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -116.921819,
+     -28.736152,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      13
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt13"
+     ],
+     "ratio": [
+      "float",
+      1.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     96.326955,
+     43.084325,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      14
+     ],
+     "day": [
+      "date",
+      "2021-03-15"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      2.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -40.937661,
+     44.562691,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-16"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt15"
+     ],
+     "ratio": [
+      "float",
+      2.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     115.815855,
+     -57.759797,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      16
+     ],
+     "day": [
+      "date",
+      "2021-05-17"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt16"
+     ],
+     "ratio": [
+      "float",
+      2.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     159.023586,
+     -63.496847,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      17
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt17"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -103.793188,
+     -18.245647,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      18
+     ],
+     "day": [
+      "date",
+      "2021-07-19"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt18"
+     ],
+     "ratio": [
+      "float",
+      2.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     58.417757,
+     -3.032846,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-08-20"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      2.714286
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     65.077077,
+     -40.761619,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      20
+     ],
+     "day": [
+      "date",
+      "2021-09-21"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt20"
+     ],
+     "ratio": [
+      "float",
+      2.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     116.840008,
+     64.524929,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      21
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt21"
+     ],
+     "ratio": [
+      "float",
+      3.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -139.224352,
+     83.50107,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      22
+     ],
+     "day": [
+      "date",
+      "2021-11-23"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt22"
+     ],
+     "ratio": [
+      "float",
+      3.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     -170.070864,
+     -85.597614,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-12-24"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt23"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -75.279512,
+     -82.732322,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      24
+     ],
+     "day": [
+      "date",
+      "2021-01-25"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      3.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     42.876407,
+     -11.517763,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      25
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt25"
+     ],
+     "ratio": [
+      "float",
+      3.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     161.621998,
+     55.971154,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      26
+     ],
+     "day": [
+      "date",
+      "2021-03-27"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt26"
+     ],
+     "ratio": [
+      "float",
+      3.714286
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     162.374504,
+     -39.273002,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-28"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt27"
+     ],
+     "ratio": [
+      "float",
+      3.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -81.248869,
+     36.927859,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      28
+     ],
+     "day": [
+      "date",
+      "2021-05-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt28"
+     ],
+     "ratio": [
+      "float",
+      4.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -164.452265,
+     46.44238,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      29
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "points_and_pointz": {
+  "logged": [
+   "Datetime does not contain timezone information; Zulu/UTC time assumed. (this warning will not repeat)"
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -99.362347,
+     -7.958473,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      0
+     ],
+     "day": [
+      "date",
+      "2021-01-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt0"
+     ],
+     "ratio": [
+      "float",
+      0.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     6.65163,
+     29.84822,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      1
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt1"
+     ],
+     "ratio": [
+      "float",
+      0.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -150.483878,
+     -66.11422,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      2
+     ],
+     "day": [
+      "date",
+      "2021-03-03"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt2"
+     ],
+     "ratio": [
+      "float",
+      0.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     27.723416,
+     75.893945,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-04"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt3"
+     ],
+     "ratio": [
+      "float",
+      0.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -148.168901,
+     76.825543,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      4
+     ],
+     "day": [
+      "date",
+      "2021-05-05"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      0.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -99.362347,
+     -63.461325,
+     51.18216247002567,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      0
+     ],
+     "day": [
+      "date",
+      "2021-01-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt0"
+     ],
+     "ratio": [
+      "float",
+      0.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     6.65163,
+     -58.134312,
+     95.04636963259352,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      1
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt1"
+     ],
+     "ratio": [
+      "float",
+      0.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -150.483878,
+     47.894408,
+     14.415961271963374,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      2
+     ],
+     "day": [
+      "date",
+      "2021-03-03"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt2"
+     ],
+     "ratio": [
+      "float",
+      0.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     27.723416,
+     -20.354479,
+     94.86494471372438,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-04"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt3"
+     ],
+     "ratio": [
+      "float",
+      0.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -148.168901,
+     57.584419,
+     31.183145201048546,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      4
+     ],
+     "day": [
+      "date",
+      "2021-05-05"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      0.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     -16.006367,
+     79.067593,
+     42.332644897257566,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      5
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt5"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     60.031814,
+     -51.606669,
+     82.77025938204417,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      6
+     ],
+     "day": [
+      "date",
+      "2021-07-07"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt6"
+     ],
+     "ratio": [
+      "float",
+      0.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -132.971296,
+     29.045701,
+     40.91991363691613,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-08-08"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt7"
+     ],
+     "ratio": [
+      "float",
+      1.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     152.640632,
+     32.356759,
+     54.959368767305946,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      8
+     ],
+     "day": [
+      "date",
+      "2021-09-09"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt8"
+     ],
+     "ratio": [
+      "float",
+      1.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     154.514294,
+     58.093635,
+     2.7559113243068367,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      9
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      1.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -9.104938,
+     -69.223281,
+     75.35131086748066,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      10
+     ],
+     "day": [
+      "date",
+      "2021-11-11"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt10"
+     ],
+     "ratio": [
+      "float",
+      1.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     75.791652,
+     -84.560374,
+     53.814331321927824,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-12-12"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt11"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "pointz": {
+  "logged": [
+   "Datetime does not contain timezone information; Zulu/UTC time assumed. (this warning will not repeat)"
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -99.362347,
+     -63.461325,
+     51.18216247002567,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      0
+     ],
+     "day": [
+      "date",
+      "2021-01-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt0"
+     ],
+     "ratio": [
+      "float",
+      0.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     6.65163,
+     -58.134312,
+     95.04636963259352,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      1
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt1"
+     ],
+     "ratio": [
+      "float",
+      0.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -150.483878,
+     47.894408,
+     14.415961271963374,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      2
+     ],
+     "day": [
+      "date",
+      "2021-03-03"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt2"
+     ],
+     "ratio": [
+      "float",
+      0.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     27.723416,
+     -20.354479,
+     94.86494471372438,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-04"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt3"
+     ],
+     "ratio": [
+      "float",
+      0.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -148.168901,
+     57.584419,
+     31.183145201048546,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      4
+     ],
+     "day": [
+      "date",
+      "2021-05-05"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      0.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     -16.006367,
+     79.067593,
+     42.332644897257566,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      5
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt5"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     60.031814,
+     -51.606669,
+     82.77025938204417,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      6
+     ],
+     "day": [
+      "date",
+      "2021-07-07"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt6"
+     ],
+     "ratio": [
+      "float",
+      0.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -132.971296,
+     29.045701,
+     40.91991363691613,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-08-08"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt7"
+     ],
+     "ratio": [
+      "float",
+      1.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     152.640632,
+     32.356759,
+     54.959368767305946,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      8
+     ],
+     "day": [
+      "date",
+      "2021-09-09"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt8"
+     ],
+     "ratio": [
+      "float",
+      1.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     154.514294,
+     58.093635,
+     2.7559113243068367,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      9
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      1.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -9.104938,
+     -69.223281,
+     75.35131086748066,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      10
+     ],
+     "day": [
+      "date",
+      "2021-11-11"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt10"
+     ],
+     "ratio": [
+      "float",
+      1.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     75.791652,
+     -84.560374,
+     53.814331321927824,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-12-12"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt11"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "pointz_lengths": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     0.0,
+     0.25,
+     0.0,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "z0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     1.0,
+     1.25,
+     10.0,
+     101.0
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "z1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     2.0,
+     2.25,
+     20.0,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "z2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     3.0,
+     3.25,
+     30.0,
+     103.0
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "z3"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "pointzm": {
+  "logged": [
+   "Datetime does not contain timezone information; Zulu/UTC time assumed. (this warning will not repeat)"
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     118.946282,
+     -81.473147,
+     32.97317164990922,
+     4.808285968318934
+    ],
+    "properties": {
+     "count": [
+      "int",
+      0
+     ],
+     "day": [
+      "date",
+      "2021-01-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt0"
+     ],
+     "ratio": [
+      "float",
+      0.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     132.691129,
+     -28.480365,
+     78.84287034284043,
+     3.6239497038676682
+    ],
+    "properties": {
+     "count": [
+      "int",
+      1
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt1"
+     ],
+     "ratio": [
+      "float",
+      0.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -100.82644,
+     -74.457424,
+     30.319482929164497,
+     2.706134277737171
+    ],
+    "properties": {
+     "count": [
+      "int",
+      2
+     ],
+     "day": [
+      "date",
+      "2021-03-03"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt2"
+     ],
+     "ratio": [
+      "float",
+      0.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     -96.62522,
+     83.880525,
+     45.349788948065154,
+     1.384456020226854
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-04"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt3"
+     ],
+     "ratio": [
+      "float",
+      0.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -2.59797,
+     15.802777,
+     13.404169724716475,
+     0.8032600438756343
+    ],
+    "properties": {
+     "count": [
+      "int",
+      4
+     ],
+     "day": [
+      "date",
+      "2021-05-05"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      0.571429
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00",
+     "2020-01-05T00:00:00+01:00",
+     "UTC+01:00"
+    ],
+    "geometry": [
+     90.6538,
+     1.366523,
+     40.31129864471292,
+     4.849627066080663
+    ],
+    "properties": {
+     "count": [
+      "int",
+      5
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt5"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     73.115209,
+     85.573416,
+     20.34552406761496,
+     2.5803429277393937
+    ],
+    "properties": {
+     "count": [
+      "int",
+      6
+     ],
+     "day": [
+      "date",
+      "2021-07-07"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt6"
+     ],
+     "ratio": [
+      "float",
+      0.857143
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-06T10:00:00.123456+00:00",
+     "UTC",
+     "2020-01-06T11:00:00.500000+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     160.056784,
+     -23.081034,
+     26.23133404418495,
+     0.5793280623538516
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-08-08"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt7"
+     ],
+     "ratio": [
+      "float",
+      1.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -154.732871,
+     -12.171491,
+     75.03646726300526,
+     3.117448777687502
+    ],
+    "properties": {
+     "count": [
+      "int",
+      8
+     ],
+     "day": [
+      "date",
+      "2021-09-09"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt8"
+     ],
+     "ratio": [
+      "float",
+      1.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -3.187913,
+     4.115705,
+     28.04087579860399,
+     3.88341557171149
+    ],
+    "properties": {
+     "count": [
+      "int",
+      9
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      1.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -57.855437,
+     -78.786987,
+     48.5190974431635,
+     3.065016505265202
+    ],
+    "properties": {
+     "count": [
+      "int",
+      10
+     ],
+     "day": [
+      "date",
+      "2021-11-11"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt10"
+     ],
+     "ratio": [
+      "float",
+      1.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     36.486248,
+     -84.704229,
+     98.07371998012387,
+     4.586488523954514
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-12-12"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt11"
+     ],
+     "ratio": [
+      "NoneType",
+      null
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "polygons": {
+  "logged": [
+   "Polygon violates the right hand rule. Inverting coordinate order; this warning will not repeat."
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     [
+      [
+       0.0,
+       0.0,
+       null,
+       null
+      ],
+      [
+       10.0,
+       0.0,
+       null,
+       null
+      ],
+      [
+       10.0,
+       10.0,
+       null,
+       null
+      ],
+      [
+       0.0,
+       10.0,
+       null,
+       null
+      ],
+      [
+       0.0,
+       0.0,
+       null,
+       null
+      ]
+     ],
+     [
+      [
+       2.0,
+       2.0,
+       null,
+       null
+      ],
+      [
+       2.0,
+       4.0,
+       null,
+       null
+      ],
+      [
+       4.0,
+       4.0,
+       null,
+       null
+      ],
+      [
+       4.0,
+       2.0,
+       null,
+       null
+      ],
+      [
+       2.0,
+       2.0,
+       null,
+       null
+      ]
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "with hole"
+     ]
+    },
+    "type": "GeoPolygon"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     [
+      [
+       [
+        20.0,
+        20.0,
+        null,
+        null
+       ],
+       [
+        25.0,
+        20.0,
+        null,
+        null
+       ],
+       [
+        25.0,
+        25.0,
+        null,
+        null
+       ],
+       [
+        20.0,
+        25.0,
+        null,
+        null
+       ],
+       [
+        20.0,
+        20.0,
+        null,
+        null
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        30.0,
+        30.0,
+        null,
+        null
+       ],
+       [
+        35.0,
+        30.0,
+        null,
+        null
+       ],
+       [
+        35.0,
+        35.0,
+        null,
+        null
+       ],
+       [
+        30.0,
+        35.0,
+        null,
+        null
+       ],
+       [
+        30.0,
+        30.0,
+        null,
+        null
+       ]
+      ]
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "two parts"
+     ]
+    },
+    "type": "MultiGeoPolygon"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     [
+      [
+       40.0,
+       40.0,
+       null,
+       null
+      ],
+      [
+       41.0,
+       41.0,
+       null,
+       null
+      ],
+      [
+       40.0,
+       41.0,
+       null,
+       null
+      ],
+      [
+       40.0,
+       40.0,
+       null,
+       null
+      ]
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "triangle"
+     ]
+    },
+    "type": "GeoPolygon"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_crs84": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     14.0,
+     45.0,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     15.5,
+     46.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     16.25,
+     47.75,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -73.9,
+     40.7,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -0.12,
+     51.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_epsg2263_wkt1_esri": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     -154.93331344425678,
+     1.2457613162696362,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -173.11588933691382,
+     -14.85159626044333,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -142.93630908429623,
+     -63.99309585057199,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     18.07676434132736,
+     -78.83402886148542,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -116.0944769140333,
+     18.030903290957212,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_epsg2263_wkt1_gdal": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     -154.93331344425678,
+     1.2457613162696362,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -173.11588933691382,
+     -14.85159626044333,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -142.93630908429623,
+     -63.99309585057199,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     18.07676434132736,
+     -78.83402886148542,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -116.0944769140333,
+     18.030903290957212,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_epsg27700_wkt1_esri": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     75.21675646444783,
+     -24.215634104330093,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     169.33577890181914,
+     -32.27235083334381,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -22.081905165920034,
+     -80.35270276323718,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     7.375563100911677,
+     83.96098635252565,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -48.8335965082515,
+     -68.93462340178667,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_epsg27700_wkt1_gdal": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     75.21675646444783,
+     -24.215634104330093,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     169.33577890181914,
+     -32.27235083334381,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -22.081905165920034,
+     -80.35270276323718,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     7.375563100911677,
+     83.96098635252565,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -48.8335965082515,
+     -68.93462340178667,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_epsg32633_wkt1_esri": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     -15.302916709508281,
+     -43.23165070358664,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     165.91931569797453,
+     -75.2070592790842,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -126.7203650571173,
+     29.042994326911867,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -168.49866567086428,
+     43.14131808280945,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -176.97006297751796,
+     -81.86435445677489,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_epsg32633_wkt1_gdal": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     -15.302916709508281,
+     -43.23165070358664,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     165.91931569797453,
+     -75.2070592790842,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -126.7203650571173,
+     29.042994326911867,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -168.49866567086428,
+     43.14131808280945,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -176.97006297751796,
+     -81.86435445677489,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_epsg3857_wkt1_esri": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     -147.12889417004772,
+     58.51380793377757,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -27.892704259837046,
+     39.829947802238166,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -58.27460930449888,
+     84.06159726250917,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     29.630377082154155,
+     -11.930188206024468,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     141.66110480717361,
+     0.9167792592197657,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_epsg3857_wkt1_gdal": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     -147.12889417004772,
+     58.51380793377757,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -27.892704259837046,
+     39.829947802238166,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -58.27460930449888,
+     84.06159726250917,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     29.630377082154155,
+     -11.930188206024468,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     141.66110480717361,
+     0.9167792592197657,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_epsg4269_wkt1_esri": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     14.0,
+     45.0,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     15.5,
+     46.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     16.25,
+     47.75,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -73.9,
+     40.7,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -0.12,
+     51.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_epsg4269_wkt1_gdal": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     14.0,
+     45.0,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     15.5,
+     46.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     16.25,
+     47.75,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -73.9,
+     40.7,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -0.12,
+     51.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_esri_wgs84": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     14.0,
+     45.0,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     15.5,
+     46.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     16.25,
+     47.75,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -73.9,
+     40.7,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -0.12,
+     51.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_gdal_wgs84": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     14.0,
+     45.0,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     15.5,
+     46.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     16.25,
+     47.75,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -73.9,
+     40.7,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -0.12,
+     51.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "prj_gs_wgs84": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     14.0,
+     45.0,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     15.5,
+     46.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     16.25,
+     47.75,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -73.9,
+     40.7,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -0.12,
+     51.5,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "utm_no_prj": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     -15.302916709508281,
+     -43.23165070358664,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p0"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     165.91931569797453,
+     -75.2070592790842,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p1"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -126.7203650571173,
+     29.042994326911867,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p2"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -168.49866567086428,
+     43.14131808280945,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p3"
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": null,
+    "geometry": [
+     -176.97006297751796,
+     -81.86435445677489,
+     null,
+     null
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "p4"
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ },
+ "utm_polygons": {
+  "logged": [],
+  "shapes": [
+   {
+    "dt": null,
+    "geometry": [
+     [
+      [
+       -15.302916709508281,
+       -43.23165070358664,
+       null,
+       null
+      ],
+      [
+       107.8174309808528,
+       6.408894905820489,
+       null,
+       null
+      ],
+      [
+       -39.99999999877764,
+       47.49208137020469,
+       null,
+       null
+      ],
+      [
+       140.00000000128057,
+       -10.400226552039385,
+       null,
+       null
+      ],
+      [
+       -15.302916709508281,
+       -43.23165070358664,
+       null,
+       null
+      ]
+     ]
+    ],
+    "properties": {
+     "name": [
+      "str",
+      "square"
+     ]
+    },
+    "type": "GeoPolygon"
+   }
+  ],
+  "warnings": []
+ },
+ "with_empty": {
+  "logged": [
+   "Datetime does not contain timezone information; Zulu/UTC time assumed. (this warning will not repeat)"
+  ],
+  "shapes": [
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T01:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -99.362347,
+     -7.958473,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      0
+     ],
+     "day": [
+      "date",
+      "2021-01-01"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      "pt0"
+     ],
+     "ratio": [
+      "float",
+      0.0
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-01T00:00:00+00:00",
+     "UTC",
+     "2020-01-01T02:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     6.65163,
+     29.84822,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      1
+     ],
+     "day": [
+      "NoneType",
+      null
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt1"
+     ],
+     "ratio": [
+      "float",
+      0.142857
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-02T03:04:05+00:00",
+     "UTC",
+     "2020-01-02T03:04:05+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -150.483878,
+     -66.11422,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      2
+     ],
+     "day": [
+      "date",
+      "2021-03-03"
+     ],
+     "flag": [
+      "NoneType",
+      null
+     ],
+     "name": [
+      "str",
+      "pt2"
+     ],
+     "ratio": [
+      "float",
+      0.285714
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30",
+     "2020-01-03T00:00:00+05:30",
+     "UTC+05:30"
+    ],
+    "geometry": [
+     27.723416,
+     75.893945,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "NoneType",
+      null
+     ],
+     "day": [
+      "date",
+      "2021-04-04"
+     ],
+     "flag": [
+      "bool",
+      true
+     ],
+     "name": [
+      "str",
+      "pt3"
+     ],
+     "ratio": [
+      "float",
+      0.428571
+     ]
+    },
+    "type": "GeoPoint"
+   },
+   {
+    "dt": [
+     "2020-01-04T00:00:00+00:00",
+     "UTC",
+     "2020-01-04T00:00:00+00:00",
+     "UTC"
+    ],
+    "geometry": [
+     -148.168901,
+     76.825543,
+     null,
+     null
+    ],
+    "properties": {
+     "count": [
+      "int",
+      4
+     ],
+     "day": [
+      "date",
+      "2021-05-05"
+     ],
+     "flag": [
+      "bool",
+      false
+     ],
+     "name": [
+      "str",
+      ""
+     ],
+     "ratio": [
+      "float",
+      0.571429
+     ]
+    },
+    "type": "GeoPoint"
+   }
+  ],
+  "warnings": []
+ }
+}

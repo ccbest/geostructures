@@ -1,0 +1,831 @@
+"""
+Phase 3.5: shapefiles onto the three parts, the .prj and crs, and KML with
+as_frame (STEP-3.md sections 4.2, 4.3, 4.7 and 4.8).
+
+The archives in tests/test_files/shapefile were written with pyshp, and the
+expected results were made on origin/main (9007acd): expected_read.json holds
+what main's from_shapefile gives for each archive, written/ main's
+to_shapefile output for each one it reads (with PYTHONHASHSEED=0), and
+expected_kml.json main's from_fastkml_folder shapes. The script that makes
+them is kept with the phase's notes, outside the repository.
+"""
+# pylint: disable=protected-access
+from datetime import date, datetime, timedelta, timezone
+import io
+import json
+import logging
+from pathlib import Path
+import sys
+import warnings
+from zipfile import ZipFile
+
+import numpy as np
+import pytest
+
+from geostructures import Coordinate, FeatureCollection, GeoLineString, GeoPoint, GeoPolygon, Track
+from geostructures import _shapefile_io
+from geostructures._shapely_io import LazyPoints
+from geostructures.coordinates import Coordinate as _Coordinate
+from geostructures.time import TimeInterval
+from geostructures.utils.logging import _WARNINGS
+
+shapefile = pytest.importorskip('shapefile')
+pyproj = pytest.importorskip('pyproj')
+
+FILES = Path(__file__).parent / 'test_files' / 'shapefile'
+EXPECTED = json.loads((FILES / 'expected_read.json').read_text())
+KML_EXPECTED = json.loads((FILES / 'expected_kml.json').read_text())
+
+# Archives main reads as WGS84 coordinates (a .prj naming another CRS is now projected)
+SAME_AS_MAIN = sorted(
+    name for name, out in EXPECTED.items()
+    if not out.get('hangs') and name != 'utm_polygons' and not (
+        name.startswith('prj_epsg')
+    )
+)
+# Archives of points only, all with Z or all without, and the same for M
+ALL_POINTS = {
+    'deleted', 'layers', 'pointm', 'pointm_nodata', 'points', 'pointz', 'pointzm', 'with_empty',
+    'prj_crs84', 'prj_esri_wgs84', 'prj_gdal_wgs84', 'prj_gs_wgs84', 'utm_no_prj',
+}
+PROJECTED = sorted(name for name in EXPECTED if name.startswith('prj_epsg'))
+# The WGS84 coordinates the .prj archives were projected from
+LONS = np.array([14.0, 15.5, 16.25, -73.9, -0.12])
+LATS = np.array([45.0, 46.5, 47.75, 40.7, 51.5])
+
+
+def _value(v):
+    if isinstance(v, (datetime, date)):
+        return v.isoformat()
+    if isinstance(v, float) and v != v:  # NaN, so equal values compare equal
+        return 'NaN'
+    return v
+
+
+def _serialise(shape):
+    """As make_fixtures.serialise_shape"""
+
+    def coords(obj):
+        if isinstance(obj, _Coordinate):
+            return [obj.longitude, obj.latitude, obj.z, obj.m]
+        return [coords(x) for x in obj]
+
+    name = type(shape).__name__
+    if name == 'GeoPoint':
+        geometry = coords(shape.coordinate)
+    elif name == 'GeoLineString':
+        geometry = coords(shape.vertices)
+    elif name == 'GeoPolygon':
+        geometry = coords(shape.linear_rings())
+    elif name == 'MultiGeoPoint':
+        geometry = [coords(x.coordinate) for x in shape.geoshapes]
+    elif name == 'MultiGeoLineString':
+        geometry = [coords(x.vertices) for x in shape.geoshapes]
+    else:
+        geometry = [coords(x.linear_rings()) for x in shape.geoshapes]
+    dt = None if shape.dt is None else [
+        shape.dt.start.isoformat(), str(shape.dt.start.tzinfo),
+        shape.dt.end.isoformat(), str(shape.dt.end.tzinfo),
+    ]
+    props = {k: [type(v).__name__, _value(v)] for k, v in shape._properties.items()}
+    return {'type': name, 'geometry': geometry, 'dt': dt, 'properties': props}
+
+
+@pytest.fixture
+def logged(caplog):
+    """The geostructures logger's messages, with the once-a-session warnings forgotten"""
+    before = set(_WARNINGS)
+    _WARNINGS.clear()
+    caplog.set_level(logging.WARNING, logger='geostructures')
+    yield lambda: [x.getMessage() for x in caplog.records if x.name == 'geostructures']
+    _WARNINGS.clear()
+    _WARNINGS.update(before)
+
+
+def _read(name, **kwargs):
+    return FeatureCollection.from_shapefile(FILES / f'{name}.zip', **kwargs)
+
+
+def _raw_points(name):
+    """The x and y of every point in an archive, as stored"""
+    with ZipFile(FILES / f'{name}.zip') as z:
+        shp = [x for x in z.namelist() if x.endswith('.shp')][0]
+    reader = shapefile.Reader(str(FILES / f'{name}.zip/{shp}'))
+    xy = np.array([s.points[0] for s in reader.shapes()])
+    reader.close()
+    return xy[:, 0], xy[:, 1]
+
+
+def _written(fc, **kwargs):
+    """What fc.to_shapefile writes, by file name"""
+    buffer = io.BytesIO()
+    with ZipFile(buffer, 'w') as z:
+        fc.to_shapefile(z, **kwargs)
+    with ZipFile(buffer) as z:
+        return {name: z.read(name) for name in z.namelist()}
+
+
+def _dbf(data):
+    """A dbf's fields and raw records, keyed by field name (field order and the date left out)"""
+    reader = shapefile.Reader(dbf=io.BytesIO(data))
+    fields = reader.fields[1:]
+    header_len, record_len = int.from_bytes(data[8:10], 'little'), int.from_bytes(data[10:12], 'little')
+    records = []
+    for i in range(reader.numRecords):
+        raw = data[header_len + i * record_len: header_len + (i + 1) * record_len]
+        at, record = 1, {'deleted': raw[:1]}
+        for name, _, size, _ in fields:
+            record[name] = raw[at:at + size]
+            at += size
+        records.append(record)
+    return sorted(tuple(x) for x in fields), records
+
+
+def _same_dbf(left, right):
+    """
+    Two dbfs with the same fields and records. A field whose values are of
+    more than one type takes the type of whichever comes last from a set, so
+    its type (and so its values' text) can differ from one process to
+    another; such fields are compared by name only
+    """
+    left_fields, left_records = _dbf(left)
+    right_fields, right_records = _dbf(right)
+    assert [x[0] for x in left_fields] == [x[0] for x in right_fields]
+    assert len(left_records) == len(right_records)
+    same = [a[0] for a, b in zip(left_fields, right_fields) if a == b]
+    assert len(same) >= 2  # ID, at least, is always one type
+    for a, b in zip(left_records, right_records):
+        assert {k: a[k] for k in same} == {k: b[k] for k in same}
+
+
+def _same_files(left, right, exact=True):
+    """
+    Two writes equal file for file, byte for byte; with exact False, the .dbf
+    field for field (see _same_dbf)
+    """
+    assert list(left) == list(right)
+    for name in left:
+        if name.endswith('.dbf') and not exact:
+            _same_dbf(left[name], right[name])
+        else:
+            assert left[name] == right[name], name
+
+
+# ---------------------------------------------------------------- reading
+
+
+@pytest.mark.parametrize('name', SAME_AS_MAIN)
+def test_reads_the_shapes_main_reads(name, logged):
+    expected = EXPECTED[name]
+    if 'error' in expected:
+        with pytest.raises(Exception) as caught:
+            _read(name)
+        assert [type(caught.value).__name__, str(caught.value)] == expected['error']
+        return
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        fc = _read(name)
+    # Warnings given while reading, before any shape is asked for
+    assert logged() == expected['logged']
+    assert [[w.category.__name__, str(w.message)] for w in caught] == expected['warnings']
+    assert [_serialise(x) for x in fc] == expected['shapes']
+    assert isinstance(fc._shapes, LazyPoints) is (name in ALL_POINTS)
+
+
+@pytest.mark.parametrize('name', sorted(ALL_POINTS))
+def test_an_all_point_archive_builds_no_shape(name):
+    fc = _read(name) if name != 'utm_no_prj' else _read(name, crs='EPSG:32633')
+    assert isinstance(fc._shapes, LazyPoints)
+    assert fc._shapes.created().sum() == 0
+    fc.to_polars()
+    _written(fc)
+    assert fc._shapes.created().sum() == 0
+
+
+def test_z_and_m_go_into_the_point_store():
+    store = _read('pointzm')._shapes.points
+    assert store.has_z and store.has_m
+    assert not _read('pointz')._shapes.points.has_m
+    pointm = _read('pointm')._shapes.points
+    assert pointm.has_m and not pointm.has_z
+    # M values pyshp reads as missing (no M bytes at all): no M
+    nodata = _read('pointm_nodata')._shapes.points
+    assert not nodata.has_m and not nodata.has_z
+
+
+def test_records_lacking_fields_and_empty_values():
+    fc = _read('layers')
+    table = fc._shapes._source.properties
+    # A field one layer lacks is absent from that layer's rows
+    assert 'extra' not in fc[0].properties and fc[30].properties['extra'] == 0.0
+    assert set(fc[34].properties) == {'tag'}
+    assert 'count' in table._present
+    # Empty values: None, as pyshp reads them; an empty string stays one
+    assert fc[3].properties['count'] is None
+    assert fc[4].properties['name'] == ''
+
+
+@pytest.mark.parametrize('layers, rows', [
+    (['points'], slice(0, 30)),
+    (['other_fields'], slice(30, 34)),
+    (['nofields', 'points'], [*range(30), 34, 35, 36]),
+    (['nonexistent'], slice(0, 0)),
+])
+def test_read_layers(layers, rows):
+    expected = EXPECTED['layers']['shapes']
+    expected = expected[rows] if isinstance(rows, slice) else [expected[i] for i in rows]
+    fc = _read('layers', read_layers=layers)
+    assert [_serialise(x) for x in fc] == expected
+
+
+@pytest.mark.parametrize('name, message', [
+    ('nan_point', r"layer 'nan_point.shp', record 1: coordinates may not be NaN or infinite"),
+    ('inf_line', r"layer 'inf_line.shp', record 1: coordinates may not be NaN or infinite"),
+])
+def test_coordinates_that_are_not_finite_raise_at_read(name, message):
+    # main hangs on these (Coordinate never stops wrapping NaN or infinity)
+    with pytest.raises(ValueError, match=message):
+        _read(name)
+
+
+@pytest.mark.parametrize('name', ['null_shape', 'bad_time', 'late_end'])
+def test_bad_records_raise_at_read_as_main_does(name):
+    expected = EXPECTED[name]['error']
+    with pytest.raises(Exception) as caught:
+        _read(name)
+    assert [type(caught.value).__name__, str(caught.value)] == expected
+
+
+@pytest.mark.parametrize('pair', [
+    ('2020-01-01T00:00:00+00:00', '2020-01-01T01:00:00+00:00'),
+    ('2020-01-01T00:00:00', '2020-01-01T02:00:00'),
+    ('2020-01-02T03:04:05', ''),
+    (None, '2020-01-03T00:00:00+05:30'),
+    ('2020-01-04', '2020-01-04'),
+    ('2020-01-05T00:00:00+01:00', '2020-01-04T23:00:00+00:00'),
+    ('2020-01-05T00:00:00', '2020-01-05T00:00:00+00:00'),
+    ('', None),
+    (0, False),
+    ('2020-01-02', '2020-01-01'),
+    ('nope', ''),
+    (date(2020, 1, 1), ''),
+    (5, '2020-01-01'),
+])
+def test_times_follow_todays_rules(pair):
+    """_point_times against main's own rule, _get_dt, then the shape's own conversion"""
+
+    def todays():
+        dt = _shapefile_io._get_dt({'s': pair[0], 'e': pair[1]}, 's', 'e')
+        return GeoPoint(Coordinate(0., 0.), dt=dt).dt
+
+    try:
+        expected = todays()
+    except Exception as e:  # pylint: disable=broad-except
+        with pytest.raises(type(e)) as caught:
+            _shapefile_io._point_times([pair[0]], [pair[1]])
+        assert str(caught.value) == str(e)
+        return
+
+    times = _shapefile_io._point_times([pair[0], pair[0]], [pair[1], pair[1]])
+    for row in range(2):
+        got = times.interval(row)
+        assert got == expected
+        if got is not None:
+            assert (got.start.tzinfo, got.end.tzinfo) == (expected.start.tzinfo, expected.end.tzinfo)
+
+
+def test_times_read_each_distinct_value_once(monkeypatch):
+    seen = []
+    real = datetime
+
+    class Counting(datetime):
+        @classmethod
+        def fromisoformat(cls, value):
+            seen.append(value)
+            return real.fromisoformat(value)
+
+    monkeypatch.setattr(_shapefile_io, 'datetime', Counting)
+    starts = ['2020-01-01T00:00:00+00:00', '2020-01-02T00:00:00+00:00'] * 50
+    times = _shapefile_io._point_times(starts, [''] * 100)
+    assert sorted(seen) == sorted(set(starts))
+    assert times._has is None
+
+
+def test_a_naive_instant_warns_once_at_read(logged):
+    _shapefile_io._point_times(['2020-01-01T00:00:00', '2020-01-02T00:00:00'], ['', ''])
+    assert logged() == [
+        'Datetime does not contain timezone information; Zulu/UTC time assumed. '
+        '(this warning will not repeat)'
+    ]
+
+
+def test_an_archive_mixing_z_with_no_z_is_read_shape_by_shape():
+    fc = _read('points_and_pointz')
+    assert isinstance(fc._shapes, list)
+    assert [_serialise(x) for x in fc] == EXPECTED['points_and_pointz']['shapes']
+
+
+def test_a_layer_of_unequal_records_is_read_point_by_point(monkeypatch):
+    # pointz_lengths: some records carry M and some do not (so it is read
+    # shape by shape); without its M values it goes onto the point store
+    read = []
+    real = _shapefile_io._each_point
+
+    def each(layer):
+        out = real(layer)
+        read.append(layer.name)
+        return out._replace(m=None, has_m=None)
+
+    monkeypatch.setattr(_shapefile_io, '_each_point', each)
+    fc = _read('pointz_lengths')
+    assert read == ['pointz_lengths.shp']
+    assert isinstance(fc._shapes, LazyPoints)
+    expected = EXPECTED['pointz_lengths']['shapes']
+    for got, want in zip(fc, expected):
+        assert _serialise(got)['geometry'][:3] == want['geometry'][:3]
+
+
+def test_a_shape_count_pyshp_cannot_split_into_records(monkeypatch):
+    layer = _shapefile_io._Layer('x.shp', type('R', (), {'numShapes': None})(), b'\0' * 99, None)
+    assert _shapefile_io._shape_count(layer) is None
+    shp = (FILES / 'points.zip')
+    with ZipFile(shp) as z:
+        data = z.read('points.shp')
+    reader = type('R', (), {'numShapes': None})()
+    assert _shapefile_io._shape_count(_shapefile_io._Layer('p', reader, data, None)) == 30
+    assert _shapefile_io._shape_count(_shapefile_io._Layer('p', reader, data + b'\0', None)) is None
+    assert _shapefile_io._shape_count(_shapefile_io._Layer('p', reader, data[:100], None)) == 0
+    # Fewer bytes than the .shx says: read shape by shape
+    reader.numShapes = 31
+    assert _shapefile_io._uniform_points(_shapefile_io._Layer('p', reader, data, None), 31, 1) is None
+    # A PointZ whose records are too short to hold Z
+    short = _shapefile_io._Layer('p', reader, data, None)
+    assert _shapefile_io._uniform_points(short, 30, 11) is None
+
+
+def test_a_pointz_layer_whose_records_hold_no_z_is_read_shape_by_shape():
+    import struct
+    record = struct.pack('>2i', 1, 10) + struct.pack('<i2d', 11, 1., 2.)
+    data = b'\0' * 100 + record
+    reader = type('R', (), {'numShapes': 1})()
+    assert _shapefile_io._uniform_points(_shapefile_io._Layer('p', reader, data, None), 1, 11) is None
+
+
+def test_a_point_layer_pyshp_finds_empty_is_skipped(monkeypatch):
+    monkeypatch.setattr(_shapefile_io, '_shape_count', lambda layer: None)
+    fc = _read('with_empty')
+    assert [_serialise(x) for x in fc] == EXPECTED['with_empty']['shapes']
+
+
+def test_null_shapes_have_no_coordinates_to_check():
+    layer = _shapefile_io._Layer('x.shp', None, b'', None)
+    shape = shapefile.Shape(0)
+    assert _shapefile_io._ready_shapes(layer, [shape]) is None
+    assert shape.points == []
+
+
+def test_a_layer_whose_records_are_another_type_is_read_shape_by_shape():
+    with ZipFile(FILES / 'points.zip') as z:
+        data = z.read('points.shp')
+    reader = type('R', (), {'numShapes': 30})()
+    assert _shapefile_io._uniform_points(_shapefile_io._Layer('p', reader, data, None), 30, 21) is None
+
+
+def test_an_empty_point_layer_is_skipped():
+    fc = _read('with_empty')
+    assert [_serialise(x) for x in fc] == EXPECTED['with_empty']['shapes']
+
+
+# ---------------------------------------------------------------- the .prj and crs
+
+
+@pytest.mark.parametrize('name', PROJECTED)
+def test_a_prj_in_another_crs_is_projected(name):
+    xs, ys = _raw_points(name)
+    with ZipFile(FILES / f'{name}.zip') as z:
+        prj = z.read(name + '.prj').decode()
+    lons, lats = pyproj.Transformer.from_crs(pyproj.CRS.from_wkt(prj), 'EPSG:4326', always_xy=True).transform(xs, ys)
+    fc = _read(name)
+    assert isinstance(fc._shapes, LazyPoints)
+    store = fc._shapes.points
+    np.testing.assert_allclose(store.longitudes, lons, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(store.latitudes, lats, rtol=0, atol=1e-12)
+    # Near the points the file was made from (OSGB36's datum shift is not exactly reversible)
+    np.testing.assert_allclose(store.longitudes, LONS, rtol=0, atol=1e-7)
+    # The archive's .prj wins over crs
+    again = _read(name, crs='EPSG:3857')
+    np.testing.assert_array_equal(again._shapes.points.longitudes, store.longitudes)
+
+
+def test_crs_where_an_archive_has_no_prj():
+    xs, ys = _raw_points('utm_no_prj')
+    lons, lats = pyproj.Transformer.from_crs('EPSG:32633', 'EPSG:4326', always_xy=True).transform(xs, ys)
+    store = _read('utm_no_prj', crs='EPSG:32633')._shapes.points
+    np.testing.assert_allclose(store.longitudes, lons, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(store.latitudes, lats, rtol=0, atol=1e-12)
+    # Left out, or WGS84: as main
+    assert [_serialise(x) for x in _read('utm_no_prj', crs='EPSG:4326')] == EXPECTED['utm_no_prj']['shapes']
+
+
+def test_a_polygon_archive_in_another_crs_is_projected_before_shapes_are_built():
+    fc = _read('utm_polygons')
+    assert isinstance(fc._shapes, list)
+    reader = shapefile.Reader(str(FILES / 'utm_polygons.zip/utm_polygons.shp'))
+    xs, ys = np.array(reader.shape(0).points).T
+    reader.close()
+    lons, lats = pyproj.Transformer.from_crs('EPSG:32633', 'EPSG:4326', always_xy=True).transform(xs, ys)
+    got = np.array([c.to_float() for c in fc[0].linear_rings()[0]])
+    expected = np.column_stack([lons, lats])
+    # The ring is read in either direction (geostructures turns it counter-clockwise)
+    assert np.allclose(got, expected, atol=1e-12) or np.allclose(got, expected[::-1], atol=1e-12)
+    assert np.allclose(got[0], [14., 45.], atol=1e-9)
+
+
+def test_wgs84_needs_no_pyproj(monkeypatch):
+    monkeypatch.setitem(sys.modules, 'pyproj', None)
+    from geostructures import coordinates
+    monkeypatch.setattr(coordinates, '_cached_transformer', None)
+    for name in ('points', 'prj_gs_wgs84', 'prj_esri_wgs84', 'prj_gdal_wgs84', 'polygons'):
+        fc = _read(name)
+        assert [_serialise(x) for x in fc] == EXPECTED[name]['shapes']
+        _written(fc)
+        _written(fc, crs='EPSG:4326')
+
+
+def test_a_prj_in_another_crs_without_pyproj_is_read_as_before(monkeypatch, logged):
+    monkeypatch.setitem(sys.modules, 'pyproj', None)
+    for name in ('prj_epsg32633_wkt1_esri', 'prj_epsg3857_wkt1_gdal'):
+        assert [_serialise(x) for x in _read(name)] == EXPECTED[name]['shapes']
+    assert logged() == [
+        'A shapefile .prj could not be checked because pyproj is not installed; '
+        'its coordinates are read as WGS84 longitude and latitude. Install '
+        'geostructures[proj] to read files in other CRSs. (this warning will not repeat)'
+    ]
+
+
+def test_a_prj_that_is_not_utf8(tmp_path):
+    text = pyproj.CRS.from_epsg(32633).to_wkt('WKT1_ESRI').replace('WGS_1984_UTM', 'WGS_1984_UTM\xe9')
+    buffer = io.BytesIO()
+    with ZipFile(FILES / 'prj_epsg32633_wkt1_esri.zip') as source, ZipFile(buffer, 'w') as z:
+        for name in source.namelist():
+            data = source.read(name)
+            z.writestr(name.replace('.prj', '.PRJ'), text.encode('latin-1') if name.endswith('.prj') else data)
+    path = tmp_path / 'latin1_prj.zip'
+    path.write_bytes(buffer.getvalue())
+    try:
+        fc = FeatureCollection.from_shapefile(path)
+    finally:
+        path.unlink()
+    np.testing.assert_allclose(fc._shapes.points.longitudes, LONS, atol=1e-9)
+
+
+ESRI_WGS84 = (
+    'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],'
+    'PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]'
+)
+# QA's M1 archives (qa/phase-3.5/make_qa_fixtures.py): a .prj main read as WGS84
+# whatever it held, which pyproj cannot read, or reads only once a BOM is gone
+QA_PRJS = {
+    'bom': '\ufeff' + ESRI_WGS84,
+    'empty': '',
+    'broken': 'this is not WKT',
+    'latin1': 'GEOGCS["WGS \xf1",DATUM'.encode('latin-1'),
+}
+
+
+def _qa_archive(path, prj, polygon):
+    shp, shx, dbf = io.BytesIO(), io.BytesIO(), io.BytesIO()
+    w = shapefile.Writer(shp=shp, shx=shx, dbf=dbf, shapeType=shapefile.POLYGON if polygon else shapefile.POINT)
+    w.field('a', 'N', 5, 0)
+    if polygon:
+        w.poly([[(0, 0), (0, 1), (1, 1), (0, 0)]])
+        w.record(1)
+    else:
+        for i, p in enumerate([(10.5, 20.25), (-73.9, 40.7), (0.0, 0.0), (179.9, -89.9)]):
+            w.point(*p)
+            w.record(i)
+    w.close()
+    with ZipFile(path, 'w') as z:
+        z.writestr('p.shp', shp.getvalue())
+        z.writestr('p.shx', shx.getvalue())
+        z.writestr('p.dbf', dbf.getvalue())
+        if prj is not None:
+            z.writestr('p.prj', prj)
+    return path
+
+
+@pytest.mark.parametrize('polygon', [False, True], ids=['points', 'polygon'])
+@pytest.mark.parametrize('tag', sorted(QA_PRJS))
+def test_a_prj_pyproj_cannot_read_is_read_as_wgs84(tag, polygon, tmp_path, logged):
+    fc = FeatureCollection.from_shapefile(_qa_archive(tmp_path / 'a.zip', QA_PRJS[tag], polygon))
+    without = FeatureCollection.from_shapefile(_qa_archive(tmp_path / 'b.zip', None, polygon))
+    assert list(fc) == list(without)
+    assert isinstance(fc._shapes, LazyPoints) is not polygon
+    shape_warnings = [x for x in logged() if 'right hand rule' not in x]
+    if tag in ('bom', 'empty'):
+        # A BOM is dropped (a valid Esri WGS84 .prj), and an empty .prj is none
+        assert shape_warnings == []
+    else:
+        assert shape_warnings == [
+            "The .prj of shapefile layer 'p.shp' could not be read; its coordinates "
+            'are read as WGS84 longitude and latitude. (this warning will not repeat)'
+        ]
+
+
+# ---------------------------------------------------------------- writing
+
+
+@pytest.mark.parametrize('name', sorted(
+    x.name[:-4] for x in (FILES / 'written').iterdir() if x.name != 'utm_polygons.zip'
+))
+def test_to_shapefile_writes_mains_output(name):
+    """
+    Every archive main reads, read and written again: main's output, the
+    .shp, .shx and .prj byte for byte and the .dbf field for field. (main's
+    dbf field order, and the type of a field holding values of more than one
+    type, follow a set of (name, type) pairs, so change from one process to
+    another; the dbf header holds the date it was written.) That the output
+    is main's byte for byte is checked in one process, against the same
+    collection written shape by shape, which is main's code
+    (test_points_are_written_from_the_stores_as_from_their_shapes).
+    """
+    with ZipFile(FILES / 'written' / f'{name}.zip') as z:
+        main = {x: z.read(x) for x in z.namelist()}
+    _same_files(_written(_read(name)), main, exact=False)
+
+
+def _point_collections():
+    """All-point collections on the held form, in each holder"""
+    t0 = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    shapes = [
+        GeoPoint(
+            Coordinate(i * 10.5 - 30, i * 4.25 - 10),
+            dt=None if i == 2 else TimeInterval(t0 + timedelta(hours=i), t0 + timedelta(hours=i + 1)),
+            properties={'id': i, 'name': f'p{i}', 'speed': i * 1.5, **({'odd': True} if i % 2 else {})},
+        )
+        for i in range(6)
+    ]
+    out = {'light': _read('points'), 'pointz': _read('pointz'), 'pointzm': _read('pointzm'),
+           'pointm': _read('pointm')}
+    try:
+        out['polars'] = FeatureCollection(shapes).as_frame('polars')
+    except ImportError:  # pragma: no cover
+        pass
+    try:
+        out['pandas'] = FeatureCollection(shapes).as_frame('pandas')
+    except ImportError:  # pragma: no cover
+        pass
+    return out
+
+
+@pytest.mark.parametrize('holder', ['light', 'pointz', 'pointzm', 'pointm', 'polars', 'pandas'])
+@pytest.mark.parametrize('kwargs', [{}, {'include_properties': ['name', 'datetime_start']}, {'crs': 'EPSG:32633'}])
+def test_points_are_written_from_the_stores_as_from_their_shapes(holder, kwargs):
+    fc = _point_collections()[holder]
+    assert isinstance(fc._shapes, LazyPoints)
+    from_stores = _written(fc, **kwargs)
+    assert fc._shapes.created().sum() == 0
+    from_shapes = _written(FeatureCollection(list(fc)), **kwargs)
+    _same_files(from_stores, from_shapes)
+
+
+def test_a_point_already_built_and_changed_in_place_is_written_as_it_is(logged):
+    fc = _read('points')
+    shape = fc[3]
+    shape.set_property('name', 'changed', inplace=True)
+    written = _written(fc)
+    assert shapefile.Reader(dbf=io.BytesIO(written['points_xy.dbf'])).record(3)['name'] == 'changed'
+    _same_files(written, _written(FeatureCollection(list(fc))))
+
+
+def test_a_point_built_with_another_coordinate_is_written_shape_by_shape():
+    fc = _read('points')
+    fc._shapes._source.shapes[0] = GeoPoint(Coordinate(1., 2.), properties={'name': 'other'})
+    written = _written(fc)
+    reader = shapefile.Reader(shp=io.BytesIO(written['points_xy.shp']), dbf=io.BytesIO(written['points_xy.dbf']))
+    assert list(reader.shape(0).points[0]) == [1., 2.]
+
+
+def test_an_empty_collection_on_the_held_form():
+    fc = _read('points').filter_by_intersection(GeoPolygon([
+        Coordinate(0., 0.), Coordinate(0.0001, 0.), Coordinate(0.0001, 0.0001), Coordinate(0., 0.),
+    ]))
+    assert len(fc) == 0 and isinstance(fc._shapes, LazyPoints)
+    assert _written(fc) == {}
+
+
+@pytest.mark.parametrize('fc', [
+    pytest.param(lambda: _read('prj_gs_wgs84'), id='points from the stores'),
+    pytest.param(lambda: _read('polygons'), id='polygons shape by shape'),
+    pytest.param(lambda: FeatureCollection([
+        GeoLineString([Coordinate(14., 45.), Coordinate(15., 46.)], properties={'n': 1}),
+        GeoPolygon([Coordinate(14., 45.), Coordinate(15., 45.), Coordinate(15., 46.), Coordinate(14., 45.)]),
+    ]), id='lines and polygons'),
+])
+def test_written_in_another_crs_reads_back_equal(fc, tmp_path):
+    fc = fc()
+    written = _written(fc, crs='EPSG:32633')
+    prjs = [x for x in written if x.endswith('.prj')]
+    assert prjs
+    for prj in prjs:
+        text = written[prj].decode()
+        assert text == pyproj.CRS.from_epsg(32633).to_wkt('WKT1_ESRI')
+        assert pyproj.CRS.from_wkt(text).to_epsg() == 32633
+    buffer = io.BytesIO()
+    with ZipFile(buffer, 'w') as z:
+        for name, data in written.items():
+            z.writestr(name, data)
+    path = tmp_path / 'utm_written.zip'
+    path.write_bytes(buffer.getvalue())
+    try:
+        back = FeatureCollection.from_shapefile(path)
+    finally:
+        path.unlink()
+
+    def coordinates(collection):
+        return np.array([
+            c.to_float()[:2] for shape in collection
+            for c in (shape.linear_rings()[0] if isinstance(shape, GeoPolygon) else
+                      shape.vertices if isinstance(shape, GeoLineString) else
+                      [shape.coordinate] if isinstance(shape, GeoPoint) else [])
+        ])
+
+    # Each layer is read back in turn, so compare layer by layer (sorted)
+    got, expected = coordinates(back), coordinates(fc)
+    assert got.shape == expected.shape
+    np.testing.assert_allclose(np.sort(got, axis=0), np.sort(expected, axis=0), rtol=0, atol=1e-9)
+
+
+def test_to_shapefile_crs_against_pyproj():
+    fc = _read('prj_gs_wgs84')
+    written = _written(fc, crs='EPSG:3857')
+    reader = shapefile.Reader(shp=io.BytesIO(written['points_xy.shp']), dbf=io.BytesIO(written['points_xy.dbf']))
+    xy = np.array([s.points[0] for s in reader.shapes()])
+    xs, ys = pyproj.Transformer.from_crs('EPSG:4326', 'EPSG:3857', always_xy=True).transform(LONS, LATS)
+    np.testing.assert_allclose(xy[:, 0], xs, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(xy[:, 1], ys, rtol=0, atol=1e-6)
+    # The same written shape by shape (through a projecting writer)
+    _same_files(written, _written(FeatureCollection(list(fc)), crs='EPSG:3857'))
+
+
+def test_to_shapefile_crs_wgs84_is_the_default():
+    fc = _read('mixed')
+    assert _written(fc, crs='EPSG:4326') == _written(fc) == _written(fc, crs='OGC:CRS84')
+
+
+def test_to_shapefile_crs_without_a_prj(monkeypatch):
+    crs = pyproj.CRS.from_epsg(32633)
+    monkeypatch.setattr(pyproj.CRS, 'to_wkt', lambda self, *args, **kwargs: None)
+    with pytest.raises(ValueError, match=r'cannot be written as a \.prj'):
+        _written(_read('points'), crs=crs)
+
+
+def test_multipoints_and_m_written_in_another_crs():
+    from geostructures import MultiGeoPoint
+    fc = FeatureCollection([
+        MultiGeoPoint([GeoPoint(Coordinate(14., 45., m=1.)), GeoPoint(Coordinate(15., 46., m=2.))]),
+        GeoPoint(Coordinate(14., 45., 3., 4.)),
+    ])
+    written = _written(fc, crs='EPSG:32633')
+    reader = shapefile.Reader(
+        shp=io.BytesIO(written['multipoints_xym.shp']), dbf=io.BytesIO(written['multipoints_xym.dbf'])
+    )
+    shape = reader.shape(0)
+    xs, ys = pyproj.Transformer.from_crs('EPSG:4326', 'EPSG:32633', always_xy=True).transform([14., 15.], [45., 46.])
+    np.testing.assert_allclose(np.array(shape.points), np.column_stack([xs, ys]), atol=1e-6)
+    assert list(shape.m) == [1., 2.]
+
+
+# ---------------------------------------------------------------- as_frame and the rest
+
+
+@pytest.mark.parametrize('tool', ['light', 'polars', 'pandas'])
+def test_as_frame_on_an_all_point_archive(tool):
+    pytest.importorskip(tool) if tool != 'light' else None
+    fc = _read('points', as_frame=tool)
+    light = _read('points')
+    # The same as as_frame on the light table (pandas holds a missing float as NaN)
+    expected = EXPECTED['points']['shapes'] if tool == 'light' else [_serialise(x) for x in light.as_frame(tool)]
+    assert [_serialise(x) for x in fc] == expected
+    if tool == 'polars':
+        import polars as pl
+        kept = fc.filter(pl.col('count') > 10)
+        assert [x.properties['count'] for x in kept] == [
+            x.properties['count'] for x in light if (x.properties['count'] or 0) > 10
+        ]
+    elif tool == 'pandas':
+        kept = fc.query('count > 10')
+        assert len(kept) == len([x for x in light if (x.properties['count'] or 0) > 10])
+    else:
+        with pytest.raises(AttributeError, match='as_frame'):
+            fc.query('count > 10')
+
+
+@pytest.mark.parametrize('tool', ['polars', 'pandas'])
+def test_as_frame_on_an_archive_of_other_shapes(tool):
+    pytest.importorskip(tool)
+    with pytest.raises(ValueError, match='points only'):
+        _read('mixed', as_frame=tool)
+
+
+def test_as_frame_names_are_checked_before_reading():
+    with pytest.raises(ValueError, match="as_frame takes 'light', 'polars' or 'pandas'"):
+        FeatureCollection.from_shapefile(FILES / 'missing.zip', as_frame='arrow')
+
+
+def test_a_track_from_an_all_point_archive(tmp_path):
+    t0 = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    shapes = [GeoPoint(Coordinate(i, i), dt=t0 + timedelta(hours=(5 * i) % 7)) for i in range(7)]
+    written = _written(FeatureCollection(shapes))
+    path = tmp_path / 'track.zip'
+    with ZipFile(path, 'w') as z:
+        for name, data in written.items():
+            z.writestr(name, data)
+    try:
+        track = Track.from_shapefile(path)
+        assert isinstance(track, Track) and isinstance(track._shapes, LazyPoints)
+        assert list(track) == list(Track(shapes))
+        with pytest.raises(ValueError, match='All track geoshapes must have an associated time value'):
+            Track.from_shapefile(FILES / 'points.zip')
+    finally:
+        path.unlink()
+
+
+def test_no_written_file_shows_the_row_numbers():
+    pytest.importorskip('polars')
+    pytest.importorskip('pandas')
+    from tests.test_tables_out import _states
+    for state, fc in _states().items():
+        written = _written(fc)
+        for name, data in written.items():
+            if name.endswith('.dbf'):
+                reader = shapefile.Reader(dbf=io.BytesIO(data))
+                text = str(reader.fields) + str(reader.records())
+                if state == 'data column named __row':
+                    assert '__gs' not in text and 'gs_row' not in text, state
+                else:
+                    assert '__row' not in text and '__gs' not in text, state
+
+
+def test_shapefiles_with_neither_frame_tool(monkeypatch):
+    for name in ('polars', 'pandas', 'geopandas', 'pyarrow'):
+        monkeypatch.setitem(sys.modules, name, None)
+    for name in ('points', 'polygons'):
+        fc = _read(name, as_frame='light')
+        assert [_serialise(x) for x in fc] == EXPECTED[name]['shapes']
+        _written(fc)
+    with pytest.raises(ImportError, match=r'geostructures\[polars\]'):
+        _read('points', as_frame='polars')
+
+
+# ---------------------------------------------------------------- KML
+
+
+def _kml_folders(name):
+    from fastkml import KML
+
+    def walk(obj):
+        for feature in getattr(obj, 'features', []) or []:
+            if type(feature).__name__ in ('Document', 'Folder'):
+                yield feature
+                yield from walk(feature)
+
+    return list(walk(KML.from_string((FILES.parent / name).read_bytes())))
+
+
+@pytest.mark.parametrize('name', sorted(KML_EXPECTED))
+def test_kml_shapes_and_warnings_as_main(name, logged, caplog):
+    pytest.importorskip('fastkml')
+    for folder, expected in zip(_kml_folders(name), KML_EXPECTED[name], strict=True):
+        _WARNINGS.clear()
+        caplog.clear()
+        fc = FeatureCollection.from_fastkml_folder(folder)
+        assert isinstance(fc._shapes, list)
+        assert [_serialise(x) for x in fc] == expected['shapes']
+        assert logged() == expected['logged']
+
+
+@pytest.mark.parametrize('tool', ['light', 'polars', 'pandas'])
+def test_kml_as_frame(tool):
+    pytest.importorskip('fastkml')
+    pl = pytest.importorskip('polars')
+    if tool != 'light':
+        pytest.importorskip(tool)
+    folder = _kml_folders('test_kml.kml')[0]
+    light = FeatureCollection.from_fastkml_folder(folder)
+    table = light.to_polars(geometry_as='wkt')
+    assert isinstance(table, pl.DataFrame) and len(table) == len(light)
+    assert table.equals(FeatureCollection(list(light)).to_polars(geometry_as='wkt'))
+    if tool == 'light':
+        assert FeatureCollection.from_fastkml_folder(folder, as_frame='light')._shapes == light._shapes
+        return
+    points = [x for x in light if isinstance(x, GeoPoint)]
+    assert 0 < len(points) < len(light)
+    with pytest.raises(ValueError, match='points only'):
+        FeatureCollection.from_fastkml_folder(folder, as_frame=tool)
+    point_folder = _kml_folders('test_kml.kml')[1]
+    held = FeatureCollection.from_fastkml_folder(point_folder, as_frame=tool)
+    assert [_serialise(x) for x in held] == KML_EXPECTED['test_kml.kml'][1]['shapes']
+    assert {'longitude', 'latitude', 'z'} <= set(held.to_polars().columns)
+    assert len(held.as_frame('light')) == 3

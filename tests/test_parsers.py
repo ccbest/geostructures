@@ -233,7 +233,8 @@ def test_parse_kml_files(caplog):
     assert isinstance(mock_kml, FeatureCollection)
     assert len(mock_kml) == 19
     # Plain KML shapes are tagged with both filepath and filename
-    assert mock_kml[0].properties['filepath'] == 'tests/test_files/test_kml.kml'
+    # The path as the OS writes it (backslashes on Windows), as for KMZ below
+    assert mock_kml[0].properties['filepath'] == str(Path('tests/test_files/test_kml.kml'))
     assert mock_kml[0].properties['filename'] == 'test_kml.kml'
 
     # A pathlib.Path is accepted as well as a str

@@ -4,14 +4,13 @@ Module for sequences of GeoShapes
 
 __all__ = ['FeatureCollection', 'CollectionBase', 'Track']
 
-from collections import defaultdict, Counter
-from datetime import date, datetime, time, timezone
+from collections import defaultdict
+from datetime import datetime, time, timezone
 from functools import cached_property
 from pathlib import Path
-import tempfile
 from typing import (
     Callable, cast, Any, List, Dict, Iterable, Optional, Union, Sequence, Tuple, Type,
-    TypedDict, TypeVar
+    TypeVar
 )
 import warnings
 from zipfile import ZipFile
@@ -19,7 +18,7 @@ from zipfile import ZipFile
 import numpy as np
 from pydantic import validate_call
 
-from geostructures import Coordinate, LOGGER
+from geostructures import Coordinate
 from geostructures._base import (
     PolygonLikeMixin, PointLikeMixin, LineLikeMixin, MultiShapeBase, BaseShape,
     _cached_property_names
@@ -41,8 +40,7 @@ from geostructures._pandas_io import shapes_from_pandas, table_to_pandas
 from geostructures._polars_io import collection_to_html, shapes_from_polars, table_to_polars
 from geostructures._shapely_io import LazyPoints, LazyShapes, as_geometry_array, shapes_to_shapely
 from geostructures.geodesic import distance_meters
-from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
-from geostructures.structures import GeoLineString, GeoPoint, GeoPolygon
+from geostructures.structures import GeoPoint, GeoPolygon
 from geostructures.time import TimeInterval, _endpoint, _TimeColumns
 from geostructures.utils.functions import default_to_zulu
 from geostructures.utils.logging import warn_once
@@ -682,14 +680,24 @@ class CollectionBase:
         return type(self)(filtered_shapes)
 
     @classmethod
-    def from_fastkml_folder(cls, folder):
+    def from_fastkml_folder(cls, folder, as_frame: str = 'light'):
         """
         Construct a FeatureCollection from a FastKML Folder. Placemarks in
         the folder will be parsed into their corresponding geostructures.
+
+        Args:
+            folder:
+                A fastkml Folder
+
+            as_frame: (Default 'light')
+                Where the collection holds its data: 'light' keeps the
+                shapes, as FeatureCollection(shapes) does; 'polars' or
+                'pandas' holds it in that tool's frame, as
+                as_frame(...) does (points only)
         """
         from geostructures.parsers import _parse_fastkml
 
-        return cls(_parse_fastkml(folder))
+        return cls(_parse_fastkml(folder), as_frame=as_frame)
 
     @classmethod
     def from_geojson(
@@ -991,80 +999,57 @@ class CollectionBase:
         return cls.from_shapely(shapely.from_ragged_array(geometry_type, coords, offsets))
 
     @classmethod
-    def from_shapefile(
+    def from_shapefile(  # pylint: disable=too-many-arguments
         cls,
         zip_fpath: Union[str, Path],
         time_start_field: str = 'datetime_s',
         time_end_field: str = 'datetime_e',
-        read_layers: Optional[List[str]] = None
+        read_layers: Optional[List[str]] = None,
+        as_frame: str = 'light',
+        crs: Optional[str] = None,
     ):
-        import_optional('shapefile')
-        import shapefile
+        """
+        Read a zip-archived ESRI shapefile set. Each layer's times are read
+        from its time fields as ISO strings (an empty value is no time), and
+        every other field becomes a property.
 
-        def _get_dt(rec):
-            """Grabs datetime data and returns appropriate struct"""
-            # Convert empty strings to None
-            dt_start = rec.get(time_start_field) or None
-            dt_end = rec.get(time_end_field) or None
-            if dt_start is None and dt_end is None:
-                return None
+        An archive whose layers hold only points (Point, PointZ or PointM)
+        is read without building a shape: each point is built when first
+        asked for. Any other archive is read shape by shape.
 
-            if dt_start:
-                dt_start = datetime.fromisoformat(dt_start)
+        A layer's .prj is read, and coordinates in any CRS other than WGS84
+        are projected to WGS84 (reading a non-WGS84 .prj needs pyproj).
 
-            if dt_end:
-                dt_end = datetime.fromisoformat(dt_end)
+        Args:
+            zip_fpath:
+                The path to the zip archive
 
-            if not (dt_start and dt_end) or dt_start == dt_end:
-                return dt_start or dt_end
+            time_start_field: (Default 'datetime_s')
+                The field holding each shape's start time
 
-            return TimeInterval(dt_start, dt_end)
+            time_end_field: (Default 'datetime_e')
+                The field holding each shape's end time
 
-        conv_map = {
-            'Point': GeoPoint,
-            'LineString': GeoLineString,
-            'Polygon': GeoPolygon,
-            'MultiPoint': MultiGeoPoint,
-            'MultiLineString': MultiGeoLineString,
-            'MultiPolygon': MultiGeoPolygon,
-        }
+            read_layers: (Optional)
+                The layers to read, by name; by default every layer
 
-        shapes = []
-        with ZipFile(zip_fpath, 'r') as z:
-            files_in_zip = z.namelist()
+            as_frame: (Default 'light')
+                Where the collection holds its data: 'light' (geostructures'
+                own table), 'polars' or 'pandas' (points only), as
+                as_frame(...) does
 
-        for file_name in files_in_zip:
-            if read_layers and file_name.split('.')[0] not in read_layers:
-                continue
+            crs: (Optional)
+                The CRS of a layer that has no .prj, e.g. 'EPSG:32633';
+                by default WGS84. A layer's own .prj wins over it.
 
-            if not file_name.endswith('.shp'):
-                continue
+        Returns:
+            A collection of this class
+        """
+        from geostructures._shapefile_io import read_shapefile
 
-            reader = shapefile.Reader(Path(zip_fpath) / file_name)
-            if not reader.shapes():  # pragma: no cover
-                # Layer is empty
-                continue
-
-            for shape, record in zip(reader.shapes(), reader.records()):
-                arc_type = shape.__geo_interface__.get('type')
-                if arc_type not in conv_map:  # pragma: no cover
-                    raise ValueError(
-                        f'Shapefile contains unsupported shape type: {reader.shapeTypeName}'
-                    )
-
-                geostructs_type = conv_map[arc_type]
-
-                props = record.as_dict()
-                dt = _get_dt(props)
-                props = {
-                    k: v for k, v in props.items() if k not in (time_start_field, time_end_field)
-                }
-
-                shapes.append(
-                    geostructs_type.from_pyshp(shape, dt=dt, properties=props)  # type: ignore
-                )
-
-        return cls(shapes)
+        return read_shapefile(
+            cls, zip_fpath, time_start_field, time_end_field, read_layers, as_frame, crs
+        )
 
     @classmethod
     def from_shapely(cls, geometry_collection, crs: Optional[str] = None):
@@ -1315,6 +1300,7 @@ class CollectionBase:
         self,
         zip_file: ZipFile,
         include_properties: Optional[List[str]] = None,
+        crs: Optional[str] = None,
     ) -> None:
         """
         Write the collection to a zip-archived ESRI shapefile set.
@@ -1322,137 +1308,22 @@ class CollectionBase:
         Each geometry family (points, multipoints, lines, polygons) is **further
         split** by its dimensionality (XY / XYM / XYZ) so that every writer
         receives only *one* shape type – required by pyshp.
+
+        Args:
+            zip_file:
+                The open ZipFile to write the layers into
+
+            include_properties: (Optional)
+                The properties to write; by default all of them
+
+            crs: (Optional)
+                The CRS to project the coordinates to, e.g. 'EPSG:32633';
+                its .prj is written as Esri WKT. Defaults to None, meaning
+                WGS84, whose .prj is written as always.
         """
-        import_optional('shapefile')
-        import shapefile
+        from geostructures._shapefile_io import write_shapefile
 
-        # 1. Split the collection into geometry families
-        def _iter_coords(geom) -> Iterable["Coordinate"]:
-            """Yield every Coordinate contained in *geom* (recursively)."""
-            if isinstance(geom, GeoPoint):
-                yield geom.centroid
-
-            elif isinstance(geom, MultiGeoPoint):
-                for pt in geom.geoshapes:
-                    yield pt.centroid
-
-            elif isinstance(geom, GeoLineString):
-                yield from geom.vertices
-
-            elif isinstance(geom, MultiGeoLineString):
-                for line in geom.geoshapes:
-                    yield from line.vertices
-
-
-            elif isinstance(geom, PolygonLikeMixin):
-                for ring in geom.linear_rings():
-                    yield from ring
-
-            # Unrecognized shape types yield nothing
-
-        def _dimensionality(geom) -> str:
-            """Return 'XYZ' (has Z), 'XYM' (has M, no Z) or 'XY'."""
-            has_z = has_m = False
-            for c in _iter_coords(geom):
-                has_z |= getattr(c, "z", None) is not None
-                has_m |= getattr(c, "m", None) is not None
-                if has_z:  # once True the result cannot change
-                    break
-            if has_z:
-                return "XYZ"
-            if has_m:
-                return "XYM"
-            return "XY"
-
-        def _convert_dt(val: Any) -> Any:
-            """Convert date / datetime to ISO strings so dBASE does not choke."""
-            return val.isoformat() if isinstance(val, (date, datetime)) else val
-
-        class Families(TypedDict):
-            points: list[GeoPoint]
-            multipoints: list[MultiGeoPoint]
-            lines: list[LineLikeMixin]
-            shapes: list[PolygonLikeMixin]
-
-        families: Families = {
-            "points": [],
-            "multipoints": [],
-            "lines": [],
-            "shapes": [],
-        }
-        for g in self.geoshapes:
-            if isinstance(g, GeoPoint):
-                families["points"].append(g)
-            elif isinstance(g, MultiGeoPoint):
-                families["multipoints"].append(g)
-            elif isinstance(g, LineLikeMixin):
-                families["lines"].append(g)
-            elif isinstance(g, PolygonLikeMixin):
-                families["shapes"].append(g)
-            else:
-                raise ValueError(f"Unrecognised geometry type: {type(g)}")
-
-        # 2. Work in a temp directory so we can zip afterwards
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmpdir_path = Path(tmpdir)
-
-            for fam_name, geoms in families.items():
-                # 2a. Further split by dimensionality
-                dims = defaultdict(list)  # key: 'XY' / 'XYM' / 'XYZ'
-                for g in cast(Sequence, geoms):
-                    dims[_dimensionality(g)].append(g)
-
-                for dim_key, sublist in dims.items():
-                    # 2b. Create writer for this (family, dimensionality)
-                    base = tmpdir_path / f"{fam_name}_{dim_key.lower()}"
-                    with shapefile.Writer(base) as w:
-                        # Collect properties & declare dBASE fields
-                        dtype_pairs = {
-                            (k, type(v))
-                            for geom in sublist
-                            for k, v in geom.properties.items()
-                            if include_properties is None or k in include_properties
-                        }
-                        dtype_map = dict(dtype_pairs)
-
-                        for field, dtype in dtype_map.items():
-                            if issubclass(dtype, bool):
-                                w.field(field, "L")
-                            elif issubclass(dtype, (int, float)) and not issubclass(dtype, datetime):
-                                w.field(field, "N")
-                            else:
-                                w.field(field, "C")
-                        w.field("ID", "N")
-
-                        # Warn about inconsistent property types
-                        if dtype_pairs:
-                            mc = Counter(k for k, _ in dtype_pairs).most_common(1)[0]
-                            if mc[1] > 1:
-                                LOGGER.warning(
-                                    "Conflicting data types found in properties; "
-                                    "your shapefile may not be written correctly."
-                                )
-
-                        # Write features
-                        for idx, geom in enumerate(sublist):
-                            props = geom.properties
-                            w.record(*[_convert_dt(props.get(k)) for k in dtype_map], idx)
-                            geom.to_pyshp(w)
-
-                    # 2c. Add the four components to the zip
-                    for ext in (".shp", ".shx", ".dbf"):
-                        comp_path = f"{base}{ext}"
-                        zip_file.write(comp_path, f"{base.name}{ext}")
-
-                    prj = tmpdir_path / f"{base.name}.prj"
-                    prj.write_text(
-                        'GEOGCS["WGS 84",'
-                        'DATUM["WGS_1984",'
-                        'SPHEROID["WGS 84",6378137,298.257223563]],'
-                        'PRIMEM["Greenwich",0],'
-                        'UNIT["degree",0.0174532925199433]]'
-                    )
-                    zip_file.write(prj, prj.name)
+        write_shapefile(self, zip_file, include_properties, crs)
 
     def to_shapely(self, crs: Optional[str] = None) -> np.ndarray:
         """
