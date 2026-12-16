@@ -416,10 +416,12 @@ class _Zones:
         """Each row's zone from self where use_self is True, otherwise from other"""
         if self.codes is None and other.codes is None and self.zone is other.zone:
             return self
-        zones = tuple(dict.fromkeys(
+        # By identity, as from_rows tells them apart: equal zones (timezone.utc
+        # and timezone(timedelta(0)), say) stay separate objects
+        zones = tuple({id(x): x for x in (
             (self.zones if self.codes is not None else (self.zone,))
             + (other.zones if other.codes is not None else (other.zone,))
-        ))
+        )}.values())
         index = {id(x): i for i, x in enumerate(zones)}
 
         def _codes(z: _Zones) -> np.ndarray:

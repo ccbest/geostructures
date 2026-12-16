@@ -36,6 +36,7 @@ from geostructures._frame_calls import (
 from geostructures._frame_in_place import (
     frame_added, frame_clear, frame_delete, frame_extend, frame_insert, frame_pop, frame_set,
 )
+from geostructures._geojson_io import points_to_geojson, read_geojson
 from geostructures._geometry import convex_hull
 from geostructures._pandas_io import shapes_from_pandas, table_to_pandas
 from geostructures._polars_io import collection_to_html, shapes_from_polars, table_to_polars
@@ -692,15 +693,26 @@ class CollectionBase:
         return cls(_parse_fastkml(folder))
 
     @classmethod
-    def from_geojson(
+    def from_geojson(  # pylint: disable=too-many-arguments
         cls,
         gjson: Dict[str, Any],
         time_start_property: str = 'datetime_start',
         time_end_property: str = 'datetime_end',
         time_format: Optional[str] = None,
+        as_frame: str = 'light',
+        crs: Optional[str] = None,
     ):
         """
         Creates a Track or FeatureCollection from a GeoJSON FeatureCollection.
+
+        A file whose every feature is a Point is read into the collection's
+        point, time and data stores without building any shape; each point
+        is built when it is first asked for. Any other file is read shape by
+        shape, and a shape's own warnings (a ring closed, a ring flipped)
+        appear as it is built. Either way the read raises for a geometry type
+        it does not support, missing coordinates, a longitude or latitude
+        that is not a number, NaN or infinite, a time that does not parse and
+        an end before its start. The dict given is not changed.
 
         Args:
             gjson:
@@ -715,26 +727,23 @@ class CollectionBase:
             time_format: (Optional)
                 The format of the timestamps in the above time fields.
 
+            as_frame: (Optional)
+                Which holds the data: 'light' (the default; geostructures'
+                own light table), 'polars' or 'pandas' (see as_frame). A frame
+                holds points only, so 'polars' and 'pandas' raise ValueError
+                for a file holding any other shape.
+
+            crs: (Optional)
+                The CRS of the file's coordinates, e.g. 'EPSG:3857'; they are
+                projected to WGS84 as they are read. A CRS named in the file's
+                own (legacy) 'crs' member wins. Defaults to None, meaning WGS84.
+
         Returns:
             Track or FeatureCollection
         """
-        from geostructures.parsers import parse_geojson
-
-        if gjson.get('type') != 'FeatureCollection':
-            raise ValueError('Malformed GeoJSON; expected FeatureCollection')
-
-        shapes: List[BaseShape] = []
-        for feature in gjson.get('features', []):
-            shapes.append(
-                parse_geojson(
-                    feature,
-                    time_start_property,
-                    time_end_property,
-                    time_format
-                )
-            )
-
-        return cls(shapes)
+        return read_geojson(
+            cls, gjson, time_start_property, time_end_property, time_format, as_frame, crs
+        )
 
     @classmethod
     def from_geopandas(
@@ -1132,6 +1141,10 @@ class CollectionBase:
         )
 
     def to_geojson(self, properties: Optional[Dict] = None, **kwargs):
+        shapes = self._shapes
+        if isinstance(shapes, LazyPoints):
+            # Points held in the stores write from them, building no shape
+            return points_to_geojson(shapes, properties, kwargs)
         return {
             'type': 'FeatureCollection',
             'features': [

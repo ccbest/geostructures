@@ -1,0 +1,156 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -73.5,
+     40.25
+    ]
+   },
+   "properties": {
+    "name": "alpha",
+    "speed": 4.5,
+    "count": 3,
+    "ok": true,
+    "datetime_start": "2024-01-01T00:00:00Z",
+    "datetime_end": "2024-01-01T01:00:00Z"
+   },
+   "id": 0
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -73.25,
+     40.5
+    ]
+   },
+   "properties": {
+    "count": 7,
+    "name": "beta",
+    "speed": 5,
+    "datetime_start": "2024-01-01T00:10:00+00:00"
+   },
+   "bbox": [
+    -73.25,
+    40.5,
+    -73.25,
+    40.5
+   ]
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     10,
+     20
+    ]
+   },
+   "properties": {
+    "name": "gamma",
+    "speed": null,
+    "tags": [
+     "a",
+     "b"
+    ],
+    "nested": {
+     "k": [
+      1,
+      {
+       "x": 2.5
+      }
+     ]
+    },
+    "datetime_end": "2024-01-02T03:00:00+02:00"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     1e-06,
+     -0.5
+    ]
+   },
+   "properties": {
+    "name": "\u03b4\u03ad\u03bb\u03c4\u03b1",
+    "datetime_start": "2024-01-01T12:00:00.123456+05:30",
+    "datetime_end": "2024-01-01T12:00:00.123456+05:30",
+    "big": 1180591620717411303424
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     "1.5",
+     "2.25"
+    ]
+   },
+   "properties": {
+    "name": null,
+    "datetime_start": null,
+    "datetime_end": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     179.999999,
+     -89.999
+    ]
+   },
+   "properties": {
+    "ok": false,
+    "datetime_start": "",
+    "count": 0
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -180.0,
+     0.0
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     1e-07,
+     12.345678
+    ]
+   },
+   "properties": {}
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -0.0,
+     0.0
+    ]
+   },
+   "properties": {
+    "speed": 1.25,
+    "tags": [],
+    "empty": {},
+    "datetime_start": "2023-12-31T23:59:59.999999-03:00"
+   }
+  }
+ ]
+}
