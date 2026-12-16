@@ -34,7 +34,7 @@ data's `frame_calls`; a collection whose data has none takes no frame calls.
 
 __all__ = [
     'NotACollectionWarning', 'RowsRefusedWarning', 'TrackOrderWarning',
-    'frame_assign', 'frame_attribute', 'frame_call', 'frame_item', 'frame_names',
+    'collected', 'frame_assign', 'frame_attribute', 'frame_call', 'frame_item', 'frame_names',
     'is_tool_frame', 'naive_columns', 'refuse_in_place', 'resolve', 'takes_frame_calls',
 ]
 
@@ -608,6 +608,16 @@ def _changed_kind(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> An
     return _collection(fc, points, idx is not None, 4)
 
 
+def collected(fc: Any) -> Any:
+    """
+    A collection holding a lazy frame, collected as collect() collects it:
+    its rows worked out first where a call made it (resolve), then the plan
+    run once, with the row-order check
+    """
+    _ = fc._shapes  # pylint: disable=protected-access
+    return _changed_kind(fc, 'collect', (), {})
+
+
 def _replace(fc: Any, points: LazyPoints) -> None:
     """fc holds points from now on, forgetting what it worked out from the old ones"""
     for name in _cached_property_names(type(fc)):  # type: ignore[arg-type]
@@ -806,10 +816,10 @@ def frame_attribute(fc: Any, name: str) -> Any:
 
     source = _state(fc)
     if source is None:
-        raise AttributeError(
-            f'{cls.__name__!r} object has no attribute {name!r} (it holds no frame, '
-            'so it takes no frame calls)'
-        )
+        # Imported here: it imports the tool adapters, which import this module
+        from geostructures._as_frame import NoFrameError  # pylint: disable=import-outside-toplevel,cyclic-import
+
+        raise NoFrameError(fc, name)
 
     calls = _calls(source)
     if name in calls.indexers:
