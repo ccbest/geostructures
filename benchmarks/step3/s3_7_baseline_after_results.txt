@@ -1,0 +1,92 @@
+Step 3, phase 3.1, item 1: today's baseline (bench_step3_baseline.py)
+Date: 18 December 2026 16:48
+Tree: /home/user/geostructures at 0d4ef4fc00c9bf94846c1317e42f2a722d4789b0
+Versions: python 3.13.18, numpy 2.5.5, polars 1.44.2, pandas 3.1.2, shapely 2.2.0, pyproj 3.8.0, shapefile 2.4.2, fastkml 1.4.0, geopandas 1.2.1, pyogrio 0.13.0, pandas 3 (copy-on-write always)
+Machine: Linux-6.18.44-fc-v2836-x86_64-with-glibc2.39; x86_64, 4 cores, 15.7 GB RAM
+Data: STEP1_DATA=/tmp/s3data
+Timings: ms, min / median / max over 5 runs after one warm-up, unless the line says otherwise (a run over a minute is run fewer times and says how many).
+
+=== points: 1,000,000 features ===
+  GeoJSON text                                                     269 MB
+  json.loads of the text (the reader's own parse)                      2862.4     2914.7     3132.5
+  from_geojson(json.loads(text)) (subtract the line above)             6246.7     6829.9     7430.5
+    memory: from_geojson(json.loads(text))                         held     118.5 MB   peak    1355.6 MB
+    shapes built by from_geojson                                   0
+  FeatureCollection(list of shapes)                                     112.6      115.0      129.6
+  shapefile written by to_shapefile                                437.0 MB
+  from_shapefile                                                       8172.1     8428.2     9268.5
+    memory: from_shapefile                                         held     123.8 MB   peak    1053.0 MB
+  from_geopandas                                                        266.3      299.3      304.3
+    memory: from_geopandas                                         held      16.0 MB   peak      34.0 MB
+  from_shapely                                                          261.0      278.8      298.8
+  from_ragged_array                                                     552.3      594.3      626.7
+  from_polars (lon, lat only)                                             8.9       10.1       11.0
+  to_geojson                                                           6963.6     7418.6     9212.4
+    memory: to_geojson                                             held     893.2 MB   peak     974.4 MB
+  to_shapefile                                                        16820.3    17002.4    17205.7
+    memory: to_shapefile                                           held     468.6 MB   peak     861.5 MB
+  to_geopandas                                                          925.2      947.6     1132.8
+    memory: to_geopandas                                           held     219.2 MB   peak     299.2 MB
+  to_shapely                                                            358.4      417.0      483.2
+  to_ragged_array                                                       703.8      722.2      734.2
+  to_polars (label)                                                     772.5      810.7      823.5
+    memory: to_polars (label)                                      held      16.0 MB   peak      23.2 MB
+  to_wkt, every shape                                                  1168.5     1182.4     1239.7
+  to_polars on from_geopandas (shapes not built)                        902.5      905.3      923.1
+  to_geojson on from_geopandas (builds every shape)                    5162.4     5587.6     6415.7
+  to_fastkml_folder (100,000 features)                                 2076.6     2165.0     2254.0
+    KML text parsed by fastkml (100,000 features)                     19373.8    19628.8    20866.6
+  from_fastkml_folder, parsed folder (100,000 features)                1458.6     1480.3     1500.5
+    memory: from_fastkml_folder                                    held      58.0 MB   peak      59.6 MB
+
+=== polygons: 100,000 features ===
+  GeoJSON text                                                     77 MB
+  json.loads of the text (the reader's own parse)                      1146.5     1152.8     1172.2
+  from_geojson(json.loads(text)) (subtract the line above)            13045.9    15159.3    15274.6
+    memory: from_geojson(json.loads(text))                         held     339.2 MB   peak     690.6 MB
+    shapes built by from_geojson                                   100,000
+  FeatureCollection(list of shapes)                                      11.8       12.2       12.4
+  shapefile written by to_shapefile                                80.1 MB
+[WARNING] geostructures: Polygon violates the right hand rule. Inverting coordinate order; this warning will not repeat.
+  from_shapefile                                                      11613.4    11884.0    12373.2
+    memory: from_shapefile                                         held     348.0 MB   peak     639.2 MB
+  from_geopandas                                                        262.5      263.2      265.2
+    memory: from_geopandas                                         held      25.6 MB   peak      38.3 MB
+  from_shapely                                                           47.2       58.6       64.2
+  from_ragged_array                                                     116.6      123.1      131.0
+  to_geojson                                                           3066.5     3106.2     3670.3
+    memory: to_geojson                                             held     266.5 MB   peak     266.5 MB
+  to_shapefile                                                         3162.7     3238.7     3294.0
+    memory: to_shapefile                                           held      90.0 MB   peak      91.7 MB
+  to_geopandas                                                          418.8      442.7      472.3
+    memory: to_geopandas                                           held       6.4 MB   peak      69.8 MB
+  to_shapely                                                             17.8       18.0       23.1
+  to_ragged_array                                                       164.7      174.3      198.3
+Traceback (most recent call last):
+  File "/home/user/geostructures/benchmarks/step3/bench_step3_baseline.py", line 176, in <module>
+    main()
+    ~~~~^^
+  File "/home/user/geostructures/benchmarks/step3/bench_step3_baseline.py", line 168, in main
+    converters('polygons', c.geojson_polygons(100_000), 10_000, tmp)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/geostructures/benchmarks/step3/bench_step3_baseline.py", line 115, in converters
+    c.bench('to_polars (label)', lambda: fc.to_polars())
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/geostructures/benchmarks/step3/bench_step3_common.py", line 128, in bench
+    stats, n = timed(fn, runs, warm)
+               ~~~~~^^^^^^^^^^^^^^^^
+  File "/home/user/geostructures/benchmarks/step3/bench_step3_common.py", line 102, in timed
+    fn()
+    ~~^^
+  File "/home/user/geostructures/benchmarks/step3/bench_step3_baseline.py", line 115, in <lambda>
+    c.bench('to_polars (label)', lambda: fc.to_polars())
+                                         ~~~~~~~~~~~~^^
+  File "/home/user/geostructures/geostructures/collections.py", line 1370, in to_polars
+    return table_to_polars(self, include_properties, lazy, return_geometry, geometry_as, crs)
+  File "/home/user/geostructures/geostructures/_polars_io.py", line 1928, in table_to_polars
+    table = make_table(fc, include_properties, return_geometry, geometry_as, crs, stacklevel)
+  File "/home/user/geostructures/geostructures/_tables_out.py", line 425, in table
+    raise ValueError(
+    ...<2 lines>...
+    )
+ValueError: geometry_as='geostructures' writes points only in this version, and this collection holds other shapes; use geometry_as='wkt'.
