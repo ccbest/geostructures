@@ -1,0 +1,176 @@
+{
+ "class": "FeatureCollection",
+ "collection": "FeatureCollection",
+ "file": "polygons.geojson",
+ "kwargs": {},
+ "shapes": [
+  {
+   "class": "GeoPolygon",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       2.0,
+       0.0
+      ],
+      [
+       2.0,
+       2.0
+      ],
+      [
+       0.0,
+       2.0
+      ],
+      [
+       0.0,
+       0.0
+      ]
+     ],
+     [
+      [
+       0.5,
+       0.5
+      ],
+      [
+       0.5,
+       1.0
+      ],
+      [
+       1.0,
+       1.0
+      ],
+      [
+       1.0,
+       0.5
+      ],
+      [
+       0.5,
+       0.5
+      ]
+     ]
+    ],
+    "type": "Polygon"
+   },
+   "has_z": false,
+   "properties": {
+    "name": "holed"
+   },
+   "property_types": {
+    "name": "str"
+   }
+  },
+  {
+   "class": "GeoPolygon",
+   "dt": [
+    "2024-05-01T00:00:00+00:00",
+    "2024-05-01T00:00:00+00:00",
+    "datetime.timezone.utc",
+    "datetime.timezone.utc"
+   ],
+   "geometry": {
+    "coordinates": [
+     [
+      [
+       10.0,
+       10.0,
+       1.0
+      ],
+      [
+       11.0,
+       10.0,
+       2.0
+      ],
+      [
+       11.0,
+       11.0,
+       3.0
+      ],
+      [
+       10.0,
+       10.0,
+       1.0
+      ]
+     ]
+    ],
+    "type": "Polygon"
+   },
+   "has_z": true,
+   "properties": {
+    "datetime_end": "2024-05-01T00:00:00+00:00",
+    "datetime_start": "2024-05-01T00:00:00+00:00",
+    "name": "z"
+   },
+   "property_types": {
+    "datetime_end": "datetime",
+    "datetime_start": "datetime",
+    "name": "str"
+   }
+  },
+  {
+   "class": "MultiGeoPolygon",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     [
+      [
+       [
+        0.0,
+        0.0
+       ],
+       [
+        1.0,
+        0.0
+       ],
+       [
+        1.0,
+        1.0
+       ],
+       [
+        0.0,
+        0.0
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        5.0,
+        5.0
+       ],
+       [
+        6.0,
+        5.0
+       ],
+       [
+        6.0,
+        6.0
+       ],
+       [
+        5.0,
+        5.0
+       ]
+      ]
+     ]
+    ],
+    "type": "MultiPolygon"
+   },
+   "has_z": false,
+   "properties": {
+    "name": "multi"
+   },
+   "property_types": {
+    "name": "str"
+   }
+  }
+ ],
+ "to_geojson": {
+  "kwargs": "{\"features\": [{\"extra\": [1, 2], \"geometry\": {\"bbox\": [0.0, 0.0, 2.0, 2.0], \"coordinates\": [[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]], [[0.5, 0.5], [0.5, 1.0], [1.0, 1.0], [1.0, 0.5], [0.5, 0.5]]], \"type\": \"Polygon\"}, \"id\": \"same\", \"properties\": {\"name\": \"holed\"}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [10.0, 10.0, 11.0, 11.0], \"coordinates\": [[[10.0, 10.0, 1.0], [11.0, 10.0, 2.0], [11.0, 11.0, 3.0], [10.0, 10.0, 1.0]]], \"type\": \"Polygon\"}, \"id\": \"same\", \"properties\": {\"datetime_end\": \"2024-05-01T00:00:00+00:00\", \"datetime_start\": \"2024-05-01T00:00:00+00:00\", \"name\": \"z\"}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [0.0, 0.0, 6.0, 6.0], \"coordinates\": [[[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]]], [[[5.0, 5.0], [6.0, 5.0], [6.0, 6.0], [5.0, 5.0]]]], \"type\": \"MultiPolygon\"}, \"id\": \"same\", \"properties\": {\"name\": \"multi\"}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}",
+  "plain": "{\"features\": [{\"geometry\": {\"coordinates\": [[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]], [[0.5, 0.5], [0.5, 1.0], [1.0, 1.0], [1.0, 0.5], [0.5, 0.5]]], \"type\": \"Polygon\"}, \"id\": 0, \"properties\": {\"name\": \"holed\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [[[10.0, 10.0, 1.0], [11.0, 10.0, 2.0], [11.0, 11.0, 3.0], [10.0, 10.0, 1.0]]], \"type\": \"Polygon\"}, \"id\": 1, \"properties\": {\"datetime_end\": \"2024-05-01T00:00:00+00:00\", \"datetime_start\": \"2024-05-01T00:00:00+00:00\", \"name\": \"z\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [[[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]]], [[[5.0, 5.0], [6.0, 5.0], [6.0, 6.0], [5.0, 5.0]]]], \"type\": \"MultiPolygon\"}, \"id\": 2, \"properties\": {\"name\": \"multi\"}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}",
+  "properties": "{\"features\": [{\"geometry\": {\"coordinates\": [[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]], [[0.5, 0.5], [0.5, 1.0], [1.0, 1.0], [1.0, 0.5], [0.5, 0.5]]], \"type\": \"Polygon\"}, \"id\": 0, \"properties\": {\"name\": \"holed\", \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [[[10.0, 10.0, 1.0], [11.0, 10.0, 2.0], [11.0, 11.0, 3.0], [10.0, 10.0, 1.0]]], \"type\": \"Polygon\"}, \"id\": 1, \"properties\": {\"datetime_end\": \"2024-05-01T00:00:00+00:00\", \"datetime_start\": \"2024-05-01T00:00:00+00:00\", \"name\": \"z\", \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [[[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]]], [[[5.0, 5.0], [6.0, 5.0], [6.0, 6.0], [5.0, 5.0]]]], \"type\": \"MultiPolygon\"}, \"id\": 2, \"properties\": {\"name\": \"multi\", \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}"
+ }
+}

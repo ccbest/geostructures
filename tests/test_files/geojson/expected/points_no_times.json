@@ -1,0 +1,65 @@
+{
+ "class": "FeatureCollection",
+ "collection": "FeatureCollection",
+ "file": "points_no_times.geojson",
+ "kwargs": {},
+ "shapes": [
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     1.0,
+     2.0
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "a": 1
+   },
+   "property_types": {
+    "a": "int"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     3.0,
+     4.0
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "a": 2.5,
+    "b": "x"
+   },
+   "property_types": {
+    "a": "float",
+    "b": "str"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     5.0,
+     6.0
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {},
+   "property_types": {}
+  }
+ ],
+ "to_geojson": {
+  "kwargs": "{\"features\": [{\"extra\": [1, 2], \"geometry\": {\"bbox\": [1.0, 2.0, 1.0, 2.0], \"coordinates\": [1.0, 2.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"a\": 1}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [3.0, 4.0, 3.0, 4.0], \"coordinates\": [3.0, 4.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"a\": 2.5, \"b\": \"x\"}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [5.0, 6.0, 5.0, 6.0], \"coordinates\": [5.0, 6.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}",
+  "plain": "{\"features\": [{\"geometry\": {\"coordinates\": [1.0, 2.0], \"type\": \"Point\"}, \"id\": 0, \"properties\": {\"a\": 1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [3.0, 4.0], \"type\": \"Point\"}, \"id\": 1, \"properties\": {\"a\": 2.5, \"b\": \"x\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [5.0, 6.0], \"type\": \"Point\"}, \"id\": 2, \"properties\": {}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}",
+  "properties": "{\"features\": [{\"geometry\": {\"coordinates\": [1.0, 2.0], \"type\": \"Point\"}, \"id\": 0, \"properties\": {\"a\": 1, \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [3.0, 4.0], \"type\": \"Point\"}, \"id\": 1, \"properties\": {\"a\": 2.5, \"b\": \"x\", \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [5.0, 6.0], \"type\": \"Point\"}, \"id\": 2, \"properties\": {\"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}"
+ }
+}

@@ -1,0 +1,70 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     200.0,
+     10.0
+    ]
+   },
+   "properties": {
+    "w": "lon 200"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -190.0,
+     10.0
+    ]
+   },
+   "properties": {
+    "w": "lon -190"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     10.0,
+     95.0
+    ]
+   },
+   "properties": {
+    "w": "lat 95"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     180.0,
+     0.0
+    ]
+   },
+   "properties": {
+    "w": "lon 180"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     540.0,
+     -100.0
+    ]
+   },
+   "properties": {
+    "w": "both"
+   }
+  }
+ ]
+}

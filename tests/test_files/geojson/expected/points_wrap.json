@@ -1,0 +1,103 @@
+{
+ "class": "FeatureCollection",
+ "collection": "FeatureCollection",
+ "file": "points_wrap.geojson",
+ "kwargs": {},
+ "shapes": [
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     -160.0,
+     10.0
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "w": "lon 200"
+   },
+   "property_types": {
+    "w": "str"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     170.0,
+     10.0
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "w": "lon -190"
+   },
+   "property_types": {
+    "w": "str"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     -170.0,
+     85.0
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "w": "lat 95"
+   },
+   "property_types": {
+    "w": "str"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     -180,
+     0.0
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "w": "lon 180"
+   },
+   "property_types": {
+    "w": "str"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     0.0,
+     -80.0
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "w": "both"
+   },
+   "property_types": {
+    "w": "str"
+   }
+  }
+ ],
+ "to_geojson": {
+  "kwargs": "{\"features\": [{\"extra\": [1, 2], \"geometry\": {\"bbox\": [-160.0, 10.0, -160.0, 10.0], \"coordinates\": [-160.0, 10.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"w\": \"lon 200\"}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [170.0, 10.0, 170.0, 10.0], \"coordinates\": [170.0, 10.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"w\": \"lon -190\"}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [-170.0, 85.0, -170.0, 85.0], \"coordinates\": [-170.0, 85.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"w\": \"lat 95\"}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [-180, 0.0, -180, 0.0], \"coordinates\": [-180, 0.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"w\": \"lon 180\"}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [0.0, -80.0, 0.0, -80.0], \"coordinates\": [0.0, -80.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"w\": \"both\"}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}",
+  "plain": "{\"features\": [{\"geometry\": {\"coordinates\": [-160.0, 10.0], \"type\": \"Point\"}, \"id\": 0, \"properties\": {\"w\": \"lon 200\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [170.0, 10.0], \"type\": \"Point\"}, \"id\": 1, \"properties\": {\"w\": \"lon -190\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-170.0, 85.0], \"type\": \"Point\"}, \"id\": 2, \"properties\": {\"w\": \"lat 95\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-180, 0.0], \"type\": \"Point\"}, \"id\": 3, \"properties\": {\"w\": \"lon 180\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [0.0, -80.0], \"type\": \"Point\"}, \"id\": 4, \"properties\": {\"w\": \"both\"}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}",
+  "properties": "{\"features\": [{\"geometry\": {\"coordinates\": [-160.0, 10.0], \"type\": \"Point\"}, \"id\": 0, \"properties\": {\"source\": \"test\", \"speed\": -1, \"w\": \"lon 200\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [170.0, 10.0], \"type\": \"Point\"}, \"id\": 1, \"properties\": {\"source\": \"test\", \"speed\": -1, \"w\": \"lon -190\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-170.0, 85.0], \"type\": \"Point\"}, \"id\": 2, \"properties\": {\"source\": \"test\", \"speed\": -1, \"w\": \"lat 95\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-180, 0.0], \"type\": \"Point\"}, \"id\": 3, \"properties\": {\"source\": \"test\", \"speed\": -1, \"w\": \"lon 180\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [0.0, -80.0], \"type\": \"Point\"}, \"id\": 4, \"properties\": {\"source\": \"test\", \"speed\": -1, \"w\": \"both\"}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}"
+ }
+}

@@ -1,0 +1,246 @@
+{
+ "class": "FeatureCollection",
+ "collection": "FeatureCollection",
+ "file": "points_iso.geojson",
+ "kwargs": {},
+ "shapes": [
+  {
+   "class": "GeoPoint",
+   "dt": [
+    "2024-01-01T00:00:00+00:00",
+    "2024-01-01T01:00:00+00:00",
+    "datetime.timezone.utc",
+    "datetime.timezone.utc"
+   ],
+   "geometry": {
+    "coordinates": [
+     -73.5,
+     40.25
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "count": 3,
+    "datetime_end": "2024-01-01T01:00:00+00:00",
+    "datetime_start": "2024-01-01T00:00:00+00:00",
+    "name": "alpha",
+    "ok": true,
+    "speed": 4.5
+   },
+   "property_types": {
+    "count": "int",
+    "datetime_end": "datetime",
+    "datetime_start": "datetime",
+    "name": "str",
+    "ok": "bool",
+    "speed": "float"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": [
+    "2024-01-01T00:10:00+00:00",
+    "2024-01-01T00:10:00+00:00",
+    "datetime.timezone.utc",
+    "datetime.timezone.utc"
+   ],
+   "geometry": {
+    "coordinates": [
+     -73.25,
+     40.5
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "count": 7,
+    "datetime_end": "2024-01-01T00:10:00+00:00",
+    "datetime_start": "2024-01-01T00:10:00+00:00",
+    "name": "beta",
+    "speed": 5
+   },
+   "property_types": {
+    "count": "int",
+    "datetime_end": "datetime",
+    "datetime_start": "datetime",
+    "name": "str",
+    "speed": "int"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": [
+    "2024-01-02T03:00:00+02:00",
+    "2024-01-02T03:00:00+02:00",
+    "datetime.timezone(datetime.timedelta(seconds=7200))",
+    "datetime.timezone(datetime.timedelta(seconds=7200))"
+   ],
+   "geometry": {
+    "coordinates": [
+     10.0,
+     20.0
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "datetime_end": "2024-01-02T03:00:00+02:00",
+    "datetime_start": "2024-01-02T03:00:00+02:00",
+    "name": "gamma",
+    "nested": {
+     "k": [
+      1,
+      {
+       "x": 2.5
+      }
+     ]
+    },
+    "speed": null,
+    "tags": [
+     "a",
+     "b"
+    ]
+   },
+   "property_types": {
+    "datetime_end": "datetime",
+    "datetime_start": "datetime",
+    "name": "str",
+    "nested": "dict",
+    "speed": "NoneType",
+    "tags": "list"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": [
+    "2024-01-01T12:00:00.123456+05:30",
+    "2024-01-01T12:00:00.123456+05:30",
+    "datetime.timezone(datetime.timedelta(seconds=19800))",
+    "datetime.timezone(datetime.timedelta(seconds=19800))"
+   ],
+   "geometry": {
+    "coordinates": [
+     1e-06,
+     -0.5
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "big": 1180591620717411303424,
+    "datetime_end": "2024-01-01T12:00:00.123456+05:30",
+    "datetime_start": "2024-01-01T12:00:00.123456+05:30",
+    "name": "\u03b4\u03ad\u03bb\u03c4\u03b1"
+   },
+   "property_types": {
+    "big": "int",
+    "datetime_end": "datetime",
+    "datetime_start": "datetime",
+    "name": "str"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     1.5,
+     2.25
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "name": null
+   },
+   "property_types": {
+    "name": "NoneType"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     179.999999,
+     -89.999
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "count": 0,
+    "ok": false
+   },
+   "property_types": {
+    "count": "int",
+    "ok": "bool"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     -180.0,
+     0.0
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {},
+   "property_types": {}
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     1e-07,
+     12.345678
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {},
+   "property_types": {}
+  },
+  {
+   "class": "GeoPoint",
+   "dt": [
+    "2023-12-31T23:59:59.999999-03:00",
+    "2023-12-31T23:59:59.999999-03:00",
+    "datetime.timezone(datetime.timedelta(days=-1, seconds=75600))",
+    "datetime.timezone(datetime.timedelta(days=-1, seconds=75600))"
+   ],
+   "geometry": {
+    "coordinates": [
+     -0.0,
+     0.0
+    ],
+    "type": "Point"
+   },
+   "has_z": false,
+   "properties": {
+    "datetime_end": "2023-12-31T23:59:59.999999-03:00",
+    "datetime_start": "2023-12-31T23:59:59.999999-03:00",
+    "empty": {},
+    "speed": 1.25,
+    "tags": []
+   },
+   "property_types": {
+    "datetime_end": "datetime",
+    "datetime_start": "datetime",
+    "empty": "dict",
+    "speed": "float",
+    "tags": "list"
+   }
+  }
+ ],
+ "to_geojson": {
+  "kwargs": "{\"features\": [{\"extra\": [1, 2], \"geometry\": {\"bbox\": [-73.5, 40.25, -73.5, 40.25], \"coordinates\": [-73.5, 40.25], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"count\": 3, \"datetime_end\": \"2024-01-01T01:00:00+00:00\", \"datetime_start\": \"2024-01-01T00:00:00+00:00\", \"name\": \"alpha\", \"ok\": true, \"speed\": 4.5}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [-73.25, 40.5, -73.25, 40.5], \"coordinates\": [-73.25, 40.5], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"count\": 7, \"datetime_end\": \"2024-01-01T00:10:00+00:00\", \"datetime_start\": \"2024-01-01T00:10:00+00:00\", \"name\": \"beta\", \"speed\": 5}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [10.0, 20.0, 10.0, 20.0], \"coordinates\": [10.0, 20.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"datetime_end\": \"2024-01-02T03:00:00+02:00\", \"datetime_start\": \"2024-01-02T03:00:00+02:00\", \"name\": \"gamma\", \"nested\": {\"k\": [1, {\"x\": 2.5}]}, \"speed\": null, \"tags\": [\"a\", \"b\"]}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [1e-06, -0.5, 1e-06, -0.5], \"coordinates\": [1e-06, -0.5], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"big\": 1180591620717411303424, \"datetime_end\": \"2024-01-01T12:00:00.123456+05:30\", \"datetime_start\": \"2024-01-01T12:00:00.123456+05:30\", \"name\": \"\\u03b4\\u03ad\\u03bb\\u03c4\\u03b1\"}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [1.5, 2.25, 1.5, 2.25], \"coordinates\": [1.5, 2.25], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"name\": null}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [179.999999, -89.999, 179.999999, -89.999], \"coordinates\": [179.999999, -89.999], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"count\": 0, \"ok\": false}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [-180.0, 0.0, -180.0, 0.0], \"coordinates\": [-180.0, 0.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [1e-07, 12.345678, 1e-07, 12.345678], \"coordinates\": [1e-07, 12.345678], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [-0.0, 0.0, -0.0, 0.0], \"coordinates\": [-0.0, 0.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"datetime_end\": \"2023-12-31T23:59:59.999999-03:00\", \"datetime_start\": \"2023-12-31T23:59:59.999999-03:00\", \"empty\": {}, \"speed\": 1.25, \"tags\": []}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}",
+  "plain": "{\"features\": [{\"geometry\": {\"coordinates\": [-73.5, 40.25], \"type\": \"Point\"}, \"id\": 0, \"properties\": {\"count\": 3, \"datetime_end\": \"2024-01-01T01:00:00+00:00\", \"datetime_start\": \"2024-01-01T00:00:00+00:00\", \"name\": \"alpha\", \"ok\": true, \"speed\": 4.5}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-73.25, 40.5], \"type\": \"Point\"}, \"id\": 1, \"properties\": {\"count\": 7, \"datetime_end\": \"2024-01-01T00:10:00+00:00\", \"datetime_start\": \"2024-01-01T00:10:00+00:00\", \"name\": \"beta\", \"speed\": 5}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [10.0, 20.0], \"type\": \"Point\"}, \"id\": 2, \"properties\": {\"datetime_end\": \"2024-01-02T03:00:00+02:00\", \"datetime_start\": \"2024-01-02T03:00:00+02:00\", \"name\": \"gamma\", \"nested\": {\"k\": [1, {\"x\": 2.5}]}, \"speed\": null, \"tags\": [\"a\", \"b\"]}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [1e-06, -0.5], \"type\": \"Point\"}, \"id\": 3, \"properties\": {\"big\": 1180591620717411303424, \"datetime_end\": \"2024-01-01T12:00:00.123456+05:30\", \"datetime_start\": \"2024-01-01T12:00:00.123456+05:30\", \"name\": \"\\u03b4\\u03ad\\u03bb\\u03c4\\u03b1\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [1.5, 2.25], \"type\": \"Point\"}, \"id\": 4, \"properties\": {\"name\": null}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [179.999999, -89.999], \"type\": \"Point\"}, \"id\": 5, \"properties\": {\"count\": 0, \"ok\": false}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-180.0, 0.0], \"type\": \"Point\"}, \"id\": 6, \"properties\": {}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [1e-07, 12.345678], \"type\": \"Point\"}, \"id\": 7, \"properties\": {}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-0.0, 0.0], \"type\": \"Point\"}, \"id\": 8, \"properties\": {\"datetime_end\": \"2023-12-31T23:59:59.999999-03:00\", \"datetime_start\": \"2023-12-31T23:59:59.999999-03:00\", \"empty\": {}, \"speed\": 1.25, \"tags\": []}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}",
+  "properties": "{\"features\": [{\"geometry\": {\"coordinates\": [-73.5, 40.25], \"type\": \"Point\"}, \"id\": 0, \"properties\": {\"count\": 3, \"datetime_end\": \"2024-01-01T01:00:00+00:00\", \"datetime_start\": \"2024-01-01T00:00:00+00:00\", \"name\": \"alpha\", \"ok\": true, \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-73.25, 40.5], \"type\": \"Point\"}, \"id\": 1, \"properties\": {\"count\": 7, \"datetime_end\": \"2024-01-01T00:10:00+00:00\", \"datetime_start\": \"2024-01-01T00:10:00+00:00\", \"name\": \"beta\", \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [10.0, 20.0], \"type\": \"Point\"}, \"id\": 2, \"properties\": {\"datetime_end\": \"2024-01-02T03:00:00+02:00\", \"datetime_start\": \"2024-01-02T03:00:00+02:00\", \"name\": \"gamma\", \"nested\": {\"k\": [1, {\"x\": 2.5}]}, \"source\": \"test\", \"speed\": -1, \"tags\": [\"a\", \"b\"]}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [1e-06, -0.5], \"type\": \"Point\"}, \"id\": 3, \"properties\": {\"big\": 1180591620717411303424, \"datetime_end\": \"2024-01-01T12:00:00.123456+05:30\", \"datetime_start\": \"2024-01-01T12:00:00.123456+05:30\", \"name\": \"\\u03b4\\u03ad\\u03bb\\u03c4\\u03b1\", \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [1.5, 2.25], \"type\": \"Point\"}, \"id\": 4, \"properties\": {\"name\": null, \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [179.999999, -89.999], \"type\": \"Point\"}, \"id\": 5, \"properties\": {\"count\": 0, \"ok\": false, \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-180.0, 0.0], \"type\": \"Point\"}, \"id\": 6, \"properties\": {\"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [1e-07, 12.345678], \"type\": \"Point\"}, \"id\": 7, \"properties\": {\"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-0.0, 0.0], \"type\": \"Point\"}, \"id\": 8, \"properties\": {\"datetime_end\": \"2023-12-31T23:59:59.999999-03:00\", \"datetime_start\": \"2023-12-31T23:59:59.999999-03:00\", \"empty\": {}, \"source\": \"test\", \"speed\": -1, \"tags\": []}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}"
+ }
+}
