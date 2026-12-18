@@ -11,6 +11,7 @@ its shapes would write.
 __all__ = ['points_to_geojson', 'read_geojson']
 
 from datetime import datetime
+import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -244,12 +245,15 @@ def _read_points(
 
 def _position_lists(coordinates: Any, out: List[Any]) -> None:
     """Every position (a list of numbers) in nested GeoJSON coordinates, in order"""
-    if isinstance(coordinates, (list, tuple)) and coordinates:
-        if isinstance(coordinates[0], (list, tuple)):
-            for part in coordinates:
-                _position_lists(part, out)
-        else:
-            out.append(coordinates)
+    # A stack rather than recursion: one call per geometry, not per part
+    stack = [coordinates]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (list, tuple)) and item:
+            if isinstance(item[0], (list, tuple)):
+                stack.extend(reversed(item))
+            else:
+                out.append(item)
 
 
 def _feature_geometry(feature: Any) -> Optional[Dict[str, Any]]:
@@ -260,16 +264,17 @@ def _feature_geometry(feature: Any) -> Optional[Dict[str, Any]]:
     return geometry if isinstance(geometry, dict) else None
 
 
-def _checked_positions(features: Sequence[Any]) -> List[Tuple[int, Any]]:
+def _checked_positions(features: Sequence[Any], keep: bool = True) -> List[Tuple[int, Any]]:
     """
-    Each feature's positions, as (feature index, position). Raises ValueError
-    for a geometry parse_geojson reads that has no coordinates, and for a
-    longitude or latitude that is NaN or infinite (a Coordinate never
-    finishes wrapping one). A value that is not a number is left for the
-    shape to refuse, as before.
+    Each feature's positions, as (feature index, position); none unless
+    keep. Raises ValueError for a geometry parse_geojson reads that has no
+    coordinates, and for a longitude or latitude that is NaN or infinite (a
+    Coordinate never finishes wrapping one). A value that is not a number is
+    left for the shape to refuse, as before.
     """
     from geostructures.parsers import _PARSER_MAP  # pylint: disable=import-outside-toplevel
 
+    isfinite = math.isfinite
     out = []
     for i, feature in enumerate(features):
         geometry = _feature_geometry(feature)
@@ -285,9 +290,10 @@ def _checked_positions(features: Sequence[Any]) -> List[Tuple[int, Any]]:
                 numbers = [float(x) for x in position[:2]]
             except (TypeError, ValueError, OverflowError):
                 continue
-            if not np.isfinite(numbers).all():
+            if not all(map(isfinite, numbers)):
                 raise _not_finite(i)
-            out.append((i, position))
+            if keep:
+                out.append((i, position))
     return out
 
 
@@ -307,7 +313,8 @@ def _features_as_read(features: Sequence[Any], crs: Optional[str]) -> List[Any]:
     as they are: each one's properties copied (null read as none) and, with a
     crs, its coordinates projected to WGS84
     """
-    checked = _checked_positions(features)
+    # The positions are kept only where they are projected
+    checked = _checked_positions(features, keep=crs is not None)
     projected: Dict[int, List[float]] = {}
     if crs is not None and checked:
         xs, ys = project_xy(

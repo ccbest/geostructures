@@ -1,0 +1,58 @@
+Step 3, phase 3.7: to_polars, to_pandas and as_frame (bench_step3_close.py)
+Date: 18 December 2026 16:37
+Tree: /tmp/gs-before at 6775148b2f05ffb6b9f8925a0b4bafe3f2857d99
+Versions: python 3.13.18, numpy 2.5.5, polars 1.44.2, pandas 3.1.2, shapely 2.2.0, pyproj 3.8.0, shapefile 2.4.2, fastkml 1.4.0, geopandas 1.2.1, pyogrio 0.13.0, pandas 3 (copy-on-write always)
+Machine: Linux-6.18.44-fc-v2836-x86_64-with-glibc2.39; x86_64, 4 cores, 15.7 GB RAM
+Data: STEP1_DATA=/tmp/s3data
+Timings: ms, min / median / max over 5 runs after one warm-up, unless the line says otherwise (a run over a minute is run fewer times and says how many).
+
+=== to_polars and to_pandas, Polars-held, 1,000,000 rows ===
+  bare: frame.select(pl.all())                                            1.0        1.1        1.1
+  to_polars()                                                          7065.0     7105.3     7319.3
+  to_polars(lazy=True)                                                 7088.8     7259.9     8167.0
+  to_polars(return_geometry=False)                                 n/a (not in this tree)
+  to_polars(geometry_as='wkt')                                     n/a (not in this tree)
+  to_pandas(return_geometry=False)                                 n/a (not in this tree)
+  to_pandas() (WKT)                                                n/a (not in this tree)
+
+=== to_polars, LazyFrame-held (scan_parquet), 1,000,000 rows ===
+  bare: scan_parquet().collect()                                         21.6       23.4       29.4
+  to_polars(lazy=True)                                                 7043.3     7210.1     7848.8
+  to_polars(lazy=True).collect()                                   n/a (not in this tree)
+
+=== to_polars and to_pandas, pandas-held, 1,000,000 rows ===
+  bare: df.copy() (deep)                                                 19.2       20.1       22.7
+  to_polars()                                                         12247.0    12420.9    12543.8
+  to_pandas(return_geometry=False)                                 n/a (not in this tree)
+  to_pandas() (WKT)                                                n/a (not in this tree)
+
+=== as_frame, 1,000,000 rows ===
+  as_frame (every cell)                                            n/a (not in this tree)
+
+=== to_polars and to_pandas, Polars-held, 11,000,000 rows ===
+  bare: frame.select(pl.all())                                            1.1        1.2        2.6
+  to_polars()                                                         80924.3    80924.3    80924.3  (1 run)
+  to_polars(lazy=True)                                                78457.8    78457.8    78457.8  (1 run)
+  to_polars(return_geometry=False)                                 n/a (not in this tree)
+  to_polars(geometry_as='wkt')                                     n/a (not in this tree)
+  to_pandas(return_geometry=False)                                 n/a (not in this tree)
+  to_pandas() (WKT)                                                n/a (not in this tree)
+
+=== to_polars, LazyFrame-held (scan_parquet), 11,000,000 rows ===
+  bare: scan_parquet().collect()                                        185.2      191.9      208.3
+  to_polars(lazy=True)                                                82073.3    82073.3    82073.3  (1 run)
+  to_polars(lazy=True).collect()                                   n/a (not in this tree)
+
+=== to_polars and to_pandas, pandas-held, 11,000,000 rows ===
+  bare: df.copy() (deep)                                                341.9      378.8      411.2
+  to_polars()                                                        135889.0   135889.0   135889.0  (1 run)
+  to_pandas(return_geometry=False)                                 n/a (not in this tree)
+  to_pandas() (WKT)                                                n/a (not in this tree)
+
+=== as_frame, 11,000,000 rows ===
+  as_frame (every cell)                                            n/a (not in this tree)
+
+=== A collection built from a list of 1,000,000 shapes ===
+  FeatureCollection(shapes)                                             130.5      183.3      218.6
+  FeatureCollection(shapes).to_polars() (builds the table)             3414.8     3459.0     4950.6
+  as_frame('polars') / as_frame('pandas') / to_pandas()            n/a (not in this tree)

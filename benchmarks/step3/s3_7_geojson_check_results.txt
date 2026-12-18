@@ -1,0 +1,52 @@
+Phase 3.7: from_geojson on non-point files, before step 3 (6775148), main (0d4ef4f), and with the _checked_positions fix. Same machine, run one after the other.
+
+########## gs-before
+Step 3, phase 3.7: from_geojson on polygons and mixed (bench_step3_geojson_check.py)
+Date: 18 December 2026 18:22
+Tree: /tmp/gs-before at 6775148b2f05ffb6b9f8925a0b4bafe3f2857d99
+Versions: python 3.13.18, numpy 2.5.5, polars 1.44.2, pandas 3.1.2, shapely 2.2.0, pyproj 3.8.0, shapefile 2.4.2, fastkml 1.4.0, geopandas 1.2.1, pyogrio 0.13.0, pandas 3 (copy-on-write always)
+Machine: Linux-6.18.44-fc-v2836-x86_64-with-glibc2.39; x86_64, 4 cores, 15.7 GB RAM
+Data: STEP1_DATA=/tmp/s3data
+Timings: ms, min / median / max over 5 runs after one warm-up, unless the line says otherwise (a run over a minute is run fewer times and says how many).
+
+=== polygons: 100,000 features ===
+  json.loads of the text                                                969.6      981.2     1061.3
+  from_geojson(json.loads(text)) (subtract the line above)             7606.5     7675.8     9014.6
+
+=== mixed: 99,999 features ===
+  json.loads of the text                                                682.4      688.8      796.5
+  from_geojson(json.loads(text)) (subtract the line above)             4440.9     4705.1     5450.8
+
+########## gs-mid
+Step 3, phase 3.7: from_geojson on polygons and mixed (bench_step3_geojson_check.py)
+Date: 18 December 2026 18:24
+Tree: /tmp/gs-mid at 0d4ef4fc00c9bf94846c1317e42f2a722d4789b0
+Versions: python 3.13.18, numpy 2.5.5, polars 1.44.2, pandas 3.1.2, shapely 2.2.0, pyproj 3.8.0, shapefile 2.4.2, fastkml 1.4.0, geopandas 1.2.1, pyogrio 0.13.0, pandas 3 (copy-on-write always)
+Machine: Linux-6.18.44-fc-v2836-x86_64-with-glibc2.39; x86_64, 4 cores, 15.7 GB RAM
+Data: STEP1_DATA=/tmp/s3data
+Timings: ms, min / median / max over 5 runs after one warm-up, unless the line says otherwise (a run over a minute is run fewer times and says how many).
+
+=== polygons: 100,000 features ===
+  json.loads of the text                                                997.5     1026.0     1082.9
+  from_geojson(json.loads(text)) (subtract the line above)            12176.2    13003.9    13167.0
+
+=== mixed: 99,999 features ===
+  json.loads of the text                                                671.4      679.5      695.9
+  from_geojson(json.loads(text)) (subtract the line above)             7208.4     7621.7     8062.7
+
+########## fix
+Step 3, phase 3.7: from_geojson on polygons and mixed (bench_step3_geojson_check.py)
+Date: 18 December 2026 18:30
+Tree: /home/user/geostructures at 0c1f254 with the _checked_positions fix (amended into it)
+Versions: python 3.13.18, numpy 2.5.5, polars 1.44.2, pandas 3.1.2, shapely 2.2.0, pyproj 3.8.0, shapefile 2.4.2, fastkml 1.4.0, geopandas 1.2.1, pyogrio 0.13.0, pandas 3 (copy-on-write always)
+Machine: Linux-6.18.44-fc-v2836-x86_64-with-glibc2.39; x86_64, 4 cores, 15.7 GB RAM
+Data: STEP1_DATA=/tmp/s3data
+Timings: ms, min / median / max over 5 runs after one warm-up, unless the line says otherwise (a run over a minute is run fewer times and says how many).
+
+=== polygons: 100,000 features ===
+  json.loads of the text                                               1018.1     1037.0     1105.9
+  from_geojson(json.loads(text)) (subtract the line above)             8871.5     9038.7     9576.5
+
+=== mixed: 99,999 features ===
+  json.loads of the text                                                678.8      680.4      691.6
+  from_geojson(json.loads(text)) (subtract the line above)             4868.4     4920.3     5651.2
