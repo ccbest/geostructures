@@ -462,6 +462,142 @@ the points when the frame has no longitude and latitude columns, and comes back 
 and `latitude` on the next `to_polars()`. Through WKT, coordinates come back within 1e-12
 degrees rather than bit for bit.
 
+#### What holds a collection's data
+Every collection keeps its points, its times and its data (the properties) in one of four
+holders. Which one depends on how it was made, and `as_frame` moves it from one to another.
+Reading only points no longer builds a `GeoPoint` for each row: the coordinates and times are
+kept as arrays, and each shape is built the first time it is asked for (`fc[0]`, iterating, a
+geostructures method that needs shapes). A shape built that way equals the one the reader built
+before, with the same `dt` and `properties`, values and types.
+
+| Made by | Holds its data in | Takes frame calls |
+|---|---|---|
+| `FeatureCollection([...])`, `Track([...])` | the list of shapes | no |
+| `from_polars` (a `DataFrame` or a `LazyFrame`) | that Polars frame | yes |
+| `from_pandas` | that pandas frame | yes |
+| `from_geopandas`, all points | a pandas frame of the attribute columns | yes |
+| `from_geojson`, all points | geostructures' own light table | no |
+| `from_shapefile`, all points | geostructures' own light table | no |
+| `from_shapely`, `from_ragged_array`, all points | the coordinates alone (they carry no data) | no |
+| `from_fastkml_folder`, `parse_kml` | the list of shapes | no |
+| `from_geojson`, `from_shapefile`, `from_fastkml_folder`, given lines, polygons or a mix | the list of shapes, read shape by shape as before | no |
+| `from_geopandas`, `from_shapely`, `from_ragged_array`, given lines, polygons or a mix | the source's geometries, each shape built when first asked for, as before | no |
+
+"All points" is decided per file (per archive for a shapefile): every feature a point, all with
+Z or all without (and the same for M in a shapefile). One line or polygon anywhere and the whole
+source is read exactly as before; that changes in step 4a. A `from_geopandas`
+frame with all points also takes pandas' own methods (`query`, `sort_values`, `fc['speed']`);
+a later change to the GeoDataFrame never reaches the collection, and a frame call on the
+collection never changes the GeoDataFrame.
+
+**When warnings appear.** A point has no warnings of its own, so reading only points warns
+exactly where it did before: a time with no zone still gives its one-time "UTC assumed" warning
+during the read. A GeoJSON, shapefile or KML source with other shapes builds them during the
+read, so a ring closed or flipped ("Polygon violates the right hand rule") still warns during
+the read. `from_geopandas`, `from_shapely` and `from_ragged_array` build such shapes when each is
+first asked for, as before, so their warnings appear then.
+
+**`as_frame`.** `fc.as_frame('light' | 'polars' | 'pandas')` gives a new collection of the
+same class (a `Track` stays a `Track`) with its data in that holder; the original is unchanged
+and the points and times never change. Only a collection held in Polars or pandas takes frame
+calls, so `as_frame` is the way into them for the others. `from_geojson`, `from_shapefile`,
+`from_fastkml_folder` and the two constructors also take the same choice as a keyword
+(`as_frame='light'` is the default):
+
+```python
+gj = fc.to_geojson()                                      # the four points above
+light = FeatureCollection.from_geojson(gj)
+light.sort('speed')                                       # AttributeError: ... (it holds no frame, so it takes no frame calls; use fc.as_frame('polars') first)
+light.as_frame('polars').filter(pl.col('speed') > 5).to_polars()['speed'].to_list()  # [7.5, 12.0]
+FeatureCollection.from_geojson(gj, as_frame='pandas').query('speed > 5')['vessel'].tolist()  # ['a', 'b']
+light.as_frame('pandas')[0] == light[0]                   # True
+```
+
+| From | `'light'` | `'polars'` | `'pandas'` |
+|---|---|---|---|
+| a list of shapes, or the light table | itself | a Polars frame of the properties | a pandas frame of the properties |
+| Polars | the light table | itself | converted |
+| Polars, lazy | collected, then the light table | itself | collected, then converted |
+| pandas | the light table | converted | itself |
+
+- After `'polars'` or `'pandas'` the frame is the data: `fc[i].properties` shows a column a
+  frame call added. A property some shapes lack is a missing value in the frame.
+- Column names the source had (`lon`, `t`...) are kept between Polars and pandas; a collection
+  built from shapes uses `longitude`, `latitude`, `datetime_start` and `datetime_end`.
+- A lazy collection is collected first for `'light'` and `'pandas'`, with the same row-order
+  check as `collect()`.
+- Frames hold points only in this version. On a collection with any other shape (or points where
+  some have Z and some not), `'polars'` and `'pandas'` raise `ValueError`, such as `as_frame('polars'):
+  frames hold points only in this version, and this FeatureCollection holds other shapes. Use
+  to_polars() or to_pandas() for a table of it.` `to_polars()` and `to_pandas()` still give a
+  table of every collection.
+- A wrong name raises `ValueError: as_frame takes 'light', 'polars' or 'pandas', not 'arrow'`; a
+  tool that is not installed raises `ImportError` naming `geostructures[polars]` or
+  `geostructures[pandas]`.
+- A collection built from a list of shapes keeps the table that the first `to_polars()`,
+  `to_pandas()` or `as_frame()` builds, so later calls are quicker. It is dropped when the
+  collection is changed in place. Before `as_frame`, `fc[i]` is still the very shape you gave.
+
+**Every reader into every writer.** Whatever holds a collection, each writer gives the same
+output it gives for the same collection built from a list of shapes. Where a combination can't
+work yet, it raises rather than giving something else:
+
+| | Points (with or without Z) | Lines, polygons, a mix |
+|---|---|---|
+| as read, or after `as_frame('light')`, into every writer | works | works, except `to_polars(geometry_as='geostructures')`, which raises and names `'wkt'` |
+| `as_frame('polars')` / `as_frame('pandas')` | works, into every writer | `ValueError`: frames hold points only |
+| `from_polars` / `from_pandas` of a table geostructures wrote | reads both forms back | WKT other than points raises: only points are read from WKT |
+| `Track.from_shapely` / `Track.from_ragged_array` | `ValueError`: these sources hold no times | the same |
+
+What a format can't hold is lost on the way through it, as before: KML gives every property
+back as text, and shapely and ragged arrays keep no properties or times. A property some shapes lack is `None` once the
+data is in a frame, and absent in the light table.
+
+**Speed.** On the test machine, reading 1M points is 3 to 7 times faster than before step 3
+(`from_geojson` 22 s to 7 s, `from_shapefile` 39 s to 8 s, `from_geopandas` 2.2 s to 0.3 s),
+and the collection takes about 15 % of the memory. `to_polars()` on 11M Polars-held points
+takes a few milliseconds instead of over a minute, because Polars shares the held columns
+rather than copying them; pandas-held, it takes under a second.
+
+#### Coordinate reference systems
+Inside geostructures every coordinate is WGS84 longitude and latitude. The converters take a
+`crs` keyword (any string pyproj accepts, such as `'EPSG:3857'`; install `geostructures[proj]`)
+that projects coordinates into WGS84 as they are read, and out of it as they are written.
+Without `crs`, or with `'EPSG:4326'`, nothing changes and pyproj is not imported.
+
+| Reads with `crs` | Writes with `crs` |
+|---|---|
+| `from_geojson`, `from_shapefile`, `from_geopandas`, `from_shapely`, `from_ragged_array`, `from_polars`, `from_pandas` | `to_shapefile` (writes an Esri `.prj`), `to_geopandas`, `to_shapely`, `to_ragged_array`, `to_polars`, `to_pandas` |
+
+**A file's own CRS wins** over the keyword: a GeoJSON file's legacy top-level `crs` member, a
+shapefile layer's `.prj`, and a GeoDataFrame's own CRS. `to_geojson` always writes WGS84, as
+RFC 7946 requires, and KML takes no `crs`.
+
+```python
+merc = {'type': 'FeatureCollection', 'features': [{'type': 'Feature', 'properties': {},
+        'geometry': {'type': 'Point', 'coordinates': [-13358.34, 6710219.08]}}]}
+p = FeatureCollection.from_geojson(merc, crs='EPSG:3857')[0].centroid
+round(p.longitude, 2), round(p.latitude, 2)                      # (-0.12, 51.5)
+
+lonlat = {'type': 'FeatureCollection', 'features': [{'type': 'Feature', 'properties': {},
+          'geometry': {'type': 'Point', 'coordinates': [-0.12, 51.5]}}],
+          'crs': {'type': 'name', 'properties': {'name': 'urn:ogc:def:crs:OGC:1.3:CRS84'}}}
+FeatureCollection.from_geojson(lonlat, crs='EPSG:3857')[0].centroid  # <Coordinate(-0.12, 51.5)>: the file's own CRS wins
+```
+
+**Shapefiles with a `.prj` (Behavior Change).** `from_shapefile` now reads each layer's `.prj`.
+A `.prj` naming a CRS other than WGS84 has its coordinates projected to WGS84 as they are read;
+before, they were taken as longitude and latitude whatever the `.prj` said. A WGS84 `.prj`, or
+none, gives exactly what it gave before. The common WGS84 texts (geostructures' own, Esri's
+`GCS_WGS_1984`, GDAL's) are recognised without pyproj; any other `.prj` needs it. Where it can't
+be checked, the layer is read as WGS84, as before, with a warning logged once a session:
+
+- without pyproj: `A shapefile .prj could not be checked because pyproj is not installed; its
+  coordinates are read as WGS84 longitude and latitude. Install geostructures[proj] to read files
+  in other CRSs.`
+- a `.prj` that can't be read: `The .prj of shapefile layer 'name' could not be read; its
+  coordinates are read as WGS84 longitude and latitude.`
+
 #### Frame calls on a collection
 A collection read from a Polars or pandas frame keeps that frame, and you can call the
 frame's own methods on the collection, in that tool's own syntax. When the call gives back
@@ -737,6 +873,13 @@ type(fc.lazy()).__name__                     # 'FeatureCollection', holding a La
   (an outer join or a concat, for instance). On a lazy frame this is found only when the plan
   runs. Make the call on the collected collection (collect() first), where it is refused or
   gives the tool's own frame.`
+- The plan must give its rows back in the same order every time it runs. Where it does not (a
+  `unique()`, `group_by` or join without `maintain_order=True`, or a file rewritten between
+  runs), frame calls that take the points or times, and `to_polars()` on their results, raise
+  `ValueError`, and so do summaries such as `group_by().agg()`, even ones that read only data
+  columns: `The LazyFrame gave back different points, or the same points in another order, from
+  when the collection was read, so its rows can no longer be matched to the points. ...` Keep
+  the order, or `collect()` first.
 - A frame call on a lazy `Track` works out its rows at once, to know whether they are still in
   time order.
 - A collection holding a `LazyFrame` cannot be changed in place: `append`, `extend`, `insert`,
