@@ -115,6 +115,21 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`to_shapefile()` keeps the decimals of float properties.** A float was
+  written with no decimals, so `1.5` read back as `1`; files written
+  by 0.14.1 and earlier have their floats cut this way. A float property is
+  now written with 47 decimals in its 50-character field, which keeps the
+  exact value of any float from 1e-30 to just under 1e48, and reads back as a
+  float (`2.0` as `2.0`, no longer `2`). A column of ints and floats is
+  written as floats. Int, string, bool and date properties are written as
+  before. GDAL, fiona and geopandas read the exact value; ArcGIS may show
+  fewer decimals. A float too large for the field (1e50 and above, or -1e50
+  and below) raises `ValueError` naming the property, where its digits were
+  cut and another number written.
+- **`to_shapefile()` writes a NaN or `None` in a number property as a null.**
+  A NaN failed the write with a misleading pyshp error about the number of
+  records, and a `None` could turn the whole column into text; both now read
+  back as `None`.
 - **`from_shapefile()` raises for a coordinate that is NaN or infinite**,
   naming the layer and record, where it hung.
 - **`from_geojson()` raises for a NaN or infinite coordinate instead of
