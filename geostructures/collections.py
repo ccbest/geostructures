@@ -37,6 +37,7 @@ from geostructures._frame_in_place import (
     frame_added, frame_clear, frame_delete, frame_extend, frame_insert, frame_pop, frame_set,
 )
 from geostructures._geometry import convex_hull
+from geostructures._geopandas_io import data_to_geopandas, points_from_geopandas, points_from_shapely
 from geostructures._pandas_io import shapes_from_pandas, table_to_pandas
 from geostructures._polars_io import collection_to_html, shapes_from_polars, table_to_polars
 from geostructures._shapely_io import LazyPoints, LazyShapes, as_geometry_array, shapes_to_shapely
@@ -72,6 +73,16 @@ def _single_argument(args: Tuple, kwargs: Dict[str, Any], keyword: str) -> Any:
     if not args and list(kwargs) == [keyword]:
         return kwargs[keyword]
     return _MISSING
+
+
+def _property_keys(rows: List[Dict]) -> List[str]:
+    """
+    Every key of the rows' properties, in the order first seen, with the
+    times (datetime_start, datetime_end) after the others
+    """
+    keys = list(dict.fromkeys(key for row in rows for key in row))
+    times = [x for x in ('datetime_start', 'datetime_end') if x in keys]
+    return [x for x in keys if x not in times] + times
 
 
 def _check_shapes(shapes: Sequence[Any]) -> None:
@@ -750,7 +761,14 @@ class CollectionBase:
         stores the remaining columns as shape properties.
 
         Shapes are created from the dataframe's geometries as they're accessed;
-        see CollectionBase.
+        see CollectionBase. A dataframe whose every geometry is a point is
+        held as from_pandas holds a frame: the attribute columns (other than
+        the times) as a pandas DataFrame, the points' coordinates and the
+        times as arrays, so the collection takes pandas' own methods (see
+        __getattr__). The attribute columns share the dataframe's memory
+        where pandas copies on write, and are copied where it does not
+        (pandas 2 by default), so a later change to either leaves the other
+        as it was. Any other dataframe keeps one dict of properties per row.
 
         Args:
             df:
@@ -784,6 +802,10 @@ class CollectionBase:
         geometries = as_geometry_array(df.geometry.values)
         if df.crs is None and not wgs84:
             geometries = project_geometries(geometries, crs, WGS84)
+        points = points_from_geopandas(df, geometries, time_start_field, time_end_field)
+        if points is not None:
+            return cls._from_lazy(points)
+
         attributes = pd.DataFrame(df.drop(columns=df.geometry.name))
         n = len(df)
 
@@ -965,12 +987,13 @@ class CollectionBase:
         return cls(shapes)
 
     @classmethod
-    def from_ragged_array(cls, geometry_type, coords, offsets=None):
+    def from_ragged_array(cls, geometry_type, coords, offsets=None, crs: Optional[str] = None):
         """
         Creates a collection from geometries in the GeoArrow-compatible
         ("ragged array") layout used by shapely.from_ragged_array: a single
         geometry type, an array of coordinates, and offset arrays delimiting
-        the parts of each geometry.
+        the parts of each geometry. Points are held as coordinate arrays, as
+        from_shapely holds them.
 
         Args:
             geometry_type:
@@ -982,13 +1005,18 @@ class CollectionBase:
             offsets: (Optional)
                 The offset arrays; see shapely.from_ragged_array
 
+            crs: (Optional)
+                The CRS of the coordinates, e.g. 'EPSG:3857'. They are
+                projected to WGS84 as they are read. Defaults to None,
+                meaning WGS84.
+
         Returns:
             An object of this class's type
         """
         import_optional('shapely')
         import shapely
 
-        return cls.from_shapely(shapely.from_ragged_array(geometry_type, coords, offsets))
+        return cls.from_shapely(shapely.from_ragged_array(geometry_type, coords, offsets), crs=crs)
 
     @classmethod
     def from_shapefile(
@@ -1070,7 +1098,10 @@ class CollectionBase:
     def from_shapely(cls, geometry_collection, crs: Optional[str] = None):
         """
         Creates a collection from shapely geometries. Shapes are created from
-        the geometries as they're accessed; see CollectionBase.
+        the geometries as they're accessed; see CollectionBase. Where every
+        geometry is a point (all with Z, or all without), only their
+        coordinates are kept, as arrays, and the collection holds no data, so
+        as_frame('polars') or as_frame('pandas') moves it into a frame.
 
         Args:
             geometry_collection:
@@ -1088,7 +1119,7 @@ class CollectionBase:
         geometries = as_geometry_array(geometry_collection)
         if not wgs84:
             geometries = project_geometries(geometries, crs, WGS84)
-        return cls._from_lazy(LazyShapes(geometries))
+        return cls._from_lazy(points_from_shapely(geometries) or LazyShapes(geometries))
 
     @cached_property
     def geospan(self) -> float:
@@ -1148,7 +1179,11 @@ class CollectionBase:
     ):
         """
         Convert the collection to a geopandas GeoDataFrame, with shape
-        properties included as columns.
+        properties included as columns, in this order: the data columns, the
+        start and end times (datetime_start and datetime_end, when any shape
+        has one), then the geometry. A collection of points held in a frame
+        or a light table gives its data column by column, with the types and
+        values the shapes' properties give.
 
         Args:
             include_properties: (Optional)
@@ -1170,11 +1205,17 @@ class CollectionBase:
         import_optional('shapely')
         import shapely
 
-        all_properties = self._row_properties()
-        keys = include_properties or set(
-            _key for props in all_properties
-            for _key in props.keys()
-        )
+        data = data_to_geopandas(self, include_properties)
+        if data is None:
+            all_properties = self._row_properties()
+            keys = include_properties or _property_keys(all_properties)
+            data = pd.DataFrame(
+                [
+                    {
+                       key: props.get(key) for key in keys
+                    } for props in all_properties
+                ]
+            )
 
         geometries = self.to_shapely()
         # Shapely geometries can't carry M values; keep them by going via WKT
@@ -1184,13 +1225,7 @@ class CollectionBase:
             geometries = project_geometries(geometries, WGS84, crs)
 
         return gpd.GeoDataFrame(
-            data=pd.DataFrame(
-                [
-                    {
-                       key: props.get(key) for key in keys
-                    } for props in all_properties
-                ]
-            ),
+            data=data,
             geometry=gpd.GeoSeries(geometries),
             crs='EPSG:4326' if wgs84 else crs,
         )
@@ -1293,7 +1328,7 @@ class CollectionBase:
         """
         return table_to_polars(self, include_properties, lazy, return_geometry, geometry_as, crs)
 
-    def to_ragged_array(self, include_z: Optional[bool] = None):
+    def to_ragged_array(self, include_z: Optional[bool] = None, crs: Optional[str] = None):
         """
         Converts the collection to the GeoArrow-compatible ("ragged array")
         layout produced by shapely.to_ragged_array. Every shape must convert
@@ -1303,13 +1338,17 @@ class CollectionBase:
             include_z: (Optional)
                 Whether to include Z values; see shapely.to_ragged_array
 
+            crs: (Optional)
+                The CRS to project the coordinates to, e.g. 'EPSG:3857'.
+                Defaults to None, meaning WGS84.
+
         Returns:
             A tuple of (shapely.GeometryType, coordinates, offsets)
         """
         import_optional('shapely')
         import shapely
 
-        return shapely.to_ragged_array(self.to_shapely(), include_z=include_z)
+        return shapely.to_ragged_array(self.to_shapely(crs=crs), include_z=include_z)
 
     def to_shapefile(
         self,
