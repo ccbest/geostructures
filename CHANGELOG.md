@@ -115,6 +115,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`from_shapefile()` raises for a coordinate that is NaN or infinite**,
+  naming the layer and record, where it hung.
 - **`from_geojson()` raises for a NaN or infinite coordinate instead of
   never returning.** A longitude or latitude of NaN or infinity (`NaN`,
   `Infinity`, or the strings `"nan"` and `"inf"`) left the read looping for
@@ -232,6 +234,17 @@ to [Semantic Versioning](https://semver.org/).
 
 ### ⚠️ Behavior Changes
 
+- **`from_shapefile()` reads each layer's `.prj` and converts other CRSs to
+  WGS84.** It took every coordinate as longitude and latitude whatever the
+  file's `.prj` said, so a shapefile in a projected CRS was silently misread: a
+  point at lon 14, lat 45 stored in EPSG:32633 came back as lon -15.30,
+  lat -43.23. A layer whose `.prj` names another CRS is now projected to
+  WGS84 as it is read, as `from_geopandas()` does. A layer with a WGS84
+  `.prj`, or with none, is read exactly as before and does not need pyproj.
+  Reading a `.prj` in another CRS needs the `proj` extra; without it, the
+  coordinates are read as WGS84, as before, with a one-time warning. A
+  `.prj` that cannot be read (not WKT, say) is also read as WGS84 with a
+  warning naming the layer, and an empty `.prj` counts as none.
 - **`from_geojson()` follows a file's own `crs` member.** A file with the
   2008 GeoJSON `"crs": {"type": "name", "properties": {"name": ...}}` member
   naming a CRS other than WGS84 was read as if it were WGS84; its coordinates
@@ -362,6 +375,15 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Features
 
+- **`from_shapefile(..., as_frame=..., crs=...)`, `to_shapefile(..., crs=...)`
+  and `from_fastkml_folder(..., as_frame=...)`**, new last keywords.
+  `as_frame` holds the data read in `'light'` (the default: geostructures' own
+  table for a shapefile of points, the shapes for anything else), `'polars'`
+  or `'pandas'`, as `as_frame()` does; frames hold points only for now.
+  `from_shapefile`'s `crs` names the CRS of a layer that has no `.prj` (a
+  layer's own `.prj` wins). `to_shapefile`'s `crs` projects the coordinates
+  and writes that CRS's `.prj` as Esri WKT, which GDAL and pyproj both read
+  back; without it the output is unchanged.
 - **`from_geojson()` takes `as_frame` and `crs`**, two new last keywords.
   `as_frame='polars'` or `'pandas'` gives a collection holding its data in
   that tool's frame, ready for frame calls
@@ -848,6 +870,20 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Performance
 
+- **Shapefiles of points are read without building shapes.** When every
+  layer `from_shapefile()` reads holds points (Point, PointZ or PointM, all
+  with Z or all without, and the same for M), the coordinates go straight into
+  arrays, each distinct time string is parsed once, and the other fields into
+  geostructures' own table; each point is built when it is first asked for,
+  and is the same point as before. 1 million points read in 9.1 s instead of
+  28.5 s with a start and end time each, and in 5.4 s instead of 24.9 s
+  without. An archive holding any other shape is
+  read shape by shape as before, and its shapes' own warnings (a polygon ring
+  turned round, say) still appear during the read; the warning for a time
+  without a timezone also still appears during the read.
+- **`to_shapefile()` writes a collection of points read from a file or a frame
+  without building its shapes**, with the same output: 1 million points read
+  from Polars are written in 18.9 s instead of 31.4 s.
 - **`from_geojson()` reads a file of points without building a shape.** When
   every feature is a Point, the coordinates go into one array (Z included),
   each distinct time string is parsed once, and the properties go into the
