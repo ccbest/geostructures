@@ -117,6 +117,23 @@ to [Semantic Versioning](https://semver.org/).
 
 - **`from_shapefile()` raises for a coordinate that is NaN or infinite**,
   naming the layer and record, where it hung.
+- **`from_geojson()` raises for a NaN or infinite coordinate instead of
+  never returning.** A longitude or latitude of NaN or infinity (`NaN`,
+  `Infinity`, or the strings `"nan"` and `"inf"`) left the read looping for
+  ever; it now raises `ValueError` naming the feature, in every file.
+- **`from_geojson()` reads `"properties": null` as no properties.** It raised
+  `AttributeError`; the feature now gives a shape with no properties, as a
+  feature without a `properties` member always did.
+- **`from_geojson()` no longer changes the dict you pass it.** It removed the
+  time properties (`datetime_start`, `datetime_end` or the names you gave)
+  from each feature's `properties`.
+- **`from_geojson()` says which feature has no coordinates.** A geometry with
+  no `coordinates` (or `null`) raised `KeyError: 'coordinates'` (a Polygon,
+  `IndexError`); it now raises `ValueError: Feature 3 has no coordinates`.
+  In a file of points, a time that does not parse, an end before its start
+  and a coordinate that is not a number keep their error and message, with
+  the feature added at the end (`... (feature 3)`).
+
 - **Lazily read collections no longer pair rows with the wrong points when
   the source changes order.** Frame calls on a collection read from a
   `LazyFrame`, summaries such as `group_by(...).agg(...)` included, and
@@ -228,6 +245,23 @@ to [Semantic Versioning](https://semver.org/).
   coordinates are read as WGS84, as before, with a one-time warning. A
   `.prj` that cannot be read (not WKT, say) is also read as WGS84 with a
   warning naming the layer, and an empty `.prj` counts as none.
+- **`from_geojson()` follows a file's own `crs` member.** A file with the
+  2008 GeoJSON `"crs": {"type": "name", "properties": {"name": ...}}` member
+  naming a CRS other than WGS84 was read as if it were WGS84; its coordinates
+  are now projected to WGS84 as they are read (this needs pyproj,
+  `geostructures[proj]`). A member naming WGS84 (`EPSG:4326`, `CRS84` and
+  their URN forms), a `link` member, and a file without one are read exactly
+  as before, and need no pyproj.
+- **A GeoJSON file of points builds each point when it is first asked for.**
+  `from_geojson()` on a file whose every feature is a Point no longer builds
+  the shapes as it reads (see Performance), so a shape's own warnings would
+  appear when it is built rather than during the read. A point has none of
+  its own: the one warning such a read gives, that a time without a timezone
+  is taken as UTC, is still given by the read, and as before only where a
+  feature has one naive time and no other. A file with any other shape is
+  read shape by shape, as before, and gives its warnings (a ring closed or
+  flipped) during the read.
+
 - **`from_geopandas()` converts frames in other CRSs to WGS84.** It read the
   geometry's coordinates as longitude and latitude whatever the frame's CRS, so
   a frame in a projected CRS was silently misread: a point at lon -76, lat 37
@@ -331,6 +365,14 @@ to [Semantic Versioning](https://semver.org/).
   may use CPU-specific vectorized trig routines. Vincenty and Karney outlines
   are still computed point by point.
 
+- **`to_geopandas()` gives its columns in a fixed order: the data columns,
+  then `datetime_start` and `datetime_end`, then `geometry`.** The order came
+  from a Python set, so it changed from one session to the next (string
+  hashing is randomised). Data columns now come in the order the collection
+  holds them (a frame's own order, or the order the shapes' properties first
+  name them), and `include_properties` still gives its own order. The
+  columns, their names and types, the values and the CRS label are as before.
+
 ### Features
 
 - **`from_shapefile(..., as_frame=..., crs=...)`, `to_shapefile(..., crs=...)`
@@ -342,6 +384,18 @@ to [Semantic Versioning](https://semver.org/).
   layer's own `.prj` wins). `to_shapefile`'s `crs` projects the coordinates
   and writes that CRS's `.prj` as Esri WKT, which GDAL and pyproj both read
   back; without it the output is unchanged.
+- **`from_geojson()` takes `as_frame` and `crs`**, two new last keywords.
+  `as_frame='polars'` or `'pandas'` gives a collection holding its data in
+  that tool's frame, ready for frame calls
+  (`FeatureCollection.from_geojson(gj, as_frame='polars').filter(pl.col('speed') > 5)`),
+  as `from_geojson(gj).as_frame('polars')` does; the default, `'light'`, holds
+  it in geostructures' own light table. Frames hold points only for now, so
+  `'polars'` and `'pandas'` raise `ValueError` for a file holding other
+  shapes. `crs` names the CRS the file's coordinates are in (for instance
+  `crs='EPSG:3857'`); they are projected to WGS84 as they are read, Z values
+  passing through. A CRS named in the file's own `crs` member wins over the
+  keyword. Without either, nothing is projected and pyproj is not imported.
+
 - **Collections filter with numpy.** `filter_by_dt`, `filter_by_intersection`,
   `filter_contained_by`, `filter_contains`, `intersects`, and `Track` time
   slicing now work from arrays derived from the collection's shapes (computed
@@ -741,6 +795,30 @@ to [Semantic Versioning](https://semver.org/).
   imported from where they were. Errors stay Python's own types.
 - **`filter_by_predicate(function)`** filters a collection to the shapes for
   which a function returns True: what `filter(function)` did.
+- **`from_geopandas()` holds a frame of points as a pandas frame, so the
+  collection takes pandas' own methods.** When every geometry is a point,
+  the attribute columns are kept as a pandas `DataFrame` (the times and the
+  coordinates as arrays), as `from_pandas` keeps a frame, so
+  `FeatureCollection.from_geopandas(gdf).query('speed < 5')` works, and
+  reading 1 million points with 14 attribute columns takes about 0.3 s
+  instead of about 7.7 s. Each shape's `properties` and `dt` are exactly as
+  before, values and types. The columns share the GeoDataFrame's memory
+  where pandas copies on write, and are copied where it does not (pandas 2
+  by default), so a change to either never reaches the other. A frame
+  holding any other geometry, points with and without Z together, or
+  repeated column names is read as before. `from_shapely` and
+  `from_ragged_array` given only points keep just their coordinates, so
+  `as_frame('polars')` or `as_frame('pandas')` moves them into a frame. The
+  cost is a little time on the way in and out: for 1 million points
+  `from_shapely` takes about 0.1 s more, and `to_shapely()` and
+  `to_ragged_array()` on such a collection take about 0.2 s more on pandas 3
+  (about 0.5 s on pandas 2), as the shapely points are built again from the
+  coordinates rather than handed back as they came in.
+- **`crs=` on `from_ragged_array()` and `to_ragged_array()`**, as the last
+  keyword, with the meaning it has on `from_shapely` and `to_shapely`:
+  coordinates read in `crs` are projected to WGS84, and coordinates written
+  are projected to `crs`. Without it nothing changes and pyproj is not
+  imported.
 - **`crs=` on `from_shapely`, `from_polars`, `from_geopandas`, `to_shapely` and
   `to_geopandas`**, on `FeatureCollection` and `Track`. geostructures still
   works in WGS84 throughout; the keyword says what CRS the coordinates are in
@@ -806,6 +884,26 @@ to [Semantic Versioning](https://semver.org/).
 - **`to_shapefile()` writes a collection of points read from a file or a frame
   without building its shapes**, with the same output: 1 million points read
   from Polars are written in 18.9 s instead of 31.4 s.
+- **`from_geojson()` reads a file of points without building a shape.** When
+  every feature is a Point, the coordinates go into one array (Z included),
+  each distinct time string is parsed once, and the properties go into the
+  light table; each `GeoPoint` is built when it is first asked for, and is
+  the same point, with the same time and properties, as before. On 1 million
+  points with times, the read (with `json.loads`) went from 26.1 s to
+  6.0 s, and the collection holds about 120 bytes a point
+  against 780. `to_geojson()` on such a collection writes from the
+  same arrays without building the shapes (11.3 s to 7.4 s),
+  and its output is the same as before, value for value (except that a
+  longitude of exactly 180, which a point holds as -180, is written `-180.0`
+  where the shapes wrote `-180`). A file holding any
+  other shape is read shape by shape, as before.
+
+- **`to_geopandas()` takes a frame-held collection's data column by column.**
+  For a collection of points held in a pandas or Polars frame or the light
+  table, the data columns come from the held data rather than from one dict
+  of properties per shape, each with the type and values it had before: 1
+  million points with 14 attribute columns take about 1.2 s instead of
+  about 12.6 s (2.1 s instead of 12.0 s on pandas 2).
 - **Handing out every shape of a frame-held collection takes the rows
   together.** Iterating, `geoshapes` and geostructures' in-place methods on a
   collection holding a Polars `DataFrame`, a pandas frame or the light table

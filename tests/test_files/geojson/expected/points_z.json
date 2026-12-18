@@ -1,0 +1,98 @@
+{
+ "class": "FeatureCollection",
+ "collection": "FeatureCollection",
+ "file": "points_z.geojson",
+ "kwargs": {},
+ "shapes": [
+  {
+   "class": "GeoPoint",
+   "dt": [
+    "2024-01-01T00:00:00+00:00",
+    "2024-01-01T00:00:00+00:00",
+    "datetime.timezone.utc",
+    "datetime.timezone.utc"
+   ],
+   "geometry": {
+    "coordinates": [
+     1.0,
+     2.0,
+     3.0
+    ],
+    "type": "Point"
+   },
+   "has_z": true,
+   "properties": {
+    "a": 1,
+    "datetime_end": "2024-01-01T00:00:00+00:00",
+    "datetime_start": "2024-01-01T00:00:00+00:00"
+   },
+   "property_types": {
+    "a": "int",
+    "datetime_end": "datetime",
+    "datetime_start": "datetime"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     1.5,
+     2.5,
+     -10.0
+    ],
+    "type": "Point"
+   },
+   "has_z": true,
+   "properties": {
+    "a": 2
+   },
+   "property_types": {
+    "a": "int"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     1.5,
+     2.5,
+     0.0
+    ],
+    "type": "Point"
+   },
+   "has_z": true,
+   "properties": {
+    "a": 3
+   },
+   "property_types": {
+    "a": "int"
+   }
+  },
+  {
+   "class": "GeoPoint",
+   "dt": null,
+   "geometry": {
+    "coordinates": [
+     -160.0,
+     2.5,
+     7.25
+    ],
+    "type": "Point"
+   },
+   "has_z": true,
+   "properties": {
+    "a": 4
+   },
+   "property_types": {
+    "a": "int"
+   }
+  }
+ ],
+ "to_geojson": {
+  "kwargs": "{\"features\": [{\"extra\": [1, 2], \"geometry\": {\"bbox\": [1.0, 2.0, 1.0, 2.0], \"coordinates\": [1.0, 2.0, 3.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"a\": 1, \"datetime_end\": \"2024-01-01T00:00:00+00:00\", \"datetime_start\": \"2024-01-01T00:00:00+00:00\"}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [1.5, 2.5, 1.5, 2.5], \"coordinates\": [1.5, 2.5, -10.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"a\": 2}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [1.5, 2.5, 1.5, 2.5], \"coordinates\": [1.5, 2.5, 0.0], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"a\": 3}, \"type\": \"Feature\"}, {\"extra\": [1, 2], \"geometry\": {\"bbox\": [-160.0, 2.5, -160.0, 2.5], \"coordinates\": [-160.0, 2.5, 7.25], \"type\": \"Point\"}, \"id\": \"same\", \"properties\": {\"a\": 4}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}",
+  "plain": "{\"features\": [{\"geometry\": {\"coordinates\": [1.0, 2.0, 3.0], \"type\": \"Point\"}, \"id\": 0, \"properties\": {\"a\": 1, \"datetime_end\": \"2024-01-01T00:00:00+00:00\", \"datetime_start\": \"2024-01-01T00:00:00+00:00\"}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [1.5, 2.5, -10.0], \"type\": \"Point\"}, \"id\": 1, \"properties\": {\"a\": 2}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [1.5, 2.5, 0.0], \"type\": \"Point\"}, \"id\": 2, \"properties\": {\"a\": 3}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-160.0, 2.5, 7.25], \"type\": \"Point\"}, \"id\": 3, \"properties\": {\"a\": 4}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}",
+  "properties": "{\"features\": [{\"geometry\": {\"coordinates\": [1.0, 2.0, 3.0], \"type\": \"Point\"}, \"id\": 0, \"properties\": {\"a\": 1, \"datetime_end\": \"2024-01-01T00:00:00+00:00\", \"datetime_start\": \"2024-01-01T00:00:00+00:00\", \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [1.5, 2.5, -10.0], \"type\": \"Point\"}, \"id\": 1, \"properties\": {\"a\": 2, \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [1.5, 2.5, 0.0], \"type\": \"Point\"}, \"id\": 2, \"properties\": {\"a\": 3, \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}, {\"geometry\": {\"coordinates\": [-160.0, 2.5, 7.25], \"type\": \"Point\"}, \"id\": 3, \"properties\": {\"a\": 4, \"source\": \"test\", \"speed\": -1}, \"type\": \"Feature\"}], \"type\": \"FeatureCollection\"}"
+ }
+}

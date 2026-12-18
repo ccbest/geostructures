@@ -1,0 +1,33 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     1.0,
+     2.0
+    ]
+   },
+   "properties": {
+    "a": 1
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     1.0,
+     2.0,
+     3.0
+    ]
+   },
+   "properties": {
+    "a": 2,
+    "datetime_start": "2024-01-01T00:00:00Z"
+   }
+  }
+ ]
+}

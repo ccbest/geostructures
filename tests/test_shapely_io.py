@@ -263,9 +263,11 @@ def test_point_workflows_create_few_shapes():
     # Nothing above needed a shape object
     assert not track._shapes.created().any()
 
-    # Indexing creates just that shape
+    # Indexing creates just that shape. Points held as arrays give a subset
+    # its own cache of created shapes (the parent's stays as it was), so the
+    # count is across the two together
     _ = filtered[0]
-    assert track._shapes.created().sum() == 1
+    assert track._shapes.created().sum() + filtered._shapes.created().sum() == 1
 
 
 @pytest.mark.parametrize('seed', range(3))
@@ -311,10 +313,11 @@ def test_to_geopandas_matches_previous_implementation(seed):
         (FeatureCollection([x.copy() for x in shapes]), shapes),
     ):
         actual, expected = collection.to_geopandas(), _old_to_geopandas(reference)
-        assert list(actual.columns) == list(expected.columns)
+        # The previous column order came from a set; it is now fixed (data, times, geometry)
+        assert set(actual.columns) == set(expected.columns)
         pd.testing.assert_frame_equal(
             pd.DataFrame(actual.drop(columns='geometry')),
-            pd.DataFrame(expected.drop(columns='geometry')),
+            pd.DataFrame(expected[list(actual.columns)].drop(columns='geometry')),
         )
         # The previous implementation went via to_wkt(), which rounds to 12
         # decimal places; geometries now carry the shapes' exact coordinates.
@@ -546,9 +549,11 @@ def test_point_filter_creates_no_shapes():
     # Nothing above needed a shape object
     assert fcol._shapes.created().sum() == 0
 
-    # Indexing creates just that shape
+    # Indexing creates just that shape. Points held as arrays give a subset
+    # its own cache of created shapes (the parent's stays as it was), so the
+    # count is across the two together
     _ = filtered[0]
-    assert fcol._shapes.created().sum() == 1
+    assert fcol._shapes.created().sum() + filtered._shapes.created().sum() == 1
 
 
 @pytest.mark.parametrize('seed', range(3))

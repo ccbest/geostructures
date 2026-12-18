@@ -1,0 +1,42 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     1.0,
+     2.0
+    ]
+   },
+   "properties": {
+    "a": 1
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     3.0,
+     4.0
+    ]
+   },
+   "properties": {
+    "a": 2.5,
+    "b": "x"
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     5.0,
+     6.0
+    ]
+   }
+  }
+ ]
+}
