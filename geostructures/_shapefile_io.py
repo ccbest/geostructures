@@ -14,13 +14,14 @@ stores without building shapes; any other is written shape by shape.
 
 __all__ = ['read_shapefile', 'write_shapefile']
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import date, datetime, tzinfo
+import math
 import os
 from pathlib import Path
 import tempfile
 from typing import (
-    Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union, cast,
+    Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Union, cast,
 )
 from zipfile import ZipFile
 
@@ -44,6 +45,13 @@ from geostructures.utils.logging import warn_once
 
 # Shape types (the shapefile specification's numbers) of the point layers
 _POINT, _POINTZ, _POINTM = 1, 11, 21
+# The width and decimals of a float property's dbf field: the width is pyshp's
+# default, and the decimals the most it holds beside a sign, a leading digit
+# and the point. pyshp writes a value with this many decimals and cuts it to
+# the width, keeping 17 or more significant digits (so float64's exact value)
+# for any value from 1e-30 to just under 1e48. A value whose whole part is
+# wider than the field raises rather than being cut
+_FLOAT_WIDTH, _FLOAT_DECIMALS = 50, 47
 # M values below this are "no data" (the specification; pyshp reads them as None)
 _NODATA = -10e38
 
@@ -683,6 +691,38 @@ def _stored_points(shapes: LazyPoints, crs: Optional[str]) -> Optional[_StoredPo
     return _StoredPoints(properties, coordinates, dims)
 
 
+def _missing(value: Any) -> bool:
+    """A value written to a numeric field as a null: None or NaN"""
+    return value is None or (isinstance(value, float) and math.isnan(value))
+
+
+def _float_fits(field: str, value: Any) -> Any:
+    """
+    A float field's value, checked to fit the field's width of 50 (pyshp
+    would cut its digits silently, writing another number)
+    """
+    if abs(value) >= 1e48 and len(format(value, '.0f')) > _FLOAT_WIDTH:
+        raise ValueError(
+            f"Property '{field}' has the value {value!r}, which is too large for a shapefile's "
+            f"numeric field of {_FLOAT_WIDTH} characters"
+        )
+    return value
+
+
+def _field_type(types: Set[type], fallback: type) -> type:
+    """
+    The type a field is declared for, from the types of its values that are
+    not missing: an int and float mix is a float; any other mix, or a field
+    of missing values only, keeps the type today's set of pairs gives it
+    """
+    numbers = {x for x in types if issubclass(x, (int, float)) and not issubclass(x, bool)}
+    if numbers == types and any(issubclass(x, float) for x in numbers):
+        return float
+    if len(types) == 1:
+        return next(iter(types))
+    return fallback
+
+
 def _write_layer(  # pylint: disable=too-many-arguments
     writer: Any,
     properties: List[Dict[str, Any]],
@@ -690,36 +730,45 @@ def _write_layer(  # pylint: disable=too-many-arguments
     write: Callable[[int], None],
 ) -> None:
     """The fields and records of one layer, each record's shape written by write(i)"""
-    # Collect properties & declare dBASE fields
-    dtype_pairs = {
-        (k, type(v))
-        for props in properties
-        for k, v in props.items()
-        if include_properties is None or k in include_properties
-    }
-    dtype_map = dict(dtype_pairs)
+    # Collect properties & declare dBASE fields. The fields' order follows
+    # this set of (name, type) pairs, as it always has
+    dtype_pairs: Set[Tuple[str, type]] = set()
+    present: Dict[str, Set[type]] = defaultdict(set)
+    for props in properties:
+        for k, v in props.items():
+            if include_properties is None or k in include_properties:
+                dtype_pairs.add((k, type(v)))
+                if not _missing(v):
+                    present[k].add(type(v))
+    dtype_map = {k: _field_type(present[k], v) for k, v in dict(dtype_pairs).items()}
 
+    numeric, floats = [], []
     for field, dtype in dtype_map.items():
         if issubclass(dtype, bool):
             writer.field(field, "L")
-        elif issubclass(dtype, (int, float)) and not issubclass(dtype, datetime):
+        elif issubclass(dtype, float):
+            writer.field(field, "N", size=_FLOAT_WIDTH, decimal=_FLOAT_DECIMALS)
+        elif issubclass(dtype, int) and not issubclass(dtype, datetime):
             writer.field(field, "N")
         else:
             writer.field(field, "C")
+        numeric.append(issubclass(dtype, (int, float)) and not issubclass(dtype, (bool, datetime)))
+        floats.append(issubclass(dtype, float))
     writer.field("ID", "N")
 
     # Warn about inconsistent property types
-    if dtype_pairs:
-        mc = Counter(k for k, _ in dtype_pairs).most_common(1)[0]
-        if mc[1] > 1:
-            LOGGER.warning(
-                "Conflicting data types found in properties; "
-                "your shapefile may not be written correctly."
-            )
+    if any(len(x) > 1 and _field_type(x, type(None)) is type(None) for x in present.values()):
+        LOGGER.warning(
+            "Conflicting data types found in properties; "
+            "your shapefile may not be written correctly."
+        )
 
-    # Write features
+    # Write features (a missing number as a null)
     for idx, props in enumerate(properties):
-        writer.record(*[_convert_dt(props.get(k)) for k in dtype_map], idx)
+        writer.record(*[
+            None if number and _missing(value) else _float_fits(k, value) if is_float else _convert_dt(value)
+            for k, number, is_float, value in zip(dtype_map, numeric, floats, (props.get(k) for k in dtype_map))
+        ], idx)
         write(idx)
 
 

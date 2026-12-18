@@ -13,6 +13,7 @@ them is kept with the phase's notes, outside the repository.
 from datetime import date, datetime, timedelta, timezone
 import io
 import json
+import re
 import logging
 from pathlib import Path
 import sys
@@ -695,6 +696,140 @@ def test_multipoints_and_m_written_in_another_crs():
     xs, ys = pyproj.Transformer.from_crs('EPSG:4326', 'EPSG:32633', always_xy=True).transform([14., 15.], [45., 46.])
     np.testing.assert_allclose(np.array(shape.points), np.column_stack([xs, ys]), atol=1e-6)
     assert list(shape.m) == [1., 2.]
+
+
+# Floats that keep their decimals (and sign, and type) through a write and a read
+CONFLICTING = 'Conflicting data types found in properties; your shapefile may not be written correctly.'
+FLOATS = [1.5, 0.1, 1e-7, -2.75, 2.0, 0.0, -0.0, 123456789.123456789, 1e15 + 0.5, 1e47, -1e47, 1e-30, -3.3e-12]
+
+
+def _collections(holder, columns):
+    """A collection of one point (or line) per row of columns, in each holder"""
+    n = len(next(iter(columns.values())))
+    rows = [{k: v[i] for k, v in columns.items()} for i in range(n)]
+    if holder == 'lines':
+        return FeatureCollection([
+            GeoLineString([Coordinate(1., i * 0.5), Coordinate(2., i * 0.5)], properties=row)
+            for i, row in enumerate(rows)
+        ])
+    fc = FeatureCollection([GeoPoint(Coordinate(1., i * 0.5), properties=row) for i, row in enumerate(rows)])
+    if holder in ('polars', 'pandas'):
+        pytest.importorskip(holder)
+        fc = fc.as_frame(holder)
+        assert isinstance(fc._shapes, LazyPoints)
+    return fc
+
+
+def _read_back(fc, tmp_path, **kwargs):
+    """Every shape's properties, written by to_shapefile and read by from_shapefile"""
+    path = tmp_path / 'written.zip'
+    with ZipFile(path, 'w') as z:
+        fc.to_shapefile(z, **kwargs)
+    if isinstance(fc._shapes, LazyPoints):
+        assert fc._shapes.created().sum() == 0  # written from the stores
+    back = FeatureCollection.from_shapefile(path)
+    return [x.properties for x in back]
+
+
+@pytest.mark.parametrize('holder', ['points', 'lines', 'polars', 'pandas'])
+def test_float_properties_keep_their_decimals(holder, tmp_path, logged):
+    rng = np.random.default_rng(0)
+    floats = FLOATS + (10.0 ** rng.uniform(-30, 47.9, 200) * rng.choice([-1, 1], 200)).tolist()
+    back = _read_back(_collections(holder, {'f': floats}), tmp_path)
+    assert [x['f'] for x in back] == floats
+    assert all(type(x['f']) is float for x in back)
+    assert [str(x['f']) for x in back[5:7]] == ['0.0', '-0.0']  # the sign of zero too
+    assert CONFLICTING not in logged()
+
+
+def test_float_fields_hold_47_decimals():
+    written = _written(_collections('points', {'f': [1.5], 'i': [1]}))
+    fields = shapefile.Reader(dbf=io.BytesIO(written['points_xy.dbf'])).fields[1:]
+    assert sorted(fields) == [['ID', 'N', 50, 0], ['f', 'N', 50, 47], ['i', 'N', 50, 0]]
+
+
+@pytest.mark.parametrize('holder', ['points', 'lines', 'polars'])
+@pytest.mark.parametrize('value', [1e50, -1e50, 1.7976931348623157e308])
+def test_a_float_too_wide_for_its_field_raises(holder, value, tmp_path):
+    fc = _collections(holder, {'f': [1.5, value]})
+    with pytest.raises(ValueError, match=re.escape(f"Property 'f' has the value {value!r}, which is too large")):
+        _read_back(fc, tmp_path)
+
+
+@pytest.mark.parametrize('value', [9.99e49, -9.99e48, -1e49, float('inf'), float('-inf')])
+def test_the_widest_floats_and_infinity_are_written(value, tmp_path):
+    assert [x['f'] for x in _read_back(_collections('points', {'f': [value]}), tmp_path)] == [value]
+
+
+@pytest.mark.parametrize('holder', ['points', 'polars'])
+def test_ints_and_floats_in_one_column_are_written_as_floats(holder, tmp_path, logged):
+    back = _read_back(_collections(holder, {'f': [1, 2.5, -3]}), tmp_path)
+    assert [x['f'] for x in back] == [1., 2.5, -3.]
+    assert CONFLICTING not in logged()
+
+
+@pytest.mark.parametrize('values', [
+    [7, -12, 0, 2 ** 40],
+    ['a', 'bé', '', 'x' * 60],
+    [True, False, True, False],
+    [date(2024, 1, 2), date(1999, 12, 31), date(2000, 2, 29), date(1970, 1, 1)],
+    [datetime(2024, 1, 2, 3, 4, 5), datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc)] * 2,
+], ids=['int', 'str', 'bool', 'date', 'datetime'])
+@pytest.mark.parametrize('holder', ['points', 'lines', 'polars'])
+def test_fields_other_than_floats_are_written_as_main(values, holder):
+    """
+    A field of ints, strings, bools or dates is declared and written byte for
+    byte as main does (its code, through pyshp directly)
+    """
+    if holder == 'polars' and isinstance(values[0], datetime):
+        pytest.skip('a polars column holds one zone')
+    written = _written(_collections(holder, {'v': values}))
+    name = [x for x in written if x.endswith('.dbf')][0]
+
+    expected = io.BytesIO()
+    w = shapefile.Writer(dbf=expected)
+    w.field('v', 'L' if isinstance(values[0], bool) else 'N' if isinstance(values[0], int) else 'C')
+    w.field('ID', 'N')
+    for i, v in enumerate(values):
+        w.record(v.isoformat() if isinstance(v, (date, datetime)) else v, i)
+    w.close()
+    got, want = bytearray(written[name]), bytearray(expected.getvalue())
+    got[1:4] = want[1:4] = b'\0\0\0'  # the date written
+    assert got == want
+
+
+@pytest.mark.parametrize('holder', ['points', 'lines', 'polars', 'pandas'])
+def test_nan_and_none_in_numbers_are_written_as_nulls(holder, tmp_path, logged):
+    nan = float('nan')
+    columns = {
+        'f': [1.5, None, nan, -2.25],
+        'f_nan': [nan, 0.5, nan, 1.],
+        'i': [1, None, 3, nan],
+        'i_none': [None, 2, None, 4],
+    }
+    if holder == 'pandas':  # pandas holds a column of ints and None as floats
+        columns = {k: v for k, v in columns.items() if not k.startswith('i')}
+    back = _read_back(_collections(holder, columns), tmp_path)
+    expected = {
+        'f': [1.5, None, None, -2.25],
+        'f_nan': [None, 0.5, None, 1.],
+        'i': [1, None, 3, None],
+        'i_none': [None, 2, None, 4],
+    }
+    for k in columns:
+        assert [x[k] for x in back] == expected[k], k
+    assert CONFLICTING not in logged()
+
+
+def test_a_column_of_nan_only_is_a_float_field_of_nulls(tmp_path):
+    nan = float('nan')
+    back = _read_back(_collections('points', {'f': [nan, nan], 's': ['a', 'b']}), tmp_path)
+    assert [x['f'] for x in back] == [None, None]
+
+
+def test_conflicting_types_still_warn(logged):
+    _written(_collections('points', {'v': [True, 'a']}))
+    assert CONFLICTING in logged()
 
 
 # ---------------------------------------------------------------- as_frame and the rest
