@@ -625,6 +625,9 @@ to [Semantic Versioning](https://semver.org/).
   filtered collection carry only its own lines. Invalid input (offsets that
   do not fit the coordinates, or a line of one vertex) always raises
   `ValueError`. Lines with a NaN Z value are read through shapely as before.
+  A subset does not see a later change made in place (deprecated) to a line of
+  the collection it was taken from, nor that collection a change to the
+  subset's, unless the line had been created before the subset was taken.
 - **`FeatureCollection.from_polars(df, time_start_field, time_end_field,
   lon_field, lat_field)`**, and the same on `Track`, reads a Polars `DataFrame`
   or `LazyFrame` into a collection, the way back from `to_polars()`. Each row

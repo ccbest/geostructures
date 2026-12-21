@@ -71,6 +71,19 @@ def _line_offsets(offsets: Any, n: int) -> np.ndarray:
     return array
 
 
+def _not_finite(coords: np.ndarray, first: int) -> str:
+    """
+    The error for coords, which hold a NaN or infinite longitude or latitude:
+    it names the first; first is the caller's number for row 0
+    """
+    rows, columns = np.nonzero(~np.isfinite(coords[:, :2]))
+    row, column = int(rows[0]), int(columns[0])
+    return (
+        f'Longitudes and latitudes may not be NaN or infinite; row {first + row} (counting from 0) of the '
+        f'coordinates has {("longitude", "latitude")[column]} {float(coords[row, column])}'
+    )
+
+
 def lines_from_ragged(coords: Any, offsets: Any, crs: Optional[str] = None) -> Optional[LazyStored]:
     """
     The lines of a ragged array, held in a line store. None for lines with a
@@ -100,9 +113,10 @@ def lines_from_ragged(coords: Any, offsets: Any, crs: Optional[str] = None) -> O
     if coords.ndim != 2 or coords.shape[1] not in (2, 3):
         raise ValueError('Coordinates must be an (N, 2) or (N, 3) array')
     offsets = _line_offsets(offsets, len(coords))
-    coords = coords[offsets[0]:]
-    if offsets[0]:
-        offsets = offsets - offsets[0]
+    first = int(offsets[0])
+    coords = coords[first:]
+    if first:
+        offsets = offsets - first
 
     has_z = coords.shape[1] == 3
     if has_z and len(coords) and np.isnan(coords[:, 2].min()):
@@ -113,9 +127,14 @@ def lines_from_ragged(coords: Any, offsets: Any, crs: Optional[str] = None) -> O
         coords = np.column_stack([
             *project_xy(coords[:, 0], coords[:, 1], crs, WGS84), *([coords[:, 2]] if has_z else [])
         ])
-    return LazyStored(StoredGeometry((
-        LineStore.from_arrays(coords, _held(offsets), 'xyz' if has_z else 'xy'),
-    )))
+        coords.flags.writeable = False
+    try:
+        store = LineStore.from_arrays(coords, _held(offsets), 'xyz' if has_z else 'xy')
+    except ValueError:
+        # Everything else a store refuses is ruled out above. The value is
+        # looked for only now, so good input is not read twice
+        raise ValueError(_not_finite(coords, first)) from None
+    return LazyStored(StoredGeometry((store,)))
 
 
 def lines_to_ragged(
@@ -127,7 +146,7 @@ def lines_to_ragged(
     order. None where they cannot be read from there: shapes not held in
     stores, no lines, or a line changed in place.
 
-    The coordinates are read-only: those of a collection holding exactly its
+    The coordinates are read-only, and cannot be made writable: those of a collection holding exactly its
     store's lines are the store's own.
 
     Args:
@@ -149,6 +168,9 @@ def lines_to_ragged(
         projected = coords.copy()
         projected[:, 0], projected[:, 1] = project_xy(coords[:, 0], coords[:, 1], WGS84, crs)
         coords = projected
+    if coords.base is None:
+        # Made for this call (a store holds views), so not to be copied below
+        coords.flags.writeable = False
     # The type shapely.to_ragged_array gives its offsets
     kind = np.int64 if len(coords) > np.iinfo(np.int32).max else np.int32
-    return _geometry_type(), _read_only(coords), (offsets.astype(kind),)
+    return _geometry_type(), _read_only(_held(coords)), (offsets.astype(kind),)

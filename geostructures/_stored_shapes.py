@@ -273,7 +273,9 @@ class LazyStored(LazyShapes):
         new = type(self)(geometry, source.times, source.properties)
         # The rows are the same, so the shapes created so far are shared
         new._source.shapes = source.shapes
-        new._looked = None
+        # So what is known of them holds too. (Looking again would take shapes
+        # that were unpickled, which hold no array, for changed ones)
+        new._changed, new._looked = self._changed, self._looked
         return new
 
     @classmethod

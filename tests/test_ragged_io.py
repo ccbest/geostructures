@@ -228,12 +228,22 @@ XY = np.arange(10.).reshape(5, 2)
     (XY, ([0, 1, 5],), 'at least two vertices'),
     (XY.ravel(), ([0, 5],), 'Coordinates must be'),
     (np.zeros((5, 4)), ([0, 5],), 'Coordinates must be'),
-    (np.where(XY == 3, np.nan, XY), ([0, 5],), 'finite longitudes'),
-    (np.where(XY == 3, np.inf, XY), ([0, 5],), 'finite longitudes'),
+    (np.where(XY == 3, np.nan, XY), ([0, 5],), r'row 1 \(counting from 0\) of the coordinates has latitude nan'),
+    (np.where(XY == 4, -np.inf, XY), ([0, 5],), r'row 2 \(counting from 0\) of the coordinates has longitude -inf'),
+    # The row is the caller's, where the offsets start later
+    (np.where(XY == 6, np.inf, XY), ([1, 5],), r'row 3 \(counting from 0\) of the coordinates has longitude inf'),
 ])
 def test_refuses(coords, offsets, match):
     with pytest.raises(ValueError, match=match):
         FeatureCollection.from_ragged_array(LINESTRING, coords, offsets)
+
+
+def test_refuses_not_finite_with_a_crs():
+    pytest.importorskip('pyproj')
+    with pytest.raises(ValueError, match=r'row 1 \(counting from 0\) of the coordinates has latitude nan'):
+        FeatureCollection.from_ragged_array(
+            LINESTRING, np.where(XY == 3, np.nan, XY), ([0, 5],), crs='EPSG:3857'
+        )
 
 
 def test_track_needs_times():
@@ -286,6 +296,28 @@ def test_written_coordinates_are_read_only_and_come_back_shared():
     ):
         with pytest.raises(ValueError, match='read-only'):
             out[0] = 0
+
+
+@pytest.mark.parametrize('crs', [None, 'EPSG:3857'])
+@pytest.mark.parametrize('layout', ['xy', 'xyz'])
+def test_written_coordinates_cannot_be_made_writable(crs, layout):
+    if crs is not None:
+        pytest.importorskip('pyproj')
+    coords, offsets = _ragged(50, layout)
+    if crs is None:
+        coords[0] = 200.  # wrapped, in a copy
+    fc = _read(coords, offsets, crs)
+    for each in (
+        fc, fc[5:20], fc.copy(), fc[5:20].copy(), pickle.loads(pickle.dumps(fc)), copy.deepcopy(fc),
+        _stored(list(fc)), _stored(_mixed_layouts(20)),
+    ):
+        expected = [x.vertices for x in _stored(list(each))]
+        for include_z in (None, True, False):
+            for out_crs in {None, crs}:
+                out = each.to_ragged_array(include_z, out_crs)[1]
+                with pytest.raises(ValueError, match='WRITEABLE'):
+                    out.flags.writeable = True
+        assert [x.vertices for x in each] == expected
 
 
 # -------------------------------------------------- nothing extra leaves a subset
@@ -367,6 +399,21 @@ def test_copies_keep_shapes_already_created():
     track = _stored(_lines(30, timed=True), Track)
     part = track[5:15].copy()
     assert isinstance(part, Track) and len(part._shapes.geometry.stores[0]) == 10
+
+
+def test_unpickled_collections_copy_and_export_without_shapely(monkeypatch):
+    fc = _read(*_ragged(30))
+    list(fc)  # pylint: disable=expression-not-assigned
+    back = pickle.loads(pickle.dumps(fc))
+    monkeypatch.setitem(sys.modules, 'shapely', None)
+    for each, expected in (
+        (back, fc), (back.copy(), fc), (back.copy().copy(), fc), (copy.deepcopy(back.copy()), fc),
+        (back[5:20].copy(), fc[5:20]), (pickle.loads(pickle.dumps(back[5:20].copy())), fc[5:20]),
+    ):
+        assert each._shapes.changed() == []
+        out = each.to_ragged_array()
+        _same_ragged(out, expected.to_ragged_array())
+        assert not out[1].flags.writeable
 
 
 # ----------------------------------------------- lines changed in place (deprecated)

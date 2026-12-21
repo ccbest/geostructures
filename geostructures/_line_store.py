@@ -110,6 +110,12 @@ def _arrays_match_floats() -> bool:
     )
 
 
+def _unpickled(coords: np.ndarray, offsets: np.ndarray, layout: str) -> 'LineStore':
+    """A store made again from its pickled arrays, which nothing else holds"""
+    coords.flags.writeable = offsets.flags.writeable = False
+    return LineStore(coords, offsets, layout)
+
+
 class LineStore:
     """
     The vertices of every line, as one (n, d) float64 array, and the offsets
@@ -152,7 +158,7 @@ class LineStore:
     def __reduce__(self):
         # Made again from its arrays, so they are read-only once more (numpy
         # does not pickle that), and without the values worked out from them
-        return LineStore, (self._coords, self._offsets, self._layout)
+        return _unpickled, (self._coords, self._offsets, self._layout)
 
     @property
     def coords(self) -> np.ndarray:
@@ -290,4 +296,7 @@ class LineStore:
         offsets = np.zeros(len(idx) + 1, dtype=np.int64)
         np.cumsum(lengths, out=offsets[1:])
         rows = np.repeat(starts - offsets[:-1], lengths) + np.arange(offsets[-1])
-        return LineStore(self._coords[rows], offsets, self._layout)
+        coords = self._coords[rows]
+        # Not only the store's views of them, so no view can be made writable
+        coords.flags.writeable = offsets.flags.writeable = False
+        return LineStore(coords, offsets, self._layout)
