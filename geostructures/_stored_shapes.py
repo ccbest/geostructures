@@ -3,8 +3,9 @@ Collections of shapes held as arrays: a sequence of shapes whose geometry
 part is one or more stores (see _line_store), each holding shapes of one type
 and layout, with a store and a position in it for each row.
 
-Nothing public makes one yet: LazyStored.from_lines and from_shapes are for
-geostructures' own use, given to a collection's _from_lazy.
+from_ragged_array makes one of lines (see _ragged_io). LazyStored.from_lines
+and from_shapes are for geostructures' own use, given to a collection's
+_from_lazy.
 """
 
 __all__ = ['LazyStored', 'StoredGeometry']
@@ -13,11 +14,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from geostructures._base import BaseShape
+from geostructures._base import BaseShape, in_place_changes
 from geostructures._light_table import LightTable
 from geostructures._line_store import LineStore
-from geostructures._shapely_io import LazyShapes, _carried_shapes, _Source, shapes_to_shapely
-from geostructures._vertex_storage import layout_of
+from geostructures._shapely_io import LazyShapes, _carried_shapes, _Source
+from geostructures._vertex_storage import layout_of, position_view
 from geostructures.structures import GeoLineString
 from geostructures.time import GEOTIME_TYPE, _TimeColumns
 
@@ -80,10 +81,79 @@ class StoredGeometry:
         """Each row's envelope, as shape_envelope(shape, pad=False) gives, in an (n, 4) array"""
         return self._gather(lambda store, positions: store.envelopes(positions))
 
+    def compacted(self) -> 'StoredGeometry':
+        """
+        The same rows in stores that hold them alone, in order; itself where
+        they already do. What leaves a collection is made from this, so it
+        never carries the rows of the collection a subset was taken from.
+        """
+        if self._positions is None:
+            return self
+        numbers = range(1) if self._which is None else np.unique(self._which).tolist()
+        # Without rows, one empty store is kept
+        numbers = numbers or range(1)
+        stores = []
+        which = None if len(numbers) == 1 else np.empty(len(self), dtype=np.int8)
+        positions = None if which is None else np.empty(len(self), dtype=np.intp)
+        unchanged = len(numbers) == len(self.stores)
+        for new, k in enumerate(numbers):
+            store = self.stores[k]
+            rows = slice(None) if self._which is None else np.flatnonzero(self._which == k)
+            taken = self._positions[rows]
+            if not np.array_equal(taken, np.arange(len(store))):
+                store, unchanged = store.take(taken), False
+            stores.append(store)
+            if which is not None and positions is not None:
+                which[rows], positions[rows] = new, np.arange(len(store))
+        # (One store in order is made again, without the positions it needs no more)
+        if unchanged and which is not None:
+            return self
+        return StoredGeometry(tuple(stores), which, positions)
+
+    def geometries(self) -> np.ndarray:
+        """Each row as a Shapely geometry, as its shape.to_shapely() gives, in one call for each store"""
+        held = self.compacted()
+        if held._which is None:
+            return held.stores[0].geometries()
+        out = np.empty(len(held), dtype=object)
+        for k, store in enumerate(held.stores):
+            # Compacted, each store's rows are in its order
+            out[held._which == k] = store.geometries()
+        return out
+
     def has_m(self) -> np.ndarray:
         """Whether each row's shape has M values"""
         flags = np.array([store.has_m for store in self.stores])
         return np.full(len(self), flags[0]) if self._which is None else flags[self._which]
+
+    def ragged(self, include_z: Optional[bool] = None) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        The rows' positions (never M) as one coordinate array, row after row,
+        and the offsets of each, where every store holds lines. The arrays
+        are the store's own where it holds these rows alone, as they are.
+
+        Args:
+            include_z: (Optional)
+                Whether to give Z, NaN for rows without; by default, where
+                any row has it
+        """
+        held = self.compacted()
+        if include_z is None:
+            include_z = any('z' in store.layout for store in held.stores)
+        width = 3 if include_z else 2
+        if held._which is None:
+            store = held.stores[0]
+            return _of_width(position_view(store.coords, store.layout), width), store.offsets
+
+        lengths = np.empty(len(held), dtype=np.int64)
+        for k, store in enumerate(held.stores):
+            lengths[held._which == k] = np.diff(store.offsets)
+        # Which store each vertex is in; compacted, a store's are in order
+        which = np.repeat(held._which, lengths)
+        coords = np.empty((len(which), width))
+        for k, store in enumerate(held.stores):
+            coords[which == k] = _of_width(position_view(store.coords, store.layout), width)
+        return coords, np.concatenate([[0], np.cumsum(lengths)])
 
     def shape(self, row: int, dt: Optional[GEOTIME_TYPE], properties: Optional[Dict]) -> BaseShape:
         """The shape of row"""
@@ -142,11 +212,27 @@ class LazyStored(LazyShapes):
         if len(times) != n or len(properties) != n:
             raise ValueError('Stored shapes must have one time and one set of properties each')
         self._source, self._rows, self._n = _Source(geometry, times, properties), None, n
+        # Rows whose shape was changed in place, and in_place_changes() when
+        # they were looked for; None to look the next time they are needed
+        self._changed: List[int] = []
+        self._looked: Optional[int] = in_place_changes()
+
+    def __getstate__(self) -> Dict[str, Any]:
+        # Only this collection's rows, not the whole of stores it shares
+        held = self.compacted()
+        return {'source': held._source, 'changed': self.changed()}
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        self._source, self._rows = state['source'], None
+        self._n = len(self.geometry)
+        # The count is this process's own. Shapes are unpickled without their
+        # arrays, so would all look changed
+        self._changed, self._looked = state['changed'], in_place_changes()
 
     @property
     def geometries(self) -> np.ndarray:
-        """Shapely geometries, each its shape's to_shapely(); creates every shape"""
-        return shapes_to_shapely(list(self))
+        """Shapely geometries of the stored coordinates, made each time they're asked for"""
+        return self.geometry.geometries()
 
     @property
     def geometry(self) -> StoredGeometry:
@@ -160,6 +246,35 @@ class LazyStored(LazyShapes):
             shape = source.geometries.shape(row, source.times.interval(row), source.properties[row])
             source.shapes[row] = shape
         return shape
+
+    def changed(self) -> List[int]:
+        """
+        The rows whose shape has been given other coordinates in place (which
+        is deprecated), so the stores no longer say what it holds
+        """
+        count = in_place_changes()
+        if self._looked != count:
+            # A shape drops the array it was created with when that is replaced
+            self._changed = [
+                row for row, shape in self._source.shapes.items() if '_coords' not in shape.__dict__
+            ]
+            self._looked = count
+        return self._changed
+
+    def compacted(self) -> 'LazyStored':
+        """
+        These shapes with their coordinates in stores that hold them alone
+        (see StoredGeometry.compacted); itself where they already are
+        """
+        geometry = self.geometry.compacted()
+        if geometry is self.geometry:
+            return self
+        source = self._source
+        new = type(self)(geometry, source.times, source.properties)
+        # The rows are the same, so the shapes created so far are shared
+        new._source.shapes = source.shapes
+        new._looked = None
+        return new
 
     @classmethod
     def from_lines(  # pylint: disable=too-many-arguments
@@ -241,14 +356,25 @@ class LazyStored(LazyShapes):
             take(idx) if take is not None else [source.properties[i] for i in idx.tolist()],
         )
         new._source.shapes = _carried_shapes(source.shapes, idx)
+        if self.changed():
+            new._looked = None
         return new
 
     def type_names(self) -> List[str]:
         return self.geometry.type_names()
 
     def unchanged_geometries(self) -> np.ndarray:
-        # geometries are the shapes' own
-        return np.ones(len(self), dtype=bool)
+        # The stored coordinates are the shapes' own, unless changed in place
+        unchanged = np.ones(len(self), dtype=bool)
+        unchanged[self.changed()] = False
+        return unchanged
+
+
+def _of_width(coords: np.ndarray, width: int) -> np.ndarray:
+    """Positions with (3) or without (2) Z, NaN where they have none; C-contiguous"""
+    if coords.shape[1] < width:
+        return np.column_stack([coords, np.full(len(coords), np.nan)])
+    return np.ascontiguousarray(coords[:, :width])
 
 
 def _line_rows(line: GeoLineString) -> Tuple[str, np.ndarray]:

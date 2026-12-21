@@ -13,7 +13,8 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 
 from geostructures._point_store import _read_only
-from geostructures._vertex_storage import checked_array
+from geostructures._shapely_io import _shapely
+from geostructures._vertex_storage import checked_array, position_view
 from geostructures.geodesic import _active_algorithm
 from geostructures.structures import GeoLineString
 from geostructures.time import GEOTIME_TYPE
@@ -262,6 +263,13 @@ class LineStore:
         # A view, since checked_array marks the array it is given read-only
         held = coords[first:last].astype(np.float64, copy=False).view()
         return cls(checked_array(held, layout) if len(held) else held, offsets, layout)
+
+    def geometries(self) -> np.ndarray:
+        """Every line as a Shapely LineString, each its GeoLineString.to_shapely() (which has no M)"""
+        shapely = _shapely()
+        return shapely.from_ragged_array(
+            shapely.GeometryType.LINESTRING, position_view(self._coords, self._layout), (self._offsets,)
+        )
 
     def shape(
         self, i: int, dt: Optional[GEOTIME_TYPE] = None, properties: Optional[Dict] = None

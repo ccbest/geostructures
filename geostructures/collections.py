@@ -40,6 +40,7 @@ from geostructures._geometry import convex_hull
 from geostructures._geopandas_io import data_to_geopandas, points_from_geopandas, points_from_shapely
 from geostructures._pandas_io import shapes_from_pandas, table_to_pandas
 from geostructures._polars_io import collection_to_html, shapes_from_polars, table_to_polars
+from geostructures._ragged_io import LINESTRING, lines_from_ragged, lines_to_ragged
 from geostructures._shapely_io import LazyPoints, LazyShapes, as_geometry_array, shapes_to_shapely
 from geostructures._stored_shapes import LazyStored
 from geostructures.geodesic import distance_meters
@@ -108,7 +109,8 @@ class CollectionBase:
         from_fastkml_folder            the shapes, as FeatureCollection(shapes)
         from_geopandas, from_pandas    a pandas DataFrame (points)
         from_polars                    the Polars DataFrame or LazyFrame
-        from_shapely, from_ragged_array  no data; points as arrays
+        from_shapely, from_ragged_array  no data; points (and from_ragged_array's
+                                       lines) as arrays
 
     as_frame moves the data between the light table, Polars and pandas.
     Indexing, iterating, filtering and exporting create only the shapes they
@@ -434,10 +436,16 @@ class CollectionBase:
             return []
         return np.flatnonzero(shapely.has_m(shapes.geometries)).tolist()
 
-    def _subset(self: _COL_TYPE, selection: Union[np.ndarray, Sequence[bool], Sequence[int]]) -> _COL_TYPE:
+    def _subset(
+        self: _COL_TYPE,
+        selection: Union[np.ndarray, Sequence[bool], Sequence[int]],
+        compact: bool = False,
+    ) -> _COL_TYPE:
         """
         Creates a collection of the same type from a boolean mask or ascending
         row indices, carrying over any arrays already derived for this one.
+        With compact, coordinates held in stores this collection shares with
+        a larger one are copied, so the new one keeps only its own rows'.
         """
         idx = np.asarray(selection)
         if idx.dtype == bool:
@@ -448,6 +456,8 @@ class CollectionBase:
         shapes: Union[List[BaseShape], LazyShapes]
         if isinstance(self._shapes, LazyShapes):
             shapes = self._shapes.take(idx)
+            if compact and isinstance(shapes, LazyStored):
+                shapes = shapes.compacted()
         else:
             shapes = [self._shapes[i] for i in idx.tolist()]
 
@@ -1024,9 +1034,14 @@ class CollectionBase:
         the parts of each geometry. Points are held as coordinate arrays, as
         from_shapely holds them.
 
+        Lines (LINESTRING) are held as the arrays themselves and need no
+        Shapely, unless one has a NaN Z value. The arrays are copied, so
+        changing them later leaves the collection as it is; read-only arrays
+        (float64 coordinates, int64 offsets) are shared instead.
+
         Args:
             geometry_type:
-                A shapely.GeometryType
+                A shapely.GeometryType, or its number (1 for LINESTRING)
 
             coords:
                 A (N, 2) or (N, 3) array of coordinates
@@ -1042,6 +1057,11 @@ class CollectionBase:
         Returns:
             An object of this class's type
         """
+        if geometry_type == LINESTRING:
+            lines = lines_from_ragged(coords, offsets, crs)
+            if lines is not None:
+                return cls._from_lazy(lines)
+
         import_optional('shapely')
         import shapely
 
@@ -1378,6 +1398,10 @@ class CollectionBase:
         layout produced by shapely.to_ragged_array. Every shape must convert
         to the same shapely geometry type.
 
+        Lines read by from_ragged_array are written from the arrays the
+        collection holds, without Shapely. Their coordinates are read-only
+        and may be the collection's own; copy them to change them.
+
         Args:
             include_z: (Optional)
                 Whether to include Z values; see shapely.to_ragged_array
@@ -1389,6 +1413,10 @@ class CollectionBase:
         Returns:
             A tuple of (shapely.GeometryType, coordinates, offsets)
         """
+        lines = lines_to_ragged(self._shapes, include_z, crs)
+        if lines is not None:
+            return lines
+
         import_optional('shapely')
         import shapely
 
@@ -1549,7 +1577,7 @@ class FeatureCollection(CollectionBase):
 
     def copy(self):
         """Returns a shallow copy of self"""
-        return self._subset(np.arange(len(self)))
+        return self._subset(np.arange(len(self)), compact=True)
 
 
 def _start_micros(shape: BaseShape) -> int:
@@ -1821,7 +1849,7 @@ class Track(CollectionBase):
 
     def copy(self):
         """Returns a shallow copy of self"""
-        return self._subset(np.arange(len(self)))
+        return self._subset(np.arange(len(self)), compact=True)
 
     def convolve_duplicate_timestamps(self):
         """Convolves pings with duplicate timestamps and returns a new track"""
