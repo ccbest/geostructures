@@ -15,6 +15,7 @@ Two comparison styles exist here, for different purposes:
 
 from datetime import datetime, timezone
 import math
+import pickletools
 import random
 from typing import List
 
@@ -345,3 +346,28 @@ def assert_contains_coordinates_agrees(shape, lon: float, lat: float, seed: int 
     expected = [shape.contains_coordinate(Coordinate(x, y)) for x, y in pairs]
     assert any(expected), shape
     assert shape.contains_coordinates(lons, lats).tolist() == expected, shape
+
+
+def pickle_opcodes(data: bytes) -> List[tuple]:
+    """
+    A pickle's opcodes, with each string it fetches from its memo written out
+    in full. pickle reuses a string only if it is the same object, which can
+    depend on the tests run before (dict keys made by setattr), so two
+    pickles of equal objects differ by those fetches; nothing else is changed.
+    """
+    memo, out, objects = [], [], 0
+    for op, arg, _ in pickletools.genops(data):
+        if op.name == 'FRAME':
+            continue
+        if op.name == 'MEMOIZE':
+            if out[-1][0] in ('SHORT_BINUNICODE', 'BINUNICODE'):
+                memo.append(out[-1])
+            else:
+                memo.append(('GET', objects))
+                out.append(('MEMOIZE', objects))
+                objects += 1
+        elif op.name in ('BINGET', 'LONG_BINGET'):
+            out.append(memo[arg])
+        else:
+            out.append((op.name, arg))
+    return out

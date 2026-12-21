@@ -242,6 +242,16 @@ def test_light_table_to_polars_object_rule(values, dtype):
     assert all(_equal(a, b) for a, b in zip(frame['x'].to_list(), values))
 
 
+def test_light_table_to_polars_decimals_with_nan_or_infinity_are_object():
+    # Polars panicked on them (QA 3.3a L4)
+    values = [Decimal('NaN'), Decimal('-Infinity'), Decimal('1.5'), None]
+    frame = light_to_polars(_table(values))
+    assert frame['x'].dtype == pl.Object
+    assert frame['x'][0].is_nan() and frame['x'].to_list()[1:] == values[1:]
+    shapes = [GeoPoint(Coordinate(1.0, 2.0), properties={'d': x}) for x in values]
+    assert FeatureCollection(shapes).to_polars()['d'].to_list()[1:] == values[1:]
+
+
 class _Str(str):
     """A subclass of str"""
 
@@ -670,6 +680,20 @@ def test_polars_to_pandas_lists_as_pyarrow_makes_them(pyarrow):
 
     out = _pandas_io._from_polars(pd, pl.DataFrame({'x': [[1], None, [2, 3]]}))['x']
     assert out.dtype == object and [None if x is None else x.tolist() for x in out] == [[1], None, [2, 3]]
+
+
+def test_polars_to_pandas_arrays_as_pyarrow_makes_them(pyarrow):
+    # Without pyarrow an Array raised "Data must be 1-dimensional" (QA 3.3a L3)
+    from geostructures import _pandas_io
+
+    frame = pl.DataFrame({
+        'x': pl.Series([[1, 2], None, [3, 4]], dtype=pl.Array(pl.Int64, 2)),
+        'nested': pl.Series([[[1.5, 2.]], [[3., 4.]], None], dtype=pl.Array(pl.Float64, (1, 2))),
+    })
+    out = _pandas_io._from_polars(pd, frame)
+    assert out['x'].dtype == object and [None if x is None else x.tolist() for x in out['x']] == [[1, 2], None, [3, 4]]
+    assert out['nested'].dtype == object
+    assert [None if x is None else [y.tolist() for y in x] for x in out['nested']] == [[[1.5, 2.]], [[3., 4.]], None]
 
 
 def test_polars_to_pandas_without_pyarrow_where_pyarrow_cannot_or_differs(monkeypatch):

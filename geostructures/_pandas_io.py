@@ -127,6 +127,14 @@ def _copy_on_write(pd: Any) -> bool:
     return pd.get_option('mode.copy_on_write') is True
 
 
+def _no_copy(pd: Any) -> Dict[str, bool]:
+    """
+    The keyword that keeps pd.concat from copying on pandas 2 without
+    copy-on-write; pandas 3 deprecates it (it never copies there)
+    """
+    return {'copy': False} if _major(pd) < 3 else {}
+
+
 def _warn_old(pd: Any) -> None:
     """Once per session, on pandas 2: pandas 3 is recommended"""
     if _major(pd) < 3:
@@ -537,7 +545,7 @@ def _data(pd: Any, df: Any, columns: List[str]) -> Any:
         return df.drop(columns=[x for x in df.columns if x not in columns])
     if not columns:
         return pd.DataFrame(index=df.index)
-    return pd.concat([df[x] for x in columns], axis=1, copy=False)
+    return pd.concat([df[x] for x in columns], axis=1, **_no_copy(pd))
 
 
 def _coordinates(column: Any) -> Tuple[np.ndarray, Optional[Any]]:
@@ -825,7 +833,8 @@ def _polars_series(pd: Any, column: Any, index: Any) -> Any:
     categories, ordered, or a Categorical's values in the order first seen); integers
     with a missing value as float64; Null as object holding None. Where
     pyarrow cannot convert (Int128, UInt128) the values are kept as Python ints
-    in an object column; a Struct is an object column of dicts. Anything else
+    in an object column; a Struct is an object column of dicts; an Array is
+    an object column of one numpy array per row, as a List is. Anything else
     as its to_numpy() gives it.
     """
     import polars as pl  # pylint: disable=import-outside-toplevel
@@ -850,7 +859,29 @@ def _polars_series(pd: Any, column: Any, index: Any) -> Any:
         return pd.Series(column.to_list(), index=index, name=column.name, dtype=object)
     if dtype.is_integer() and column.null_count():
         return pd.Series(column.cast(pl.Float64).to_numpy(), index=index, name=column.name)
-    return pd.Series(column.to_numpy(), index=index, name=column.name)
+    values = _array_rows(pl, column) if isinstance(dtype, pl.Array) else column.to_numpy()
+    return pd.Series(values, index=index, name=column.name)
+
+
+def _array_rows(pl: Any, column: Any) -> np.ndarray:
+    """
+    A Polars Array column as an object array of one numpy array per row (None
+    where missing), as pyarrow gives it (the same values; pyarrow may give
+    the arrays another dtype, floats for ints beside a null row): cast to a
+    List, whose to_numpy()
+    gives that, where an Array's gives one array of more dimensions. Polars
+    cannot cast a nested Array holding a null, so only the rows present are
+    cast.
+    """
+    present = column.is_not_null()
+    rows = np.full(len(column), None, dtype=object)
+    rows[present.to_numpy()] = column.filter(present).cast(_list_type(pl, column.dtype)).to_numpy()
+    return rows
+
+
+def _list_type(pl: Any, dtype: Any) -> Any:
+    """A Polars Array type as the List type holding the same values"""
+    return pl.List(_list_type(pl, dtype.inner)) if isinstance(dtype, pl.Array) else dtype
 
 
 def _from_polars(pd: Any, frame: Any) -> Any:
@@ -920,9 +951,7 @@ def _joined(pd: Any, columns: List[Any], index: Any) -> Any:
         return pd.DataFrame(index=index)
     if _copy_on_write(pd):
         return pd.concat(columns, axis=1)
-    # pandas 2 without copy-on-write copies unless told not to (a keyword
-    # pandas 3 deprecates)
-    return pd.concat(columns, axis=1, copy=False)
+    return pd.concat(columns, axis=1, **_no_copy(pd))
 
 
 def table_to_pandas(

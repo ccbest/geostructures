@@ -1,4 +1,7 @@
 
+import math
+import random
+
 import pytest
 
 from geostructures import Coordinate
@@ -29,6 +32,60 @@ def test_coordinate_init():
 
     # Test unbounded coordinates don't auto-adjust
     assert Coordinate(360, 180, _bounded=False).to_float() == (360, 180)
+
+
+def _stepped(longitude, latitude):
+    """The bounds as Coordinate stepped to them before huge values were reduced first"""
+    while not -90 <= latitude <= 90:
+        latitude = 90 - (latitude - 90) if latitude > 90 else -90 - (latitude + 90)
+        longitude = longitude + 180 if longitude < 0 else longitude - 180
+    while not -180 <= longitude <= 180:
+        longitude = longitude - 360 if longitude > 180 else longitude + 360
+    return -180. if longitude == 180 else longitude, latitude
+
+
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), float('-inf'), 'nan', 'inf'])
+def test_coordinate_init_refuses_nan_and_infinity(value):
+    # These stepped for ever before
+    for args in ((value, 0.), (0., value), (value, value)):
+        with pytest.raises(ValueError, match='Longitude and latitude must be finite numbers'):
+            Coordinate(*args)
+
+    # Unbounded coordinates are kept as given
+    assert str(Coordinate(value, value, _bounded=False).longitude) in ('nan', 'inf', '-inf')
+
+
+def test_coordinate_init_bounds_huge_values():
+    # Too large to step by 360 (1e20 - 360 == 1e20), so they stepped for ever before
+    assert Coordinate(1e20, 0.).to_float() == _stepped(math.fmod(1e20, 360.), 0.) == (-80., 0.)
+    assert Coordinate(10., -1e300).to_float() == _stepped(10., math.fmod(-1e300, 360.))
+    assert Coordinate(-0.1, 1e20).to_float() == _stepped(-0.1, math.fmod(1e20, 360.) + 720.)
+    assert -180 <= Coordinate(1.7976931348623157e308, 1e308).longitude < 180
+
+
+def test_coordinate_init_bounds_as_stepping_does():
+    # Reducing by whole turns first gives exactly what stepping gives, the sign of zero too
+    rng = random.Random(4)
+    values = [0., -0., 90., -90., 180., -180., 270., -270., 360., -360., 450., 540., 720., -720.,
+              179.99999999999997, -180.00000000000003, 89.99999999999999, 90.00000000000001, 1e5 + 0.1]
+    values += [rng.uniform(-1e4, 1e4) for _ in range(150)]
+    values += [rng.choice([-1, 1]) * rng.randint(0, 2000) * 90 + rng.choice([0., 1e-9, -1e-9]) for _ in range(150)]
+    # Small longitudes, which a pole crossing's half turns round (QA M1)
+    values += [-0.1, 0.1, -1e-20, 1e-20, -5e-324] + [rng.uniform(-1, 1) * 10 ** rng.uniform(-30, 2) for _ in range(100)]
+    for longitude in values:
+        for latitude in values[::5]:
+            got = Coordinate(longitude, latitude).to_float()
+            expected = _stepped(longitude, latitude)
+            assert got == expected, (longitude, latitude)
+            assert [math.copysign(1, x) for x in got] == [math.copysign(1, x) for x in expected]
+
+
+def test_coordinate_init_longitude_180_is_a_float():
+    # It was the int -180, written "-180" in to_geojson
+    for longitude in (180, 180., 540., -180., -540.):
+        c = Coordinate(longitude, 0.)
+        assert c.longitude == -180. and isinstance(c.longitude, float)
+        assert c.to_position() == [-180., 0.] and isinstance(c.to_position()[0], float)
 
 
 def test_coordinate_hash():

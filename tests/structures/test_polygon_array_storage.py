@@ -23,6 +23,7 @@ from geostructures._shapely_io import _coordinates, shape_from_shapely
 from geostructures._vertex_storage import ring_is_counter_clockwise
 from geostructures.time import TimeInterval
 from geostructures.utils import logging as gs_logging
+from tests.functions import pickle_opcodes
 
 _HAS_M = hasattr(shapely, 'has_m')
 
@@ -481,7 +482,7 @@ def test_pickle_from_main():
     assert old == new
     assert [hash(x) for x in old] == [hash(x) for x in new]
     # A pickle made now is the one main made
-    assert pickle.dumps(new) == base64.b64decode(''.join(_MAIN_PICKLE))
+    assert pickle_opcodes(pickle.dumps(new)) == pickle_opcodes(base64.b64decode(''.join(_MAIN_PICKLE)))
 
 
 # --- assignment -------------------------------------------------------------

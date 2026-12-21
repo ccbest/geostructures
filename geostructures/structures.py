@@ -74,6 +74,15 @@ def _outline_points(
     ]
 
 
+def _counter_clockwise(ring: List[Coordinate]) -> List[Coordinate]:
+    """
+    A ring read from a shapefile, turned counter-clockwise as GeoPolygon
+    holds it. Esri draws an outer ring clockwise, the opposite of GeoJSON's
+    right hand rule, so it is reversed here rather than with a warning.
+    """
+    return ring if is_counter_clockwise(ring) else ring[::-1]
+
+
 def _outline_array(
     center: Coordinate, bearings: List[float], distances: List[float], closed: bool = False
 ) -> np.ndarray:
@@ -764,7 +773,8 @@ class GeoPolygon(ArrayStorageMixin, PolygonBase, SimpleShapeMixin):
         if len(rings) > 1:
             holes = [GeoPolygon(ring) for ring in rings[1:]]
 
-        properties = gjson.get('properties', {})
+        # A copy, so taking the time keys out leaves the caller's dict as it was
+        properties = dict(gjson.get('properties') or {})
         dt = get_dt_from_geojson_props(
             properties,
             time_start_property,
@@ -871,6 +881,7 @@ class GeoPolygon(ArrayStorageMixin, PolygonBase, SimpleShapeMixin):
                     ) for x in linear_ring
                 ]
             )
+        linear_rings = [_counter_clockwise(x) for x in linear_rings]
         holes = None if len(linear_rings) == 1 else [GeoPolygon(x) for x in linear_rings[1:]]
         return GeoPolygon(
             linear_rings[0],
@@ -1912,7 +1923,8 @@ class GeoLineString(ArrayStorageMixin, SingleShapeBase, LineLikeMixin, SimpleSha
             Coordinate(**dict(zip(('longitude', 'latitude', 'z'), x)))
             for x in geom.get('coordinates', [])
         ]
-        properties = gjson.get('properties', {})
+        # A copy, so taking the time keys out leaves the caller's dict as it was
+        properties = dict(gjson.get('properties') or {})
         dt = get_dt_from_geojson_props(
             properties,
             time_start_property,
@@ -2268,7 +2280,8 @@ class GeoPoint(SingleShapeBase, PointLikeMixin, SimpleShapeMixin):
             )
 
         coord = Coordinate(**dict(zip(('longitude', 'latitude', 'z'), geom['coordinates'])))
-        properties = gjson.get('properties', {})
+        # A copy, so taking the time keys out leaves the caller's dict as it was
+        properties = dict(gjson.get('properties') or {})
         dt = get_dt_from_geojson_props(
             properties,
             time_start_property,

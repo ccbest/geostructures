@@ -21,7 +21,9 @@ from geostructures._base import (
 from geostructures.time import GEOTIME_TYPE
 from geostructures._geometry import convex_hull, minimum_bounding_circle, polygon_centroid
 from geostructures.coordinates import Coordinate
-from geostructures.structures import GeoCircle, GeoLineString, GeoPoint, GeoPolygon, PolygonBase
+from geostructures.structures import (
+    GeoCircle, GeoLineString, GeoPoint, GeoPolygon, PolygonBase, _counter_clockwise
+)
 from geostructures.utils.functions import get_dt_from_geojson_props
 from geostructures.utils.conditional_imports import import_optional
 
@@ -119,7 +121,8 @@ class MultiGeoLineString(MultiShapeBase, LineLikeMixin, SimpleShapeMixin):
                 [Coordinate(**dict(zip(('longitude', 'latitude', 'z'), x))) for x in line]
             ) for line in geom.get('coordinates', [])
         ]
-        properties = gjson.get('properties', {})
+        # A copy, so taking the time keys out leaves the caller's dict as it was
+        properties = dict(gjson.get('properties') or {})
         dt = get_dt_from_geojson_props(
             properties,
             time_start_property,
@@ -329,7 +332,8 @@ class MultiGeoPoint(MultiShapeBase, PointLikeMixin, SimpleShapeMixin):
             GeoPoint(Coordinate(**dict(zip(('longitude', 'latitude', 'z'), coord))))
             for coord in geom.get('coordinates', [])
         ]
-        properties = gjson.get('properties', {})
+        # A copy, so taking the time keys out leaves the caller's dict as it was
+        properties = dict(gjson.get('properties') or {})
         dt = get_dt_from_geojson_props(
             properties,
             time_start_property,
@@ -569,7 +573,8 @@ class MultiGeoPolygon(MultiShapeBase, PolygonLikeMixin, SimpleShapeMixin):
 
             shapes.append(GeoPolygon(shell, holes=holes))
 
-        properties = gjson.get('properties', {})
+        # A copy, so taking the time keys out leaves the caller's dict as it was
+        properties = dict(gjson.get('properties') or {})
         dt = get_dt_from_geojson_props(
             properties,
             time_start_property,
@@ -619,6 +624,7 @@ class MultiGeoPolygon(MultiShapeBase, PolygonLikeMixin, SimpleShapeMixin):
                     ) for coord in linear_ring
                 ] for linear_ring in polygon
             ]
+            linear_rings = [_counter_clockwise(x) for x in linear_rings]
             holes = [GeoPolygon(x) for x in linear_rings[1:]] if len(linear_rings) > 1 else None
             shapes.append(
                 GeoPolygon(

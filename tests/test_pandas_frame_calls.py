@@ -160,6 +160,23 @@ def test_pandas_2_is_warned_once(monkeypatch, caplog):
     assert not caplog.text
 
 
+@pytest.mark.parametrize('major', ['2.2.2', '3.1.1'])
+def test_copy_false_is_given_to_pandas_2_only(major):
+    # pandas 3 deprecates the keyword (Pandas4Warning), and never copies there
+    version = SimpleNamespace(__version__=major)
+    assert _pandas_io._no_copy(version) == ({'copy': False} if major.startswith('2') else {})
+
+
+def test_frames_put_together_without_copy_on_write_give_no_warning(monkeypatch):
+    monkeypatch.setattr(_pandas_io, '_copy_on_write', lambda pd: False)
+    df = _frame()
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        data = _pandas_io._data(pd, df, ['speed'])
+        joined = _pandas_io._joined(pd, [df['speed'], df['lon']], df.index)
+    assert list(data.columns) == ['speed'] and list(joined.columns) == ['speed', 'lon']
+
+
 # ---------------------------------------------------------------- the lent columns
 
 

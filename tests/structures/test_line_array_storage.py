@@ -23,6 +23,7 @@ from geostructures._vertex_storage import (
     ArrayCoordinates, checked_array, coords_from_array, layout_of, lon_lat_lists,
     position_view, prepare_array, read_geometry, value_rows,
 )
+from tests.functions import pickle_opcodes
 
 _HAS_M = hasattr(shapely, 'has_m')
 
@@ -147,20 +148,17 @@ def test_prepare_array_wraps_as_coordinate(layout):
 @pytest.mark.parametrize('lon, lat', [
     (180., 0.), (540., 12.5), (-180., 91.), (0., 91.), (180., -95.),
 ])
-def test_prepare_array_int_longitudes_fall_back(lon, lat):
-    # Coordinate stores some wrapped longitudes as the int -180; a float array
-    # cannot, so those rows are left to Coordinate
+def test_prepare_array_stores_longitudes_wrapped_to_minus_180(lon, lat):
+    # Coordinate gave some of them as the int -180, which a float array could
+    # not hold, so those rows were left to Coordinate; it gives -180.0 now
     coordinate = Coordinate(lon, lat)
     stored = prepare_array(np.array([[lon, lat], [1., 1.]]), 'xy')
-    if isinstance(coordinate.longitude, int):
-        assert stored is None
-    else:
-        assert stored[0].tolist() == [coordinate.longitude, coordinate.latitude]
+    assert stored[0].tolist() == [coordinate.longitude, coordinate.latitude]
 
 
-def test_shape_from_shapely_int_longitude_falls_back():
+def test_shape_from_shapely_stores_a_longitude_of_180():
     shape = shape_from_shapely(shapely.LineString([(180, 0), (1, 1)]))
-    assert '_coords' not in shape.__dict__
+    assert '_coords' in shape.__dict__
     assert shape.to_geo_interface() == GeoLineString(
         [Coordinate(180, 0), Coordinate(1, 1)]
     ).to_geo_interface()
@@ -472,7 +470,7 @@ def test_pickle_from_main():
     assert old == new
     assert [hash(x) for x in old] == [hash(x) for x in new]
     # A pickle made now is the one main made
-    assert pickle.dumps(new) == base64.b64decode(''.join(_MAIN_PICKLE))
+    assert pickle_opcodes(pickle.dumps(new)) == pickle_opcodes(base64.b64decode(''.join(_MAIN_PICKLE)))
 
 
 # --- assignment -------------------------------------------------------------
