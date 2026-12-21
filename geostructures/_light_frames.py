@@ -29,7 +29,7 @@ stays equal in that type; otherwise it is pl.Object:
       str: the type Polars chooses, else the kind's own (Float64, Int64,
       Boolean, String), if every value stays equal
     - anything else (ints and strings, dicts with different keys, naive and
-      zoned datetimes together): pl.Object
+      zoned datetimes together, Decimals with a NaN or infinity): pl.Object
 - a key some rows lack is null in those rows: a frame has no "absent", so a
   light table read back from the frame holds an explicit None there
 
@@ -49,6 +49,7 @@ __all__ = [
 
 import contextlib
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -156,6 +157,9 @@ def _one_kind(pl: Any, name: str, values: List[Any], kind: type) -> Any:  # pyli
             return pl.Series(name, values, dtype=pl.Datetime('us'))
         if zoned == {True}:
             return _zoned_series(pl, name, values)
+        return pl.Series(name, values, dtype=pl.Object)
+    if kind is Decimal and not all(x.is_finite() for x in values if x is not None):
+        # Polars' Decimal holds no NaN or infinity (it panics on one)
         return pl.Series(name, values, dtype=pl.Object)
     return _checked(pl, name, values)
 

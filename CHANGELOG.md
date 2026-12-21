@@ -115,6 +115,29 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`Coordinate` raises `ValueError` for a NaN or infinite longitude or
+  latitude**, where it looped for ever. A value too large to step back by
+  360 (`1e20`, say) also looped for ever; it is now reduced in one exact
+  step, to the value the stepping would give. Every other coordinate is
+  bounded exactly as before.
+- **A longitude of 180 (or one that wraps to it) is the float `-180.0`.** It
+  was the int `-180`, which `to_geojson()` wrote as `-180` where a point read
+  from a frame or file wrote `-180.0`.
+- **A shape's own `from_geojson()` leaves the caller's dict as it was.**
+  `GeoPoint.from_geojson()` and the other shapes' took the `datetime_start`
+  and `datetime_end` keys out of the feature's `properties`, and the shape
+  kept the caller's dict as its own. A feature whose `properties` is `null`
+  now reads as one without properties, where it raised `AttributeError`.
+- **Polygons read from a shapefile no longer warn about the right hand
+  rule.** Esri draws an outer ring clockwise, so every polygon read back
+  gave the warning "Polygon violates the right hand rule". The ring is now
+  turned as it is read, to the same shape as before, without a warning.
+- **`to_pandas()` of a Polars `Array` column works without pyarrow.** It
+  raised "Data must be 1-dimensional"; each row is now a numpy array in an
+  object column, as with pyarrow.
+- **`to_polars()` of a `Decimal('NaN')` or infinite `Decimal` property**
+  gives an `Object` column holding the values, where Polars panicked.
+
 - **`to_shapefile()` keeps the decimals of float properties.** A float was
   written with no decimals, so `1.5` read back as `1`; files written
   by 0.14.1 and earlier have their floats cut this way. A float property is
@@ -248,6 +271,13 @@ to [Semantic Versioning](https://semver.org/).
   same way.
 
 ### ⚠️ Behavior Changes
+
+- **`to_shapefile()` writes the dbf fields in the order their names first
+  appear.** The order came from a set, so it changed from one Python process
+  to another. A property whose values are of more than one type (other than
+  ints and floats, which are a float field) is now always a text field; its
+  type also came from that set, so it was sometimes a number field that could
+  not hold the text. The "Conflicting data types" warning is given as before.
 
 - **`from_shapefile()` reads each layer's `.prj` and converts other CRSs to
   WGS84.** It took every coordinate as longitude and latitude whatever the

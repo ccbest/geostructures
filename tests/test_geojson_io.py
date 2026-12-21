@@ -6,6 +6,7 @@ origin/main by make_fixtures.py in that folder.
 """
 # pylint: disable=protected-access
 import copy
+from datetime import datetime, timezone
 import json
 import re
 import sys
@@ -15,7 +16,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from geostructures import Coordinate, FeatureCollection, GeoPoint, GeoPolygon, Track, _geojson_io
+from geostructures import (
+    Coordinate, FeatureCollection, GeoLineString, GeoPoint, GeoPolygon, MultiGeoLineString, MultiGeoPoint,
+    MultiGeoPolygon, Track, _geojson_io,
+)
 from geostructures._base import BaseShape
 from geostructures._light_table import LightTable
 from geostructures._shapely_io import LazyPoints
@@ -350,6 +354,43 @@ def test_null_properties_are_no_properties():
         assert fc[0].properties == {k: v for k, v in fc[0].properties.items() if k.startswith('datetime_')}
 
 
+SHAPE_GEOMETRIES = {
+    GeoPoint: {'type': 'Point', 'coordinates': [1.0, 2.0]},
+    GeoLineString: {'type': 'LineString', 'coordinates': [[0.0, 0.0], [1.0, 1.0]]},
+    GeoPolygon: {'type': 'Polygon', 'coordinates': [
+        [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0], [0.0, 0.0]],
+        [[1.0, 1.0], [1.0, 2.0], [2.0, 2.0], [2.0, 1.0], [1.0, 1.0]],
+    ]},
+    MultiGeoPoint: {'type': 'MultiPoint', 'coordinates': [[1.0, 2.0], [3.0, 4.0]]},
+    MultiGeoLineString: {'type': 'MultiLineString', 'coordinates': [[[0.0, 0.0], [1.0, 1.0]]]},
+    MultiGeoPolygon: {'type': 'MultiPolygon', 'coordinates': [
+        [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]]],
+    ]},
+}
+
+
+@pytest.mark.parametrize('cls', list(SHAPE_GEOMETRIES), ids=lambda x: x.__name__)
+def test_a_shapes_own_from_geojson_leaves_the_callers_dict_unchanged(cls):
+    # It took the time keys out of the caller's properties
+    feature = {'type': 'Feature', 'geometry': SHAPE_GEOMETRIES[cls], 'properties': {
+        'datetime_start': '2020-01-01T00:00:00+00:00', 'datetime_end': '2020-01-02T00:00:00+00:00', 'a': 1,
+    }}
+    before = copy.deepcopy(feature)
+    shape = cls.from_geojson(feature)
+    assert feature == before
+    assert shape.dt == TimeInterval(datetime(2020, 1, 1, tzinfo=timezone.utc), datetime(2020, 1, 2, tzinfo=timezone.utc))
+    shape.properties['b'] = 2
+    assert feature == before
+
+
+@pytest.mark.parametrize('cls', list(SHAPE_GEOMETRIES), ids=lambda x: x.__name__)
+def test_a_shapes_own_from_geojson_reads_null_properties_as_none(cls):
+    # It raised AttributeError ('NoneType' object has no attribute 'pop')
+    shape = cls.from_geojson({'type': 'Feature', 'geometry': SHAPE_GEOMETRIES[cls], 'properties': None})
+    assert shape.dt is None
+    assert shape == cls.from_geojson({'type': 'Feature', 'geometry': SHAPE_GEOMETRIES[cls], 'properties': {}})
+
+
 def test_longitude_200_reads_as_minus_160():
     fc = FeatureCollection.from_geojson(_collection(_point(200.0, 10.0)))
     assert fc[0].coordinate == Coordinate(-160.0, 10.0)
@@ -372,15 +413,19 @@ def test_to_geojson_equals_mains(case, write):
 @pytest.mark.parametrize('write', list(WRITES))
 def test_to_geojson_for_a_longitude_of_180(write):
     """
-    Main's Coordinate gives the int -180 for a longitude of 180 (or one wrapping
-    to it), which json writes as -180; the store holds the float, -180.0.
-    Every other value is main's.
+    Coordinate gave the int -180 for a longitude of 180 (or one wrapping to
+    it) when the fixtures were made, which json writes as -180; the store
+    holds the float, -180.0, and so does Coordinate now. Every other value is
+    as the fixtures have it.
     """
     args, kwargs = WRITES[write]
     out = json.dumps(_read('points_wrap').to_geojson(*args, **kwargs), sort_keys=True)
     expected = _expected('points_wrap')['to_geojson'][write]
     assert out != expected
     assert out == re.sub(r'-180(?=[,\]])', '-180.0', expected)
+    built = FeatureCollection([GeoPoint(Coordinate(180., 1.)), GeoPoint(Coordinate(-540., 2.))])
+    assert '"coordinates": [-180.0, 1.0]' in json.dumps(built.to_geojson(*args, **kwargs))
+    assert '"coordinates": [-180.0, 2.0]' in json.dumps(built.to_geojson(*args, **kwargs))
 
 
 @pytest.mark.parametrize('case', ALL_POINTS)

@@ -91,10 +91,8 @@ def prepare_array(array: Any, layout: str) -> Optional[np.ndarray]:
     untouched). Marks the given array read-only when it needs no copy.
 
     Returns None when the rows cannot be stored exactly: no rows, a NaN or
-    infinite longitude or latitude (Coordinate cannot hold them), a NaN in a
-    Z or M column (Coordinate equality on NaN depends on object identity), or
-    a longitude that Coordinate would wrap to the int -180 (as it does with
-    180, 540 and some pole crossings), which a float array cannot hold.
+    infinite longitude or latitude (Coordinate refuses them), or a NaN in a
+    Z or M column (Coordinate equality on NaN depends on object identity).
 
     Raises ValueError for anything that is not a float64 array of rank 2 with
     the layout's width.
@@ -121,9 +119,6 @@ def prepare_array(array: Any, layout: str) -> Optional[np.ndarray]:
         if not np.isfinite(array[:, :2]).all():
             return None
         lons, lats, _ = _coordinate_arrays(array[:, 0], array[:, 1])
-        for i in np.flatnonzero(lons == -180).tolist():
-            if isinstance(Coordinate(float(array[i, 0]), float(array[i, 1])).longitude, int):
-                return None
         array = array.copy()
         array[:, 0] = lons
         array[:, 1] = lats

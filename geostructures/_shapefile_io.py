@@ -709,18 +709,26 @@ def _float_fits(field: str, value: Any) -> Any:
     return value
 
 
-def _field_type(types: Set[type], fallback: type) -> type:
+def _field_type(types: Set[type], seen: Set[type]) -> type:
     """
     The type a field is declared for, from the types of its values that are
-    not missing: an int and float mix is a float; any other mix, or a field
-    of missing values only, keeps the type today's set of pairs gives it
+    not missing (types) and of all its values (seen): an int and float mix
+    is a float; any other mix is text, which holds every value; a field of
+    missing values only is a float if a NaN was among them
     """
-    numbers = {x for x in types if issubclass(x, (int, float)) and not issubclass(x, bool)}
-    if numbers == types and any(issubclass(x, float) for x in numbers):
+    if _is_numbers(types):
         return float
     if len(types) == 1:
         return next(iter(types))
-    return fallback
+    if types:
+        return str
+    return float if float in seen else type(None)
+
+
+def _is_numbers(types: Set[type]) -> bool:
+    """Whether types are ints and floats only, with at least one float"""
+    numbers = {x for x in types if issubclass(x, (int, float)) and not issubclass(x, bool)}
+    return numbers == types and any(issubclass(x, float) for x in numbers)
 
 
 def _write_layer(  # pylint: disable=too-many-arguments
@@ -730,17 +738,17 @@ def _write_layer(  # pylint: disable=too-many-arguments
     write: Callable[[int], None],
 ) -> None:
     """The fields and records of one layer, each record's shape written by write(i)"""
-    # Collect properties & declare dBASE fields. The fields' order follows
-    # this set of (name, type) pairs, as it always has
-    dtype_pairs: Set[Tuple[str, type]] = set()
+    # Collect properties & declare dBASE fields, in the order their names
+    # first appear
+    seen: Dict[str, Set[type]] = {}
     present: Dict[str, Set[type]] = defaultdict(set)
     for props in properties:
         for k, v in props.items():
             if include_properties is None or k in include_properties:
-                dtype_pairs.add((k, type(v)))
+                seen.setdefault(k, set()).add(type(v))
                 if not _missing(v):
                     present[k].add(type(v))
-    dtype_map = {k: _field_type(present[k], v) for k, v in dict(dtype_pairs).items()}
+    dtype_map = {k: _field_type(present[k], v) for k, v in seen.items()}
 
     numeric, floats = [], []
     for field, dtype in dtype_map.items():
@@ -757,7 +765,7 @@ def _write_layer(  # pylint: disable=too-many-arguments
     writer.field("ID", "N")
 
     # Warn about inconsistent property types
-    if any(len(x) > 1 and _field_type(x, type(None)) is type(None) for x in present.values()):
+    if any(len(x) > 1 and not _is_numbers(x) for x in present.values()):
         LOGGER.warning(
             "Conflicting data types found in properties; "
             "your shapefile may not be written correctly."

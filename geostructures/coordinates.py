@@ -43,6 +43,55 @@ def _transformer(from_crs, to_crs):
     return _cached_transformer(from_crs, to_crs)
 
 
+def _cross_pole(longitude: float) -> float:
+    """The longitude half way round the world, as a pole crossing gives it"""
+    return longitude + 180 if longitude < 0 else longitude - 180
+
+
+def _bound(longitude: float, latitude: float) -> Tuple[float, float]:
+    """
+    Brings a position into latitude [-90, 90] and longitude [-180, 180).
+
+    A latitude past a pole comes back down the other side, half way round
+    the world. Values beyond one turn are first reduced with math.fmod,
+    which is exact, so the result is the one the stepping below gives on its
+    own; without it a huge value would step for ever.
+
+    Raises:
+        ValueError: when either value is NaN or infinite
+    """
+    if not (math.isfinite(longitude) and math.isfinite(latitude)):
+        raise ValueError(
+            f'Longitude and latitude must be finite numbers; got {longitude}, {latitude}'
+        )
+
+    # Adding 0. turns -0.0 into 0.0, as the stepping does
+    if abs(latitude) > 360:
+        # Each whole turn crosses both poles. The longitude's two half turns
+        # round it once (-0.1 becomes -0.09999999999999432), and no further
+        # on later turns, so two crossings give what any number of them gives
+        latitude = math.fmod(latitude, 360.) + 0.
+        longitude = _cross_pole(_cross_pole(longitude))
+
+    if abs(longitude) > 360:
+        longitude = math.fmod(longitude, 360.) + 0.
+
+    while not -90 <= latitude <= 90:
+        # Crosses one of the poles
+        latitude = 90 - (latitude - 90) if latitude > 90 else -90 - (latitude + 90)
+        longitude = _cross_pole(longitude)
+
+    while not -180 <= longitude <= 180:
+        # Crosses the antimeridian
+        longitude = longitude - 360 if longitude > 180 else longitude + 360
+
+    # Longitudes are bounded to [-180, 180)
+    if longitude == 180:
+        longitude = -180.
+
+    return longitude, latitude
+
+
 class Coordinate:
     """
     Representation of a coordinate on the globe (i.e., a lon/lat pair).
@@ -76,19 +125,8 @@ class Coordinate:
         longitude = float(longitude)
         latitude = float(latitude)
 
-        if _bounded:
-            while not -90 <= latitude <= 90:
-                # Crosses one of the poles
-                latitude = 90 - (latitude - 90) if latitude > 90 else -90 - (latitude + 90)
-                longitude = longitude + 180 if longitude < 0 else longitude - 180
-
-            while not -180 <= longitude <= 180:
-                # Crosses the antimeridian
-                longitude = longitude - 360 if longitude > 180 else longitude + 360
-
-            # Longitudes are bounded to [-180, 180)
-            if longitude == 180:
-                longitude = -180
+        if _bounded and not (-90 <= latitude <= 90 and -180 <= longitude < 180):
+            longitude, latitude = _bound(longitude, latitude)
 
         _set_slot(self, 'longitude', longitude)
         _set_slot(self, 'latitude', latitude)

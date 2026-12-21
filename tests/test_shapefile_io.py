@@ -15,7 +15,9 @@ import io
 import json
 import re
 import logging
+import os
 from pathlib import Path
+import subprocess
 import sys
 import warnings
 from zipfile import ZipFile
@@ -23,7 +25,9 @@ from zipfile import ZipFile
 import numpy as np
 import pytest
 
-from geostructures import Coordinate, FeatureCollection, GeoLineString, GeoPoint, GeoPolygon, Track
+from geostructures import (
+    Coordinate, FeatureCollection, GeoLineString, GeoPoint, GeoPolygon, MultiGeoPolygon, Track,
+)
 from geostructures import _shapefile_io
 from geostructures._shapely_io import LazyPoints
 from geostructures.coordinates import Coordinate as _Coordinate
@@ -36,6 +40,7 @@ pyproj = pytest.importorskip('pyproj')
 FILES = Path(__file__).parent / 'test_files' / 'shapefile'
 EXPECTED = json.loads((FILES / 'expected_read.json').read_text())
 KML_EXPECTED = json.loads((FILES / 'expected_kml.json').read_text())
+RIGHT_HAND_RULE = 'Polygon violates the right hand rule. Inverting coordinate order; this warning will not repeat.'
 
 # Archives main reads as WGS84 coordinates (a .prj naming another CRS is now projected)
 SAME_AS_MAIN = sorted(
@@ -187,8 +192,10 @@ def test_reads_the_shapes_main_reads(name, logged):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         fc = _read(name)
-    # Warnings given while reading, before any shape is asked for
-    assert logged() == expected['logged']
+    # Warnings given while reading, before any shape is asked for. Main warned
+    # that an Esri outer ring (clockwise) broke the right hand rule; it is now
+    # turned without a warning, to the same shape
+    assert logged() == [x for x in expected['logged'] if x != RIGHT_HAND_RULE]
     assert [[w.category.__name__, str(w.message)] for w in caught] == expected['warnings']
     assert [_serialise(x) for x in fc] == expected['shapes']
     assert isinstance(fc._shapes, LazyPoints) is (name in ALL_POINTS)
@@ -534,6 +541,58 @@ def test_a_prj_pyproj_cannot_read_is_read_as_wgs84(tag, polygon, tmp_path, logge
         ]
 
 
+def _square(x0, ccw=True, z=None, m=None):
+    ring = [(x0, 0.), (x0 + 4., 0.), (x0 + 4., 4.), (x0, 4.), (x0, 0.)]
+    ring = ring if ccw else ring[::-1]
+    return [Coordinate(*xy, z=z, m=m) for xy in ring]
+
+
+def _hole(x0, z=None, m=None):
+    return GeoPolygon([Coordinate(*xy, z=z, m=m) for xy in [
+        (x0 + 1., 1.), (x0 + 2., 1.), (x0 + 2., 2.), (x0 + 1., 2.), (x0 + 1., 1.)
+    ]])
+
+
+@pytest.mark.parametrize('zm', [{}, {'z': 5.}, {'m': 7.}, {'z': 5., 'm': 7.}], ids=['xy', 'z', 'm', 'zm'])
+def test_polygons_read_back_without_the_right_hand_rule_warning(zm, tmp_path, logged):
+    # Esri draws an outer ring clockwise, so every polygon read back warned
+    shapes = [
+        GeoPolygon(_square(0., **zm), properties={'n': 0}),
+        GeoPolygon(_square(10., **zm), holes=[_hole(10., **zm)], properties={'n': 1}),
+        MultiGeoPolygon([
+            GeoPolygon(_square(20., **zm)), GeoPolygon(_square(30., **zm), holes=[_hole(30., **zm)]),
+        ], properties={'n': 2}),
+    ]
+    fc = FeatureCollection(shapes)
+    path = tmp_path / 'p.zip'
+    with ZipFile(path, 'w') as z:
+        fc.to_shapefile(z)
+    logged_before = logged()
+    back = sorted(FeatureCollection.from_shapefile(path), key=lambda x: x.properties['n'])
+    assert [x.to_wkt() for x in back] == [x.to_wkt() for x in shapes]
+    assert logged() == logged_before
+    assert RIGHT_HAND_RULE not in logged()
+
+
+def test_an_outer_ring_drawn_counter_clockwise_reads_as_one_drawn_clockwise(tmp_path, logged):
+    """Another writer may not follow Esri's order; either way the shape is the same, with no warning"""
+    def archive(name, ccw):
+        shp, shx, dbf = io.BytesIO(), io.BytesIO(), io.BytesIO()
+        w = shapefile.Writer(shp=shp, shx=shx, dbf=dbf, shapeType=shapefile.POLYGON)
+        w.field('a', 'N', 5, 0)
+        w.poly([[x.to_float() for x in _square(0., ccw=ccw)]])
+        w.record(1)
+        w.close()
+        with ZipFile(tmp_path / name, 'w') as z:
+            for ext, data in (('shp', shp), ('shx', shx), ('dbf', dbf)):
+                z.writestr(f'p.{ext}', data.getvalue())
+        return FeatureCollection.from_shapefile(tmp_path / name)
+
+    clockwise, counter = archive('cw.zip', False), archive('ccw.zip', True)
+    assert list(clockwise) == list(counter) == [GeoPolygon(_square(0.), properties={'a': 1})]
+    assert RIGHT_HAND_RULE not in logged()
+
+
 # ---------------------------------------------------------------- writing
 
 
@@ -829,6 +888,57 @@ def test_a_column_of_nan_only_is_a_float_field_of_nulls(tmp_path):
 
 def test_conflicting_types_still_warn(logged):
     _written(_collections('points', {'v': [True, 'a']}))
+    assert CONFLICTING in logged()
+
+
+def test_fields_are_written_in_the_order_their_names_first_appear():
+    # The order came from a set of (name, type) pairs, so changed from one process to another
+    shapes = [
+        GeoPoint(Coordinate(1., 1.), properties={'zeta': 1, 'alpha': 'a'}),
+        GeoPoint(Coordinate(2., 2.), properties={'mid': 2.5, 'alpha': 'b', 'beta': True}),
+        GeoPoint(Coordinate(3., 3.), properties={'zeta': 3, 'omega': None}),
+    ]
+    for holder in ('points', 'polars'):
+        fc = FeatureCollection(shapes)
+        if holder == 'polars':
+            pytest.importorskip('polars')
+            fc = fc.as_frame('polars')
+        for kwargs in ({}, {'include_properties': ['omega', 'mid', 'zeta']}):
+            written = _written(fc, **kwargs)
+            fields = shapefile.Reader(dbf=io.BytesIO(written['points_xy.dbf'])).fields[1:]
+            expected = ['zeta', 'alpha', 'mid', 'beta', 'omega'] if not kwargs else ['zeta', 'mid', 'omega']
+            assert [x[0] for x in fields] == [*expected, 'ID'], (holder, kwargs)
+
+
+def test_the_field_order_is_the_same_in_every_process(tmp_path):
+    script = tmp_path / 'fields.py'
+    script.write_text(
+        'import io, sys, zipfile\n'
+        'import shapefile\n'
+        'from geostructures import Coordinate, FeatureCollection, GeoPoint\n'
+        "props = {f'f{i}': [i, str(i), i + 0.5, True][i % 4] for i in range(12)}\n"
+        'buffer = io.BytesIO()\n'
+        "with zipfile.ZipFile(buffer, 'w') as z:\n"
+        '    FeatureCollection([GeoPoint(Coordinate(1., 1.), properties=props)]).to_shapefile(z)\n'
+        "with zipfile.ZipFile(buffer) as z:\n"
+        "    dbf = z.read('points_xy.dbf')\n"
+        "print([x[:2] for x in shapefile.Reader(dbf=io.BytesIO(dbf)).fields[1:]])\n"
+    )
+    outputs = set()
+    for seed in ('0', '1', '2', '3'):
+        run = subprocess.run(
+            [sys.executable, str(script)], capture_output=True, text=True, check=True,
+            env={**os.environ, 'PYTHONHASHSEED': seed},
+        )
+        outputs.add(run.stdout)
+    assert len(outputs) == 1
+    assert outputs.pop().startswith("[['f0', 'N'], ['f1', 'C'], ['f2', 'N'], ['f3', 'L'], ['f4', 'N']")
+
+
+def test_a_field_of_values_of_mixed_types_is_text(tmp_path, logged):
+    # Its type came from whichever pair a set gave last: an int field could not hold the text
+    back = _read_back(_collections('points', {'v': [1, 'a', None, 2.5]}), tmp_path)
+    assert [x['v'] for x in back] == ['1', 'a', '', '2.5']  # a text field reads None back as ''
     assert CONFLICTING in logged()
 
 
