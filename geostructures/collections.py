@@ -98,11 +98,20 @@ class CollectionBase:
     quickly - are cached, and discarded whenever the collection is modified;
     the filtering arrays are rebuilt from values cached on each shape.
 
-    Collections read from shapely geometries (from_shapely, from_geopandas)
-    or from Polars longitude and latitude columns (from_polars) create each
-    shape only when it is first accessed. Indexing, iterating, filtering and
-    exporting create only the shapes they need; accessing `geoshapes`, or
-    modifying the collection, creates them all.
+    Collections read by from_geojson, from_shapefile, from_geopandas,
+    from_shapely, from_ragged_array, from_polars and from_pandas create each
+    shape only when it is first accessed (for the first two, when every
+    feature is a point). What holds the data afterwards:
+
+        from_geojson, from_shapefile   the light table (or as_frame's tool)
+        from_fastkml_folder            the shapes, as FeatureCollection(shapes)
+        from_geopandas, from_pandas    a pandas DataFrame (points)
+        from_polars                    the Polars DataFrame or LazyFrame
+        from_shapely, from_ragged_array  no data; points as arrays
+
+    as_frame moves the data between the light table, Polars and pandas.
+    Indexing, iterating, filtering and exporting create only the shapes they
+    need; accessing `geoshapes`, or modifying the collection, creates them all.
 
     A collection built from a list of shapes keeps that list, and builds a
     table of their properties, times and points the first time to_polars,
@@ -1051,8 +1060,10 @@ class CollectionBase:
         every other field becomes a property.
 
         An archive whose layers hold only points (Point, PointZ or PointM)
-        is read without building a shape: each point is built when first
-        asked for. Any other archive is read shape by shape.
+        is read without building a shape: the points and times go into the
+        collection's point and time stores and every other field into its
+        light table (or the frame as_frame names), and each point is built
+        when first asked for. Any other archive is read shape by shape.
 
         A layer's .prj is read, and coordinates in any CRS other than WGS84
         are projected to WGS84 (reading a non-WGS84 .prj needs pyproj).
@@ -1148,6 +1159,18 @@ class CollectionBase:
         ).any())
 
     def to_fastkml_folder(self, folder_name: str):
+        """
+        Convert the collection to a fastkml Folder of one Placemark per shape,
+        with each shape's properties as its ExtendedData. Takes no crs: KML
+        is WGS84 by definition.
+
+        Args:
+            folder_name:
+                The name of the folder
+
+        Returns:
+            fastkml.Folder
+        """
         import_optional('fastkml')
         from fastkml import Folder
 
@@ -1157,6 +1180,26 @@ class CollectionBase:
         )
 
     def to_geojson(self, properties: Optional[Dict] = None, **kwargs):
+        """
+        Convert the collection to a GeoJSON FeatureCollection (a dict), one
+        Feature per shape, each with its shape's properties and times. A
+        collection of points held as arrays (as every from_ reader but
+        from_fastkml_folder holds a source of only points, and as
+        as_frame('polars') and as_frame('pandas') hold them) is written from
+        them without building a shape; the output is the same.
+        Takes no crs: GeoJSON is WGS84 by definition (RFC 7946).
+
+        Args:
+            properties: (Optional)
+                Properties to add to every Feature
+
+            kwargs:
+                Passed to each shape's to_geojson; 'id' defaults to the
+                shape's position
+
+        Returns:
+            dict
+        """
         shapes = self._shapes
         if isinstance(shapes, LazyPoints):
             # Points held in the stores write from them, building no shape
