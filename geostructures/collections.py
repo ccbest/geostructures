@@ -41,6 +41,7 @@ from geostructures._geopandas_io import data_to_geopandas, points_from_geopandas
 from geostructures._pandas_io import shapes_from_pandas, table_to_pandas
 from geostructures._polars_io import collection_to_html, shapes_from_polars, table_to_polars
 from geostructures._shapely_io import LazyPoints, LazyShapes, as_geometry_array, shapes_to_shapely
+from geostructures._stored_shapes import LazyStored
 from geostructures.geodesic import distance_meters
 from geostructures.structures import GeoPoint, GeoPolygon
 from geostructures.time import TimeInterval, _endpoint, _TimeColumns
@@ -422,6 +423,8 @@ class CollectionBase:
         if isinstance(shapes, LazyPoints):
             # Shapely points built from the store carry no M; the store says
             return list(range(len(shapes))) if shapes.points.has_m else []
+        if isinstance(shapes, LazyStored):
+            return np.flatnonzero(shapes.geometry.has_m()).tolist()
 
         import_optional('shapely')
         import shapely
