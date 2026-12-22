@@ -289,7 +289,8 @@ to [Semantic Versioning](https://semver.org/).
   Reading a `.prj` in another CRS needs the `proj` extra; without it, the
   coordinates are read as WGS84, as before, with a one-time warning. A
   `.prj` that cannot be read (not WKT, say) is also read as WGS84 with a
-  warning naming the layer, and an empty `.prj` counts as none.
+  warning naming the layer, and an empty `.prj` counts as none. In both cases
+  a `crs` you pass is used in place of WGS84.
 - **`from_geojson()` follows a file's own `crs` member.** A file with the
   2008 GeoJSON `"crs": {"type": "name", "properties": {"name": ...}}` member
   naming a CRS other than WGS84 was read as if it were WGS84; its coordinates
@@ -425,10 +426,10 @@ to [Semantic Versioning](https://semver.org/).
   `as_frame` holds the data read in `'light'` (the default: geostructures' own
   table for a shapefile of points, the shapes for anything else), `'polars'`
   or `'pandas'`, as `as_frame()` does; frames hold points only for now.
-  `from_shapefile`'s `crs` names the CRS of a layer that has no `.prj` (a
-  layer's own `.prj` wins). `to_shapefile`'s `crs` projects the coordinates
-  and writes that CRS's `.prj` as Esri WKT, which GDAL and pyproj both read
-  back; without it the output is unchanged.
+  `from_shapefile`'s `crs` names the CRS of a layer whose `.prj` is missing
+  or can't be read (one that can be read wins). `to_shapefile`'s `crs`
+  projects the coordinates and writes that CRS's `.prj` as Esri WKT, which
+  GDAL and pyproj both read back; without it the output is unchanged.
 - **`from_geojson()` takes `as_frame` and `crs`**, two new last keywords.
   `as_frame='polars'` or `'pandas'` gives a collection holding its data in
   that tool's frame, ready for frame calls

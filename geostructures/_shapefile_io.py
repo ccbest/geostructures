@@ -101,18 +101,21 @@ def _shapefile():
 # ------------------------------------------------------------------ the .prj
 
 
-def _prj_crs(prj: str, layer: str) -> Optional[Any]:
+def _prj_crs(prj: str, layer: str, crs: Optional[str]) -> Optional[Any]:
     """
     The CRS a .prj's text names, or None where it is WGS84. The common WGS84
-    texts are recognised without pyproj; any other is read by pyproj. A .prj
-    pyproj cannot read, or any other where pyproj is not installed, is taken
-    as WGS84 (as before .prj files were read), with a one-time warning
+    texts are recognised without pyproj; any other is read by pyproj. Where
+    pyproj cannot read it, the layer is in crs (the caller's), with a one-time
+    warning; so too where pyproj is not installed, but any crs other than
+    WGS84 then raises ImportError. Without crs, both are taken as WGS84 (as
+    before .prj files were read)
     """
     if ''.join(prj.split()) in _WGS84_PRJ:
         return None
     try:
         import_optional('pyproj')
     except ImportError:
+        is_wgs84(crs)  # Raises ImportError for any crs but WGS84, which needs pyproj too
         warn_once(
             'A shapefile .prj could not be checked because pyproj is not installed; '
             'its coordinates are read as WGS84 longitude and latitude. Install '
@@ -123,21 +126,22 @@ def _prj_crs(prj: str, layer: str) -> Optional[Any]:
     from pyproj.exceptions import CRSError  # pylint: disable=import-outside-toplevel
 
     try:
-        crs = CRS.from_wkt(prj)
+        read = CRS.from_wkt(prj)
     except CRSError:
+        taken = 'as WGS84 longitude and latitude' if is_wgs84(crs) else f'in the crs given, {crs!r}'
         warn_once(
             f'The .prj of shapefile layer {layer!r} could not be read; its coordinates '
-            'are read as WGS84 longitude and latitude. (this warning will not repeat)'
+            f'are read {taken}. (this warning will not repeat)'
         )
-        return None
-    return None if is_wgs84(crs) else crs  # type: ignore[arg-type]
+        return None if is_wgs84(crs) else crs
+    return None if is_wgs84(read) else read  # type: ignore[arg-type]
 
 
 def _layer_crs(archive: ZipFile, names: Sequence[str], file_name: str, crs: Optional[str]) -> Optional[Any]:
     """
     The CRS a layer's coordinates are in, or None for WGS84: its .prj's where
-    the archive has one for it (an empty one counts as none), else crs (the
-    caller's, for an archive without)
+    the archive has one for it that can be read (an empty one counts as none),
+    else crs (the caller's)
     """
     stem = os.path.splitext(file_name)[0]
     for ext in ('.prj', '.PRJ'):
@@ -148,7 +152,7 @@ def _layer_crs(archive: ZipFile, names: Sequence[str], file_name: str, crs: Opti
             except UnicodeDecodeError:
                 text = data.decode('latin-1')
             if text.strip():
-                return _prj_crs(text, file_name)
+                return _prj_crs(text, file_name, crs)
     return None if is_wgs84(crs) else crs
 
 

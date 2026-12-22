@@ -541,6 +541,30 @@ def test_a_prj_pyproj_cannot_read_is_read_as_wgs84(tag, polygon, tmp_path, logge
         ]
 
 
+@pytest.mark.parametrize('polygon', [False, True], ids=['points', 'polygon'])
+@pytest.mark.parametrize('tag', ['broken', 'latin1'])
+def test_crs_where_a_prj_cannot_be_read(tag, polygon, tmp_path, logged):
+    unreadable = _qa_archive(tmp_path / 'a.zip', QA_PRJS[tag], polygon)
+    missing = _qa_archive(tmp_path / 'b.zip', None, polygon)
+    fc = FeatureCollection.from_shapefile(unreadable, crs='EPSG:3857')
+    assert list(fc) == list(FeatureCollection.from_shapefile(missing, crs='EPSG:3857'))
+    assert list(fc) != list(FeatureCollection.from_shapefile(missing))
+    assert [x for x in logged() if 'right hand rule' not in x] == [
+        "The .prj of shapefile layer 'p.shp' could not be read; its coordinates "
+        "are read in the crs given, 'EPSG:3857'. (this warning will not repeat)"
+    ]
+
+
+def test_crs_where_a_prj_cannot_be_checked_without_pyproj(monkeypatch, logged):
+    monkeypatch.setitem(sys.modules, 'pyproj', None)
+    name = 'prj_epsg32633_wkt1_esri'
+    with pytest.raises(ImportError, match='pyproj'):
+        _read(name, crs='EPSG:32633')
+    assert logged() == []
+    assert [_serialise(x) for x in _read(name, crs='EPSG:4326')] == EXPECTED[name]['shapes']
+    assert len(logged()) == 1
+
+
 def _square(x0, ccw=True, z=None, m=None):
     ring = [(x0, 0.), (x0 + 4., 0.), (x0 + 4., 4.), (x0, 4.), (x0, 0.)]
     ring = ring if ccw else ring[::-1]
