@@ -1113,8 +1113,9 @@ class CollectionBase:
                 as_frame(...) does
 
             crs: (Optional)
-                The CRS of a layer that has no .prj, e.g. 'EPSG:32633';
-                by default WGS84. A layer's own .prj wins over it.
+                The CRS of a layer whose .prj is missing or can't be read,
+                e.g. 'EPSG:32633'; by default WGS84. A .prj that can be read
+                wins over it.
 
         Returns:
             A collection of this class
