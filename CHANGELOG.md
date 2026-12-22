@@ -285,12 +285,21 @@ to [Semantic Versioning](https://semver.org/).
   point at lon 14, lat 45 stored in EPSG:32633 came back as lon -15.30,
   lat -43.23. A layer whose `.prj` names another CRS is now projected to
   WGS84 as it is read, as `from_geopandas()` does. A layer with a WGS84
-  `.prj`, or with none, is read exactly as before and does not need pyproj.
+  `.prj`, or with none, is read as before (but see the next entry) and does
+  not need pyproj.
   Reading a `.prj` in another CRS needs the `proj` extra; without it, the
   coordinates are read as WGS84, as before, with a one-time warning. A
   `.prj` that cannot be read (not WKT, say) is also read as WGS84 with a
   warning naming the layer, and an empty `.prj` counts as none. In both cases
   a `crs` you pass is used in place of WGS84.
+- **`from_shapefile()` raises `ValueError` where a layer's CRS is not known
+  and its values cannot be degrees.** With no `.prj`, or one that cannot be
+  read or checked, and no `crs` given, a latitude beyond ±90 or a longitude
+  beyond ±360 was wrapped into a valid-looking place: a UTM point at lon 14,
+  lat 45 came back in the South Atlantic. The error names the layer and
+  record. Pass `crs` to say what the values are in; `crs='EPSG:4326'` reads
+  them as before. Projected values small enough to be degrees are still read
+  as WGS84.
 - **`from_geojson()` follows a file's own `crs` member.** A file with the
   2008 GeoJSON `"crs": {"type": "name", "properties": {"name": ...}}` member
   naming a CRS other than WGS84 was read as if it were WGS84; its coordinates

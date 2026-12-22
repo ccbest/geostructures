@@ -191,7 +191,8 @@ def test_reads_the_shapes_main_reads(name, logged):
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
-        fc = _read(name)
+        # Projected values with no .prj are read as degrees only where crs says so
+        fc = _read(name, crs='EPSG:4326') if name == 'utm_no_prj' else _read(name)
     # Warnings given while reading, before any shape is asked for. Main warned
     # that an Esri outer ring (clockwise) broke the right hand rule; it is now
     # turned without a warning, to the same shape
@@ -461,10 +462,13 @@ def test_wgs84_needs_no_pyproj(monkeypatch):
         _written(fc, crs='EPSG:4326')
 
 
-def test_a_prj_in_another_crs_without_pyproj_is_read_as_before(monkeypatch, logged):
+def test_a_prj_in_another_crs_without_pyproj_is_read_as_wgs84(monkeypatch, logged):
     monkeypatch.setitem(sys.modules, 'pyproj', None)
-    for name in ('prj_epsg32633_wkt1_esri', 'prj_epsg3857_wkt1_gdal'):
+    for name in ('prj_epsg4269_wkt1_esri', 'prj_epsg4269_wkt1_gdal'):
         assert [_serialise(x) for x in _read(name)] == EXPECTED[name]['shapes']
+    for name in ('prj_epsg32633_wkt1_esri', 'prj_epsg3857_wkt1_gdal'):
+        with pytest.raises(ValueError, match='cannot be a longitude and latitude'):
+            _read(name)
     assert logged() == [
         'A shapefile .prj could not be checked because pyproj is not installed; '
         'its coordinates are read as WGS84 longitude and latitude. Install '
@@ -502,15 +506,16 @@ QA_PRJS = {
 }
 
 
-def _qa_archive(path, prj, polygon):
+def _qa_archive(path, prj, polygon, points=((10.5, 20.25), (-73.9, 40.7), (0.0, 0.0), (179.9, -89.9))):
     shp, shx, dbf = io.BytesIO(), io.BytesIO(), io.BytesIO()
     w = shapefile.Writer(shp=shp, shx=shx, dbf=dbf, shapeType=shapefile.POLYGON if polygon else shapefile.POINT)
     w.field('a', 'N', 5, 0)
     if polygon:
-        w.poly([[(0, 0), (0, 1), (1, 1), (0, 0)]])
-        w.record(1)
+        for i, (x, y) in enumerate(points if polygon == 'each' else [(0, 0)]):
+            w.poly([[(x, y), (x, y + 1), (x + 1, y + 1), (x, y)]])
+            w.record(i + 1)
     else:
-        for i, p in enumerate([(10.5, 20.25), (-73.9, 40.7), (0.0, 0.0), (179.9, -89.9)]):
+        for i, p in enumerate(points):
             w.point(*p)
             w.record(i)
     w.close()
@@ -563,6 +568,28 @@ def test_crs_where_a_prj_cannot_be_checked_without_pyproj(monkeypatch, logged):
     assert logged() == []
     assert [_serialise(x) for x in _read(name, crs='EPSG:4326')] == EXPECTED[name]['shapes']
     assert len(logged()) == 1
+
+
+UNKNOWN_CRS = {'missing': None, 'empty': '', 'broken': 'this is not WKT'}
+
+
+@pytest.mark.parametrize('polygon', [False, 'each'], ids=['points', 'polygons'])
+@pytest.mark.parametrize('tag', sorted(UNKNOWN_CRS))
+@pytest.mark.parametrize('bad', [(421185., 4983437.), (0., 91.), (0., -92.5), (360.5, 0.), (-361., 0.)])
+def test_values_that_cannot_be_degrees_in_an_unknown_crs(bad, tag, polygon, tmp_path):
+    path = _qa_archive(tmp_path / 'a.zip', UNKNOWN_CRS[tag], polygon, [(1., 2.), bad, (3., 4.)])
+    with pytest.raises(ValueError, match=r"layer 'p\.shp', record 1: .* Pass crs"):
+        FeatureCollection.from_shapefile(path)
+    # Said to be WGS84, by crs or by the .prj, the values are wrapped as ever
+    said = FeatureCollection.from_shapefile(path, crs='EPSG:4326')
+    named = _qa_archive(tmp_path / 'b.zip', ESRI_WGS84, polygon, [(1., 2.), bad, (3., 4.)])
+    assert list(said) == list(FeatureCollection.from_shapefile(named))
+
+
+def test_values_that_may_be_degrees_in_an_unknown_crs(tmp_path):
+    points = [(360., 90.), (-360., -90.), (200., 0.), (0., 90.00000000000001)]
+    fc = FeatureCollection.from_shapefile(_qa_archive(tmp_path / 'a.zip', None, False, points))
+    assert list(fc) == [GeoPoint(Coordinate(*p), properties={'a': i}) for i, p in enumerate(points)]
 
 
 def _square(x0, ccw=True, z=None, m=None):
