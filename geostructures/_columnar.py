@@ -27,6 +27,7 @@ from geostructures.structures import (
     GeoBox, GeoCircle, GeoEllipse, GeoLineString, GeoPoint, GeoPolygon, GeoRing
 )
 from geostructures._shapely_io import LazyPoints, LazyShapes
+from geostructures._stored_shapes import LazyStored
 from geostructures.time import TimeInterval, _endpoint, _TimeColumns
 
 
@@ -416,6 +417,12 @@ class ShapeColumns:
     @cached_property
     def envelopes(self) -> np.ndarray:
         """(N, 4) array of shape envelopes; see shape_envelope"""
+        if isinstance(self._shapes, LazyStored):
+            # Worked out in the stores, without creating shapes
+            return self._shapes.geometry.envelopes() + np.array(
+                [-_ENVELOPE_PAD, -_ENVELOPE_PAD, _ENVELOPE_PAD, _ENVELOPE_PAD]
+            )
+
         # Points (usually the bulk of a large collection) come straight from
         # their coordinates; everything else goes through shape_envelope
         is_point, lons, lats = self._points
@@ -432,8 +439,15 @@ class ShapeColumns:
         """
         The (min_lon, min_lat, max_lon, max_lat) covering every shape's bounds,
         as combining each shape.bounds would give. Points come from their
-        coordinate arrays; only other shapes are visited.
+        coordinate arrays, and shapes held in stores from those; only other
+        shapes are visited.
         """
+        if isinstance(self._shapes, LazyStored) and len(self._shapes):
+            stored = self._shapes.geometry.bounds()
+            min_lon, min_lat = stored[:, :2].min(axis=0).tolist()
+            max_lon, max_lat = stored[:, 2:].max(axis=0).tolist()
+            return min_lon, min_lat, max_lon, max_lat
+
         is_point, lons, lats = self._points
         all_bounds = [self._shapes[i].bounds for i in np.flatnonzero(~is_point).tolist()]
         if is_point.any():
@@ -532,7 +546,7 @@ class ShapeColumns:
         new = ShapeColumns(shapes)
         if 'envelopes' in self.__dict__:
             new.__dict__['envelopes'] = self.envelopes[idx]
-        if isinstance(shapes, LazyPoints):
+        if isinstance(shapes, (LazyPoints, LazyStored)):
             # Its own stores already hold these rows' times and coordinates,
             # and are read without a copy; taking them again would duplicate them
             return new
