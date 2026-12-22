@@ -494,6 +494,25 @@ def test_a_whole_row_is_written_to_the_data_alone(strict):
     assert col[7].properties['name'] == 'z'
 
 
+@pytest.mark.parametrize('indexer', ('loc', 'iloc'))
+def test_a_write_through_an_indexer_runs_once(indexer, strict):
+    """A key that is a function of the frame picks its rows from the values before the write"""
+    bare = _frame().reset_index(drop=True)
+    col = _read(bare)
+    asked = []
+
+    def _slowest(frame):
+        asked.append(len(frame))
+        return (frame['speed'] == frame['speed'].min()).to_numpy()
+
+    # The points are lent after the data, so a column's position is each frame's own
+    getattr(col, indexer)[_slowest, 'speed' if indexer == 'loc' else list(col.columns).index('speed')] = 99.0
+    assert asked == [len(bare)]
+    bare.loc[_slowest, 'speed'] = 99.0
+    assert [x.properties['speed'] for x in col] == bare['speed'].tolist()
+    assert _lons(col) == bare['lon'].tolist()
+
+
 def test_calls_that_name_the_row_numbers_fail_as_on_the_bare_frame(fcol):
     """'__row' is not there for query, eval and drop; set_axis counts the data and lent columns"""
     for call, error in (
