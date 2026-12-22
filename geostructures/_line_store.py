@@ -110,6 +110,19 @@ def _arrays_match_floats() -> bool:
     )
 
 
+def _rows_of(offsets: np.ndarray, idx: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    The positions of everything in the groups offsets marks that idx selects
+    (whole positions, none negative), group after group, and the offsets
+    marking those groups
+    """
+    starts = offsets[idx]
+    lengths = offsets[idx + 1] - starts
+    new = np.zeros(len(idx) + 1, dtype=np.int64)
+    np.cumsum(lengths, out=new[1:])
+    return np.repeat(starts - new[:-1], lengths) + np.arange(new[-1]), new
+
+
 def _unpickled(coords: np.ndarray, offsets: np.ndarray, layout: str) -> 'LineStore':
     """A store made again from its pickled arrays, which nothing else holds"""
     coords.flags.writeable = offsets.flags.writeable = False
@@ -210,6 +223,18 @@ class LineStore:
             self._layout,
         )
 
+    def crossing(self) -> np.ndarray:
+        """The positions of the lines that cross the antimeridian (see ensure_edge_bounds)"""
+        bounds = self.bounds()
+        # No edge is longer than its line is wide (a rounded difference
+        # never exceeds the rounded width), so few lines need a look
+        wide = np.flatnonzero(bounds[:, 2] - bounds[:, 0] > 180)
+        if len(wide) == 0:
+            return wide
+        work_out = _crossing_by_array if _arrays_match_floats() else _crossing_by_floats
+        lines = self.take(wide)
+        return wide[work_out(lines.coords, lines.offsets)]
+
     def envelopes(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
         """
         The envelope of each line, or of the lines at positions, as an (n, 4)
@@ -221,14 +246,8 @@ class LineStore:
             if self._few(positions):
                 return self.take(positions).envelopes()  # type: ignore[arg-type]
             envelopes = self.bounds().copy()
-            # No edge is longer than its line is wide (a rounded difference
-            # never exceeds the rounded width), so few lines need a look
-            wide = np.flatnonzero(envelopes[:, 2] - envelopes[:, 0] > 180)
-            if len(wide):
-                crossing = _crossing_by_array if _arrays_match_floats() else _crossing_by_floats
-                lines = self.take(wide)
-                wide = wide[crossing(lines.coords, lines.offsets)]
-                envelopes[wide, 0], envelopes[wide, 2] = -np.inf, np.inf
+            crossing = self.crossing()
+            envelopes[crossing, 0], envelopes[crossing, 2] = -np.inf, np.inf
             self._envelopes = _read_only(envelopes)
         return self._envelopes if positions is None else self._envelopes[positions]
 
@@ -273,9 +292,11 @@ class LineStore:
     def geometries(self) -> np.ndarray:
         """Every line as a Shapely LineString, each its GeoLineString.to_shapely() (which has no M)"""
         shapely = _shapely()
-        return shapely.from_ragged_array(
-            shapely.GeometryType.LINESTRING, position_view(self._coords, self._layout), (self._offsets,)
-        )
+        return shapely.from_ragged_array(shapely.GeometryType.LINESTRING, *self.ragged())
+
+    def ragged(self) -> Tuple[np.ndarray, Tuple[np.ndarray, ...]]:
+        """The lines' positions (never M) and offsets, as ragged arrays have them: this store's own"""
+        return position_view(self._coords, self._layout), (self._offsets,)
 
     def shape(
         self, i: int, dt: Optional[GEOTIME_TYPE] = None, properties: Optional[Dict] = None
@@ -290,12 +311,7 @@ class LineStore:
         The lines idx selects (positions, which may repeat or be negative), in
         a store holding a copy of their vertices alone
         """
-        idx = np.arange(len(self))[idx]
-        starts = self._offsets[idx]
-        lengths = self._offsets[idx + 1] - starts
-        offsets = np.zeros(len(idx) + 1, dtype=np.int64)
-        np.cumsum(lengths, out=offsets[1:])
-        rows = np.repeat(starts - offsets[:-1], lengths) + np.arange(offsets[-1])
+        rows, offsets = _rows_of(self._offsets, np.arange(len(self))[idx])
         coords = self._coords[rows]
         # Not only the store's views of them, so no view can be made writable
         coords.flags.writeable = offsets.flags.writeable = False

@@ -1,10 +1,10 @@
 """
-Ragged arrays of lines straight into the line store, and out of it, without
-Shapely (see CollectionBase.from_ragged_array and to_ragged_array). Every
-other geometry type goes through Shapely.
+Ragged arrays of lines and polygons straight into their stores, and out of
+them, without Shapely (see CollectionBase.from_ragged_array and
+to_ragged_array). Every other geometry type goes through Shapely.
 """
 
-__all__ = ['LINESTRING', 'lines_from_ragged', 'lines_to_ragged']
+__all__ = ['lines_from_ragged', 'polygons_from_ragged', 'stored_from_ragged', 'stored_to_ragged']
 
 from enum import IntEnum
 from typing import Any, Optional, Tuple
@@ -14,32 +14,59 @@ import numpy as np
 from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._line_store import LineStore
 from geostructures._point_store import _read_only
+from geostructures._polygon_store import PolygonStore
 from geostructures._stored_shapes import LazyStored, StoredGeometry
+from geostructures.structures import GeoLineString, GeoPolygon
 from geostructures.utils.conditional_imports import import_optional
-
-# shapely.GeometryType.LINESTRING, which equals it
-LINESTRING = 1
 
 
 class _GeometryType(IntEnum):
-    """What to_ragged_array names the geometry type with where Shapely is not installed"""
+    """
+    What to_ragged_array names the geometry type with where Shapely is not
+    installed; each equals shapely.GeometryType's
+    """
 
-    LINESTRING = LINESTRING
+    LINESTRING = 1
+    POLYGON = 3
 
 
-def _geometry_type() -> Any:
-    """shapely.GeometryType.LINESTRING, or its stand-in"""
+# What a store's shapes are as ragged arrays
+_TYPES = {GeoLineString: _GeometryType.LINESTRING, GeoPolygon: _GeometryType.POLYGON}
+
+
+def _geometry_type(kind: _GeometryType) -> Any:
+    """shapely.GeometryType's member for kind, or its stand-in"""
     try:
-        return import_optional('shapely').GeometryType.LINESTRING
+        return import_optional('shapely').GeometryType(int(kind))
     except ImportError:
-        return _GeometryType.LINESTRING
+        return kind
+
+
+def _coordinates(coords: Any) -> np.ndarray:
+    """The coordinates of a ragged array as float64, their shape checked"""
+    coords = np.asarray(coords, dtype=np.float64)
+    if coords.ndim != 2 or coords.shape[1] not in (2, 3):
+        raise ValueError('Coordinates must be an (N, 2) or (N, 3) array')
+    return coords
+
+
+def _has_nan_z(coords: np.ndarray) -> bool:
+    """Whether a Z value is NaN, which a store cannot hold exactly"""
+    return coords.shape[1] == 3 and len(coords) > 0 and bool(np.isnan(coords[:, 2].min()))
+
+
+def _to_wgs84(coords: np.ndarray, crs: Optional[str]) -> np.ndarray:
+    """The coordinates projected from crs, in an array of their own"""
+    out = np.column_stack([*project_xy(coords[:, 0], coords[:, 1], crs, WGS84), *coords[:, 2:].T])
+    out.flags.writeable = False
+    return out
 
 
 def _held(array: np.ndarray) -> np.ndarray:
     """
     array where nothing can write to its memory through numpy (it, and any
     array it is a view of, is read-only); otherwise a read-only copy, so a
-    later write by the caller does not reach the lines
+    later write by the caller does not reach the shapes
     """
     owner: Any = array
     while isinstance(owner, np.ndarray):
@@ -49,6 +76,11 @@ def _held(array: np.ndarray) -> np.ndarray:
             return array
         owner = owner.base
     return array
+
+
+def _layout(coords: np.ndarray) -> str:
+    """The layout of a ragged array's coordinates"""
+    return 'xyz' if coords.shape[1] == 3 else 'xy'
 
 
 def _line_offsets(offsets: Any, n: int) -> np.ndarray:
@@ -69,6 +101,38 @@ def _line_offsets(offsets: Any, n: int) -> np.ndarray:
     if (lengths == 1).any():
         raise ValueError('A line must have at least two vertices')
     return array
+
+
+def _polygon_offsets(offsets: Any, n: int) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    The two offset arrays of a ragged array of polygons with n vertices,
+    checked: the rings', of only those the polygons have, and the polygons'
+    into those. (As Shapely reads them, rings and vertices may be left over
+    before the first and after the last)
+    """
+    if offsets is None or len(offsets) != 2:
+        raise ValueError("'offsets' must hold two arrays of offsets for polygons: the rings', then the polygons'")
+    arrays = [np.asarray(x) for x in offsets]
+    if any(x.ndim != 1 or x.dtype.kind not in 'iu' or len(x) == 0 for x in arrays):
+        raise ValueError('Offsets must be one-dimensional arrays of integers, one more than the rings or polygons')
+    rings, polygons = (x.astype(np.int64, copy=False) for x in arrays)
+    if polygons[0] < 0 or polygons[-1] >= len(rings):
+        raise ValueError(f"The polygons' offsets must stay within the number of rings ({len(rings) - 1})")
+    counts = np.diff(polygons)
+    if (counts < 0).any():
+        raise ValueError('Offsets must not decrease')
+    first = int(polygons[0])
+    rings = rings[first:int(polygons[-1]) + 1]
+    if rings[0] < 0 or rings[-1] > n:
+        raise ValueError(f"The rings' offsets must stay within the number of coordinates ({n})")
+    lengths = np.diff(rings)
+    if (lengths < 0).any():
+        raise ValueError('Offsets must not decrease')
+    if (counts == 0).any() or (lengths == 0).any():
+        raise ValueError('Empty geometries cannot be converted to shapes')
+    if (lengths < 3).any():
+        raise ValueError("A polygon's ring must have at least three vertices")
+    return rings, polygons - first if first else polygons
 
 
 def _not_finite(coords: np.ndarray, first: int) -> str:
@@ -109,27 +173,18 @@ def lines_from_ragged(coords: Any, offsets: Any, crs: Optional[str] = None) -> O
             or latitude
     """
     wgs84 = is_wgs84(crs)
-    coords = np.asarray(coords, dtype=np.float64)
-    if coords.ndim != 2 or coords.shape[1] not in (2, 3):
-        raise ValueError('Coordinates must be an (N, 2) or (N, 3) array')
+    coords = _coordinates(coords)
     offsets = _line_offsets(offsets, len(coords))
     first = int(offsets[0])
     coords = coords[first:]
     if first:
         offsets = offsets - first
 
-    has_z = coords.shape[1] == 3
-    if has_z and len(coords) and np.isnan(coords[:, 2].min()):
+    if _has_nan_z(coords):
         return None
-    if wgs84:
-        coords = _held(coords)
-    else:
-        coords = np.column_stack([
-            *project_xy(coords[:, 0], coords[:, 1], crs, WGS84), *([coords[:, 2]] if has_z else [])
-        ])
-        coords.flags.writeable = False
+    coords = _held(coords) if wgs84 else _to_wgs84(coords, crs)
     try:
-        store = LineStore.from_arrays(coords, _held(offsets), 'xyz' if has_z else 'xy')
+        store = LineStore.from_arrays(coords, _held(offsets), _layout(coords))
     except ValueError:
         # Everything else a store refuses is ruled out above. The value is
         # looked for only now, so good input is not read twice
@@ -137,25 +192,83 @@ def lines_from_ragged(coords: Any, offsets: Any, crs: Optional[str] = None) -> O
     return LazyStored(StoredGeometry((store,)))
 
 
-def lines_to_ragged(
-    shapes: Any, include_z: Optional[bool] = None, crs: Optional[str] = None
-) -> Optional[Tuple[Any, np.ndarray, Tuple[np.ndarray]]]:
+def polygons_from_ragged(coords: Any, offsets: Any, crs: Optional[str] = None) -> Optional[LazyStored]:
     """
-    What shapely.to_ragged_array gives for the lines of a collection (its
-    _shapes), read from their stores: only the collection's own lines, in
-    order. None where they cannot be read from there: shapes not held in
-    stores, no lines, or a line changed in place.
+    The polygons of a ragged array, held in a polygon store, as
+    lines_from_ragged holds lines. Open rings are closed and clockwise ones,
+    holes among them, reversed (see PolygonStore.from_arrays).
 
-    The coordinates are read-only, and cannot be made writable: those of a collection holding exactly its
-    store's lines are the store's own.
+    Args:
+        coords:
+            An (n, 2) or (n, 3) array of every ring's vertices
+
+        offsets:
+            A sequence of two arrays: where each ring starts in coords, and
+            the last one's end; and which ring each polygon starts with, and
+            the last one's end. A polygon's first ring is its outline
+
+        crs: (Optional)
+            As for lines_from_ragged
+
+    Raises:
+        ValueError: for coordinates or offsets that are not such arrays, a
+            polygon without a ring, a ring of fewer than three vertices, or a
+            NaN or infinite longitude or latitude
+    """
+    wgs84 = is_wgs84(crs)
+    coords = _coordinates(coords)
+    ring_offsets, offsets = _polygon_offsets(offsets, len(coords))
+    first = int(ring_offsets[0])
+    coords, ring_offsets = coords[first:int(ring_offsets[-1])], ring_offsets - first if first else ring_offsets
+    if _has_nan_z(coords):
+        return None
+    if not wgs84:
+        coords = _to_wgs84(coords, crs)
+    try:
+        store = PolygonStore.from_arrays(coords, ring_offsets, offsets, _layout(coords))
+    except ValueError:
+        # As for lines
+        raise ValueError(_not_finite(coords, first)) from None
+    # Copied only now, where it is still the caller's: a store that had to
+    # close, reverse or wrap has arrays of its own
+    store = PolygonStore(_held(store.coords), _held(store.ring_offsets), _held(store.offsets), store.layout)
+    return LazyStored(StoredGeometry((store,)))
+
+
+def stored_from_ragged(
+    geometry_type: Any, coords: Any, offsets: Any, crs: Optional[str] = None
+) -> Optional[LazyStored]:
+    """
+    The shapes of a ragged array held in a store; None for a geometry type
+    that has none, or values it cannot hold exactly
+    """
+    if geometry_type == _GeometryType.LINESTRING:
+        return lines_from_ragged(coords, offsets, crs)
+    if geometry_type == _GeometryType.POLYGON:
+        return polygons_from_ragged(coords, offsets, crs)
+    return None
+
+
+def stored_to_ragged(
+    shapes: Any, include_z: Optional[bool] = None, crs: Optional[str] = None
+) -> Optional[Tuple[Any, np.ndarray, Tuple[np.ndarray, ...]]]:
+    """
+    What shapely.to_ragged_array gives for the lines or polygons of a
+    collection (its _shapes), read from their stores: only the collection's
+    own, in order. None where they cannot be read from there: shapes not held
+    in stores, no shapes, or one changed in place.
+
+    The coordinates are read-only, and cannot be made writable: those of a
+    collection holding exactly its store's shapes are the store's own, unless
+    they are polygons with holes.
 
     Args:
         shapes:
             The shapes of a collection
 
         include_z: (Optional)
-            Whether to include Z values, NaN for lines without; by default,
-            where any line has them
+            Whether to include Z values, NaN for shapes without; by default,
+            where any shape has them
 
         crs: (Optional)
             The CRS to project the coordinates to; None for WGS84
@@ -171,6 +284,10 @@ def lines_to_ragged(
     if coords.base is None:
         # Made for this call (a store holds views), so not to be copied below
         coords.flags.writeable = False
-    # The type shapely.to_ragged_array gives its offsets
-    kind = np.int64 if len(coords) > np.iinfo(np.int32).max else np.int32
-    return _geometry_type(), _read_only(_held(coords)), (offsets.astype(kind),)
+    # The type shapely.to_ragged_array gives each of its offsets
+    limit = np.iinfo(np.int32).max
+    return (
+        _geometry_type(_TYPES[shapes.geometry.stores[0].shape_type]),
+        _read_only(_held(coords)),
+        tuple(x.astype(np.int64 if x[-1] > limit else np.int32) for x in offsets),
+    )

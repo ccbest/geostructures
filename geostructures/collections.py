@@ -40,7 +40,7 @@ from geostructures._geometry import convex_hull
 from geostructures._geopandas_io import data_to_geopandas, points_from_geopandas, points_from_shapely
 from geostructures._pandas_io import shapes_from_pandas, table_to_pandas
 from geostructures._polars_io import collection_to_html, shapes_from_polars, table_to_polars
-from geostructures._ragged_io import LINESTRING, lines_from_ragged, lines_to_ragged
+from geostructures._ragged_io import stored_from_ragged, stored_to_ragged
 from geostructures._shapely_io import LazyPoints, LazyShapes, as_geometry_array, shapes_to_shapely
 from geostructures._stored_shapes import LazyStored
 from geostructures.geodesic import distance_meters
@@ -110,7 +110,7 @@ class CollectionBase:
         from_geopandas, from_pandas    a pandas DataFrame (points)
         from_polars                    the Polars DataFrame or LazyFrame
         from_shapely, from_ragged_array  no data; points (and from_ragged_array's
-                                       lines) as arrays
+                                       lines and polygons) as arrays
 
     as_frame moves the data between the light table, Polars and pandas.
     Indexing, iterating, filtering and exporting create only the shapes they
@@ -1034,14 +1034,18 @@ class CollectionBase:
         the parts of each geometry. Points are held as coordinate arrays, as
         from_shapely holds them.
 
-        Lines (LINESTRING) are held as the arrays themselves and need no
-        Shapely, unless one has a NaN Z value. The arrays are copied, so
-        changing them later leaves the collection as it is; read-only arrays
-        (float64 coordinates, int64 offsets) are shared instead.
+        Lines (LINESTRING) and polygons (POLYGON) are held as the arrays
+        themselves and need no Shapely, unless one has a NaN Z value. The
+        arrays are copied, so changing them later leaves the collection as it
+        is; read-only arrays (float64 coordinates, int64 offsets) are shared
+        instead, unless the rings of polygons need changing: as GeoPolygon
+        does, open rings are closed, and clockwise ones reversed. Holes are
+        held counter-clockwise too, and to_ragged_array gives them clockwise.
 
         Args:
             geometry_type:
-                A shapely.GeometryType, or its number (1 for LINESTRING)
+                A shapely.GeometryType, or its number (1 for LINESTRING, 3
+                for POLYGON)
 
             coords:
                 A (N, 2) or (N, 3) array of coordinates
@@ -1057,10 +1061,9 @@ class CollectionBase:
         Returns:
             An object of this class's type
         """
-        if geometry_type == LINESTRING:
-            lines = lines_from_ragged(coords, offsets, crs)
-            if lines is not None:
-                return cls._from_lazy(lines)
+        stored = stored_from_ragged(geometry_type, coords, offsets, crs)
+        if stored is not None:
+            return cls._from_lazy(stored)
 
         import_optional('shapely')
         import shapely
@@ -1398,9 +1401,9 @@ class CollectionBase:
         layout produced by shapely.to_ragged_array. Every shape must convert
         to the same shapely geometry type.
 
-        Lines read by from_ragged_array are written from the arrays the
-        collection holds, without Shapely. Their coordinates are read-only
-        and may be the collection's own; copy them to change them.
+        Lines and polygons read by from_ragged_array are written from the
+        arrays the collection holds, without Shapely. Their coordinates are
+        read-only and may be the collection's own; copy them to change them.
 
         Args:
             include_z: (Optional)
@@ -1413,9 +1416,9 @@ class CollectionBase:
         Returns:
             A tuple of (shapely.GeometryType, coordinates, offsets)
         """
-        lines = lines_to_ragged(self._shapes, include_z, crs)
-        if lines is not None:
-            return lines
+        stored = stored_to_ragged(self._shapes, include_z, crs)
+        if stored is not None:
+            return stored
 
         import_optional('shapely')
         import shapely
