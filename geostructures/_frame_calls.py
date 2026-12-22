@@ -733,8 +733,6 @@ class Indexer:
 
         _in_place(self._fc, _act, 2)
 
-        _in_place(self._fc, _act, 2)
-
 
 def frame_assign(fc: Any, key: Any, value: Any) -> None:
     """
