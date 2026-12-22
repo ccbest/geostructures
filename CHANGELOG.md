@@ -628,6 +628,14 @@ to [Semantic Versioning](https://semver.org/).
   A subset does not see a later change made in place (deprecated) to a line of
   the collection it was taken from, nor that collection a change to the
   subset's, unless the line had been created before the subset was taken.
+- **`from_ragged_array` of polygons no longer needs shapely**, and nor does
+  `to_ragged_array` of the collection it gives. All that is said of lines
+  above holds for polygons, whose holes are held in the same array. Open rings
+  are closed and clockwise ones reversed as `GeoPolygon` does it, once, as
+  they are read, and without its "right hand rule" warning; `to_ragged_array`
+  gives holes clockwise, as before. `to_shapely` on such a collection creates
+  no shapes. A ring needs at least three vertices, and an empty ring now
+  raises `ValueError` as the arrays are read.
 - **`FeatureCollection.from_polars(df, time_start_field, time_end_field,
   lon_field, lat_field)`**, and the same on `Track`, reads a Polars `DataFrame`
   or `LazyFrame` into a collection, the way back from `to_polars()`. Each row

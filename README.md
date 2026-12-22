@@ -481,8 +481,8 @@ before, with the same `dt` and `properties`, values and types.
 | `from_shapely`, `from_ragged_array`, all points | the coordinates alone (they carry no data) | no |
 | `from_fastkml_folder`, `parse_kml` | the list of shapes | no |
 | `from_geojson`, `from_shapefile`, `from_fastkml_folder`, given lines, polygons or a mix | the list of shapes, read shape by shape as before | no |
-| `from_ragged_array`, given lines | the coordinates alone, as one array | no |
-| `from_geopandas`, `from_shapely`, `from_ragged_array`, given other lines, polygons or a mix | the source's geometries, each shape built when first asked for, as before | no |
+| `from_ragged_array`, given lines or polygons | the coordinates alone, as one array | no |
+| `from_geopandas`, `from_shapely`, `from_ragged_array`, given any shapes not above or a mix | the source's geometries, each shape built when first asked for, as before | no |
 
 "All points" is decided per file (per archive for a shapefile): every feature a point, all with
 Z or all without (and the same for M in a shapefile). One line or polygon anywhere and the whole
@@ -496,7 +496,8 @@ exactly where it did before: a time with no zone still gives its one-time "UTC a
 during the read. A GeoJSON, shapefile or KML source with other shapes builds them during the
 read, so a ring closed or flipped ("Polygon violates the right hand rule") still warns during
 the read. `from_geopandas`, `from_shapely` and `from_ragged_array` build such shapes when each is
-first asked for, as before, so their warnings appear then.
+first asked for, as before, so their warnings appear then. (`from_ragged_array` given lines or polygons
+closes and flips rings as it reads them, without a warning.)
 
 **`as_frame`.** `fc.as_frame('light' | 'polars' | 'pandas')` gives a new collection of the
 same class (a `Track` stays a `Track`) with its data in that holder; the original is unchanged

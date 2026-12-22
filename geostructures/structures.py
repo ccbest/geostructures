@@ -16,7 +16,7 @@ import copy
 from functools import cached_property
 import math
 import statistics
-from typing import cast, Any, Callable, Dict, List, Optional, Tuple, Sequence, TYPE_CHECKING
+from typing import cast, Any, Callable, Dict, Iterable, List, Optional, Tuple, Sequence, TYPE_CHECKING
 
 import numpy as np
 from pydantic import validate_call
@@ -499,6 +499,15 @@ class GeoPolygon(ArrayStorageMixin, PolygonBase, SimpleShapeMixin):
             return 'z' in stored[1]
         return any(x.z is not None for x in self.outline)
 
+    def _before_assign(self, names: Iterable[str]) -> None:
+        if 'holes' in names and '_coords' in self.__dict__:
+            # A polygon holding an array is taken to be as its store made it
+            # (see LazyStored.changed), so one given other holes keeps its
+            # outline as Coordinates instead
+            self.outline  # pylint: disable=pointless-statement
+            del self.__dict__['_coords'], self.__dict__['_coords_layout']
+        super()._before_assign(names)
+
     def _canonical(self):
         """Return rotation- & orientation-invariant tuple of (lon,lat,z?) tuples."""
         stored = self._stored_array()
@@ -687,6 +696,22 @@ class GeoPolygon(ArrayStorageMixin, PolygonBase, SimpleShapeMixin):
             checked_array(array, layout), layout,
             holes=holes, dt=dt, properties=properties, _is_hole=_is_hole
         )
+
+    @classmethod
+    def _from_store(
+        cls,
+        rings: List[np.ndarray],
+        layout: str,
+        dt: Optional[GEOTIME_TYPE] = None,
+        properties: Optional[Dict] = None,
+    ) -> 'GeoPolygon':
+        """
+        A polygon of the rings of a PolygonStore, its outline first, kept as
+        they are and not checked: the store has already put every one in the
+        form _from_array would. For its use only.
+        """
+        holes = [cls._new_with_array(ring, layout) for ring in rings[1:]]
+        return cls._new_with_array(rings[0], layout, holes=holes, dt=dt, properties=properties)
 
     @classmethod
     def _from_stored(
