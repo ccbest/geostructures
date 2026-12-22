@@ -181,6 +181,11 @@ class PolygonStore:
         return self._rings.layout
 
     @property
+    def levels(self) -> Tuple[np.ndarray, ...]:
+        """Every array of offsets, innermost first (read-only)"""
+        return self.ring_offsets, self._offsets
+
+    @property
     def offsets(self) -> np.ndarray:
         """Each polygon's first ring, and the last one's end (read-only)"""
         return self._offsets
@@ -189,6 +194,11 @@ class PolygonStore:
     def ring_offsets(self) -> np.ndarray:
         """Where each ring starts in coords, and the last one's end (read-only)"""
         return self._rings.offsets
+
+    @property
+    def rings(self) -> LineStore:
+        """Every ring, one polygon's after another's, as a line"""
+        return self._rings
 
     @property
     def _has_holes(self) -> bool:
@@ -235,16 +245,7 @@ class PolygonStore:
         if self._envelopes is None:
             if positions is not None and len(positions) * _FEW < len(self):
                 return self.take(positions).envelopes()
-            rings = self._rings.bounds()
-            if self._has_holes:
-                envelopes = np.empty((len(self), 4))
-                for column, work_out in enumerate((np.minimum, np.minimum, np.maximum, np.maximum)):
-                    envelopes[:, column] = work_out.reduceat(rings[:, column], self._offsets[:-1])
-            else:
-                envelopes = rings.copy()
-            crossing = np.searchsorted(self._offsets, self._rings.crossing(), side='right') - 1
-            envelopes[crossing, 0], envelopes[crossing, 2] = -np.inf, np.inf
-            self._envelopes = _read_only(envelopes)
+            self._envelopes = _read_only(self._rings.joined_envelopes(self._offsets))
         return self._envelopes if positions is None else self._envelopes[positions]
 
     @classmethod

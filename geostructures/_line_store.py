@@ -8,10 +8,11 @@ array steps.
 __all__ = ['LineStore']
 
 from functools import lru_cache
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, Type, TypeVar
 
 import numpy as np
 
+from geostructures._base import BaseShape
 from geostructures._point_store import _read_only
 from geostructures._shapely_io import _shapely
 from geostructures._vertex_storage import checked_array, position_view
@@ -22,6 +23,8 @@ from geostructures.time import GEOTIME_TYPE
 # Where fewer than one line in this many is asked for, their vertices alone
 # are read, rather than working every line out to keep
 _FEW = 4
+
+_LINES = TypeVar('_LINES', bound='LineStore')
 
 
 def _bounds_by_array(coords: np.ndarray, offsets: np.ndarray) -> np.ndarray:
@@ -66,6 +69,15 @@ def _crossing_by_floats(coords: np.ndarray, offsets: np.ndarray) -> np.ndarray:
     for i, (start, end) in enumerate(zip(offsets[:-1].tolist(), offsets[1:].tolist())):
         lons = coords[start:end, 0].tolist()
         out[i] = any(abs(a - b) > 180 for a, b in zip(lons, lons[1:]))
+    return out
+
+
+def _joined_bounds(bounds: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """The bounds of each group of rows offsets marks, given each row's"""
+    out = np.empty((len(offsets) - 1, 4))
+    if len(out):
+        for column, work_out in enumerate((np.minimum, np.minimum, np.maximum, np.maximum)):
+            out[:, column] = work_out.reduceat(bounds[:, column], offsets[:-1])
     return out
 
 
@@ -123,10 +135,10 @@ def _rows_of(offsets: np.ndarray, idx: np.ndarray) -> Tuple[np.ndarray, np.ndarr
     return np.repeat(starts - new[:-1], lengths) + np.arange(new[-1]), new
 
 
-def _unpickled(coords: np.ndarray, offsets: np.ndarray, layout: str) -> 'LineStore':
+def _unpickled(cls: Type[_LINES], coords: np.ndarray, offsets: np.ndarray, layout: str) -> _LINES:
     """A store made again from its pickled arrays, which nothing else holds"""
     coords.flags.writeable = offsets.flags.writeable = False
-    return LineStore(coords, offsets, layout)
+    return cls(coords, offsets, layout)
 
 
 class LineStore:
@@ -154,8 +166,9 @@ class LineStore:
 
     __slots__ = ('_coords', '_offsets', '_layout', '_bounds', '_envelopes')
 
-    # The class of the shapes held
-    shape_type = GeoLineString
+    # The class of the shapes held, and the name of their shapely.GeometryType
+    shape_type: Type[BaseShape] = GeoLineString
+    _geometry_type = 'LINESTRING'
 
     def __init__(self, coords: np.ndarray, offsets: np.ndarray, layout: str = 'xy'):
         self._coords = _read_only(coords)
@@ -171,7 +184,7 @@ class LineStore:
     def __reduce__(self):
         # Made again from its arrays, so they are read-only once more (numpy
         # does not pickle that), and without the values worked out from them
-        return _unpickled, (self._coords, self._offsets, self._layout)
+        return _unpickled, (type(self), self._coords, self._offsets, self._layout)
 
     @property
     def coords(self) -> np.ndarray:
@@ -187,6 +200,11 @@ class LineStore:
     def layout(self) -> str:
         """The columns of coords: 'xy', 'xyz', 'xym' or 'xyzm'"""
         return self._layout
+
+    @property
+    def levels(self) -> Tuple[np.ndarray, ...]:
+        """Every array of offsets, innermost first (read-only)"""
+        return (self._offsets,)
 
     @property
     def offsets(self) -> np.ndarray:
@@ -213,11 +231,11 @@ class LineStore:
         bounds = self._bounds[1]
         return bounds if positions is None else bounds[positions]
 
-    def concat(self, other: 'LineStore') -> 'LineStore':
+    def concat(self: _LINES, other: _LINES) -> _LINES:
         """This store's lines followed by other's. Both must have the same layout."""
         if self._layout != other._layout:
             raise ValueError('Only line stores with the same layout can be joined')
-        return LineStore(
+        return type(self)(
             np.concatenate([self._coords, other._coords]),
             np.concatenate([self._offsets, other._offsets[1:] + len(self._coords)]),
             self._layout,
@@ -252,7 +270,7 @@ class LineStore:
         return self._envelopes if positions is None else self._envelopes[positions]
 
     @classmethod
-    def from_arrays(cls, coords: Any, offsets: Any, layout: str = 'xy') -> 'LineStore':
+    def from_arrays(cls: Type[_LINES], coords: Any, offsets: Any, layout: str = 'xy') -> _LINES:
         """
         A store of the lines held in arrays that have not been checked.
         Longitudes and latitudes out of range are wrapped as Coordinate wraps
@@ -292,7 +310,18 @@ class LineStore:
     def geometries(self) -> np.ndarray:
         """Every line as a Shapely LineString, each its GeoLineString.to_shapely() (which has no M)"""
         shapely = _shapely()
-        return shapely.from_ragged_array(shapely.GeometryType.LINESTRING, *self.ragged())
+        return shapely.from_ragged_array(shapely.GeometryType[self._geometry_type], *self.ragged())
+
+    def joined_envelopes(self, groups: np.ndarray) -> np.ndarray:
+        """
+        The envelope of each group of lines (a polygon's rings, say) that the
+        offsets groups mark: that of its lines together, with every longitude
+        where one crosses the antimeridian
+        """
+        envelopes = _joined_bounds(self.bounds(), groups)
+        crossing = np.searchsorted(groups, self.crossing(), side='right') - 1
+        envelopes[crossing, 0], envelopes[crossing, 2] = -np.inf, np.inf
+        return envelopes
 
     def ragged(self) -> Tuple[np.ndarray, Tuple[np.ndarray, ...]]:
         """The lines' positions (never M) and offsets, as ragged arrays have them: this store's own"""
@@ -306,7 +335,7 @@ class LineStore:
             self._coords[self._offsets[i]:self._offsets[i + 1]], self._layout, dt, properties
         )
 
-    def take(self, idx: np.ndarray) -> 'LineStore':
+    def take(self: _LINES, idx: np.ndarray) -> _LINES:
         """
         The lines idx selects (positions, which may repeat or be negative), in
         a store holding a copy of their vertices alone
@@ -315,4 +344,4 @@ class LineStore:
         coords = self._coords[rows]
         # Not only the store's views of them, so no view can be made writable
         coords.flags.writeable = offsets.flags.writeable = False
-        return LineStore(coords, offsets, self._layout)
+        return type(self)(coords, offsets, self._layout)

@@ -109,8 +109,8 @@ class CollectionBase:
         from_fastkml_folder            the shapes, as FeatureCollection(shapes)
         from_geopandas, from_pandas    a pandas DataFrame (points)
         from_polars                    the Polars DataFrame or LazyFrame
-        from_shapely, from_ragged_array  no data; points (and from_ragged_array's
-                                       lines and polygons) as arrays
+        from_shapely, from_ragged_array  no data; points (and every shape
+                                       from_ragged_array reads) as arrays
 
     as_frame moves the data between the light table, Polars and pandas.
     Indexing, iterating, filtering and exporting create only the shapes they
@@ -1034,24 +1034,27 @@ class CollectionBase:
         the parts of each geometry. Points are held as coordinate arrays, as
         from_shapely holds them.
 
-        Lines (LINESTRING) and polygons (POLYGON) are held as the arrays
-        themselves and need no Shapely, unless one has a NaN Z value. The
-        arrays are copied, so changing them later leaves the collection as it
-        is; read-only arrays (float64 coordinates, int64 offsets) are shared
-        instead, unless the rings of polygons need changing: as GeoPolygon
-        does, open rings are closed, and clockwise ones reversed. Holes are
-        held counter-clockwise too, and to_ragged_array gives them clockwise.
+        Lines (LINESTRING), polygons (POLYGON) and the three multi-shapes are
+        held as the arrays themselves and need no Shapely, unless one has a
+        NaN Z value. The arrays are copied, so changing them later leaves the
+        collection as it is; read-only arrays (float64 coordinates, int64
+        offsets) are shared instead, unless the rings of (multi)polygons need
+        changing: as GeoPolygon does, open rings are closed, and clockwise
+        ones reversed. Holes are held counter-clockwise too, and
+        to_ragged_array gives them clockwise.
 
         Args:
             geometry_type:
                 A shapely.GeometryType, or its number (1 for LINESTRING, 3
-                for POLYGON)
+                for POLYGON, 4 for MULTIPOINT, 5 for MULTILINESTRING, 6 for
+                MULTIPOLYGON)
 
             coords:
                 A (N, 2) or (N, 3) array of coordinates
 
             offsets: (Optional)
-                The offset arrays; see shapely.from_ragged_array
+                The offset arrays, innermost first; see
+                shapely.from_ragged_array
 
             crs: (Optional)
                 The CRS of the coordinates, e.g. 'EPSG:3857'. They are
@@ -1407,9 +1410,10 @@ class CollectionBase:
         layout produced by shapely.to_ragged_array. Every shape must convert
         to the same shapely geometry type.
 
-        Lines and polygons read by from_ragged_array are written from the
-        arrays the collection holds, without Shapely. Their coordinates are
-        read-only and may be the collection's own; copy them to change them.
+        Lines, polygons and multi-shapes read by from_ragged_array are
+        written from the arrays the collection holds, without Shapely. Their
+        coordinates are read-only and may be the collection's own; copy them
+        to change them.
 
         Args:
             include_z: (Optional)
