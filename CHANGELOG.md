@@ -616,6 +616,18 @@ to [Semantic Versioning](https://semver.org/).
   they are accessed; 300k points build in ~0.09s. Every shape must convert to
   the same shapely geometry type, though single geometries mixed with their
   multi type are promoted to it. Geometry only: no times or properties.
+- **`from_ragged_array` of lines no longer needs shapely**, and nor does
+  `to_ragged_array` of the collection it gives. The collection holds the
+  coordinates as one array, so `bounds` and the filters create only the lines
+  a filter has to test exactly. The arrays given are copied, unless they are
+  read-only, when they are shared; the coordinates `to_ragged_array` gives
+  back for such a collection are read-only. Pickles, copies and exports of a
+  filtered collection carry only its own lines. Invalid input (offsets that
+  do not fit the coordinates, or a line of one vertex) always raises
+  `ValueError`. Lines with a NaN Z value are read through shapely as before.
+  A subset does not see a later change made in place (deprecated) to a line of
+  the collection it was taken from, nor that collection a change to the
+  subset's, unless the line had been created before the subset was taken.
 - **`FeatureCollection.from_polars(df, time_start_field, time_end_field,
   lon_field, lat_field)`**, and the same on `Track`, reads a Polars `DataFrame`
   or `LazyFrame` into a collection, the way back from `to_polars()`. Each row

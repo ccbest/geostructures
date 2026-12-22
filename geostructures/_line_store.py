@@ -13,7 +13,8 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 
 from geostructures._point_store import _read_only
-from geostructures._vertex_storage import checked_array
+from geostructures._shapely_io import _shapely
+from geostructures._vertex_storage import checked_array, position_view
 from geostructures.geodesic import _active_algorithm
 from geostructures.structures import GeoLineString
 from geostructures.time import GEOTIME_TYPE
@@ -109,6 +110,12 @@ def _arrays_match_floats() -> bool:
     )
 
 
+def _unpickled(coords: np.ndarray, offsets: np.ndarray, layout: str) -> 'LineStore':
+    """A store made again from its pickled arrays, which nothing else holds"""
+    coords.flags.writeable = offsets.flags.writeable = False
+    return LineStore(coords, offsets, layout)
+
+
 class LineStore:
     """
     The vertices of every line, as one (n, d) float64 array, and the offsets
@@ -151,7 +158,7 @@ class LineStore:
     def __reduce__(self):
         # Made again from its arrays, so they are read-only once more (numpy
         # does not pickle that), and without the values worked out from them
-        return LineStore, (self._coords, self._offsets, self._layout)
+        return _unpickled, (self._coords, self._offsets, self._layout)
 
     @property
     def coords(self) -> np.ndarray:
@@ -263,6 +270,13 @@ class LineStore:
         held = coords[first:last].astype(np.float64, copy=False).view()
         return cls(checked_array(held, layout) if len(held) else held, offsets, layout)
 
+    def geometries(self) -> np.ndarray:
+        """Every line as a Shapely LineString, each its GeoLineString.to_shapely() (which has no M)"""
+        shapely = _shapely()
+        return shapely.from_ragged_array(
+            shapely.GeometryType.LINESTRING, position_view(self._coords, self._layout), (self._offsets,)
+        )
+
     def shape(
         self, i: int, dt: Optional[GEOTIME_TYPE] = None, properties: Optional[Dict] = None
     ) -> GeoLineString:
@@ -282,4 +296,7 @@ class LineStore:
         offsets = np.zeros(len(idx) + 1, dtype=np.int64)
         np.cumsum(lengths, out=offsets[1:])
         rows = np.repeat(starts - offsets[:-1], lengths) + np.arange(offsets[-1])
-        return LineStore(self._coords[rows], offsets, self._layout)
+        coords = self._coords[rows]
+        # Not only the store's views of them, so no view can be made writable
+        coords.flags.writeable = offsets.flags.writeable = False
+        return LineStore(coords, offsets, self._layout)

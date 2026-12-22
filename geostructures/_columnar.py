@@ -419,9 +419,12 @@ class ShapeColumns:
         """(N, 4) array of shape envelopes; see shape_envelope"""
         if isinstance(self._shapes, LazyStored):
             # Worked out in the stores, without creating shapes
-            return self._shapes.geometry.envelopes() + np.array(
+            envelopes = self._shapes.geometry.envelopes() + np.array(
                 [-_ENVELOPE_PAD, -_ENVELOPE_PAD, _ENVELOPE_PAD, _ENVELOPE_PAD]
             )
+            for row in self._shapes.changed():
+                envelopes[row] = shape_envelope(self._shapes[row])
+            return envelopes
 
         # Points (usually the bulk of a large collection) come straight from
         # their coordinates; everything else goes through shape_envelope
@@ -444,6 +447,10 @@ class ShapeColumns:
         """
         if isinstance(self._shapes, LazyStored) and len(self._shapes):
             stored = self._shapes.geometry.bounds()
+            changed = self._shapes.changed()
+            if changed:
+                stored = stored.copy()
+                stored[changed] = [self._shapes[i].bounds for i in changed]
             min_lon, min_lat = stored[:, :2].min(axis=0).tolist()
             max_lon, max_lat = stored[:, 2:].max(axis=0).tolist()
             return min_lon, min_lat, max_lon, max_lat

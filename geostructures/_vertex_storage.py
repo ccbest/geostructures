@@ -111,8 +111,9 @@ def prepare_array(array: Any, layout: str) -> Optional[np.ndarray]:
 
     # NaN in any column makes its minimum NaN, and every comparison below
     # False; infinities fail the range test and are then caught by isfinite
-    low = array.min(axis=0).tolist()
-    high = array.max(axis=0).tolist()
+    # (a column at a time: numpy is far slower along the first axis of a narrow array)
+    low = [float(column.min()) for column in array.T]
+    high = [float(column.max()) for column in array.T]
     if any(math.isnan(value) for value in low[2:]):
         return None
     if not (-180 <= low[0] and high[0] < 180 and -90 <= low[1] and high[1] <= 90):
