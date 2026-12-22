@@ -1119,6 +1119,11 @@ class CollectionBase:
 
         Returns:
             A collection of this class
+
+        Raises:
+            ValueError: a layer's CRS is not known (no .prj that can be read,
+                and no crs) and a coordinate cannot be degrees: a latitude
+                beyond ±90 or a longitude beyond ±360
         """
         from geostructures._shapefile_io import read_shapefile
 

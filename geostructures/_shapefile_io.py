@@ -81,6 +81,11 @@ _WGS84_PRJ = frozenset(
     )
 )
 
+# The largest longitude and latitude, either side of 0, taken as degrees where a
+# layer's CRS is not known: longitudes may run to 360, and the margin is for a
+# value rounded just past a pole
+_DEGREE_LIMITS = np.array([360., 90.]) + 1e-6
+
 # The geostructures class built for each GeoJSON type pyshp gives a shape
 _CONV_MAP = {
     'Point': GeoPoint,
@@ -101,9 +106,10 @@ def _shapefile():
 # ------------------------------------------------------------------ the .prj
 
 
-def _prj_crs(prj: str, layer: str, crs: Optional[str]) -> Optional[Any]:
+def _prj_crs(prj: str, layer: str, crs: Optional[str]) -> Tuple[Optional[Any], bool]:
     """
-    The CRS a .prj's text names, or None where it is WGS84. The common WGS84
+    The CRS a .prj's text names, or None where it is WGS84, and whether it is
+    known (from the .prj or crs) rather than assumed. The common WGS84
     texts are recognised without pyproj; any other is read by pyproj. Where
     pyproj cannot read it, the layer is in crs (the caller's), with a one-time
     warning; so too where pyproj is not installed, but any crs other than
@@ -111,7 +117,7 @@ def _prj_crs(prj: str, layer: str, crs: Optional[str]) -> Optional[Any]:
     before .prj files were read)
     """
     if ''.join(prj.split()) in _WGS84_PRJ:
-        return None
+        return None, True
     try:
         import_optional('pyproj')
     except ImportError:
@@ -121,7 +127,7 @@ def _prj_crs(prj: str, layer: str, crs: Optional[str]) -> Optional[Any]:
             'its coordinates are read as WGS84 longitude and latitude. Install '
             'geostructures[proj] to read files in other CRSs. (this warning will not repeat)'
         )
-        return None
+        return None, crs is not None
     from pyproj import CRS  # pylint: disable=import-outside-toplevel
     from pyproj.exceptions import CRSError  # pylint: disable=import-outside-toplevel
 
@@ -133,15 +139,18 @@ def _prj_crs(prj: str, layer: str, crs: Optional[str]) -> Optional[Any]:
             f'The .prj of shapefile layer {layer!r} could not be read; its coordinates '
             f'are read {taken}. (this warning will not repeat)'
         )
-        return None if is_wgs84(crs) else crs
-    return None if is_wgs84(read) else read  # type: ignore[arg-type]
+        return (None if is_wgs84(crs) else crs), crs is not None
+    return (None if is_wgs84(read) else read), True  # type: ignore[arg-type]
 
 
-def _layer_crs(archive: ZipFile, names: Sequence[str], file_name: str, crs: Optional[str]) -> Optional[Any]:
+def _layer_crs(
+    archive: ZipFile, names: Sequence[str], file_name: str, crs: Optional[str]
+) -> Tuple[Optional[Any], bool]:
     """
     The CRS a layer's coordinates are in, or None for WGS84: its .prj's where
     the archive has one for it that can be read (an empty one counts as none),
-    else crs (the caller's)
+    else crs (the caller's). Then whether that is known, or WGS84 is assumed
+    for want of either
     """
     stem = os.path.splitext(file_name)[0]
     for ext in ('.prj', '.PRJ'):
@@ -153,7 +162,7 @@ def _layer_crs(archive: ZipFile, names: Sequence[str], file_name: str, crs: Opti
                 text = data.decode('latin-1')
             if text.strip():
                 return _prj_crs(text, file_name, crs)
-    return None if is_wgs84(crs) else crs
+    return (None if is_wgs84(crs) else crs), crs is not None
 
 
 def _prj_text(crs: Optional[str]) -> str:
@@ -180,6 +189,8 @@ class _Layer(NamedTuple):
     shp: bytes
     # The CRS its coordinates are in; None for WGS84
     crs: Optional[Any]
+    # Whether a .prj or the caller named that CRS; if not, WGS84 is assumed
+    crs_known: bool = True
 
 
 class _Points(NamedTuple):
@@ -278,18 +289,31 @@ def _each_point(layer: _Layer) -> _Points:
     return _Points(lons, lats, z, m, has_m)
 
 
-def _check_finite(name: str, xy: np.ndarray, counts: Optional[np.ndarray] = None) -> None:
+def _check_coordinates(layer: _Layer, xy: np.ndarray, counts: Optional[np.ndarray] = None) -> None:
     """
     Raise ValueError naming the layer and record of the first coordinate pair
-    that is NaN or infinite (a Coordinate never stores one). counts holds each
-    record's number of pairs, where a record may hold more than one
+    that is NaN or infinite (a Coordinate never stores one) or, where the
+    layer is only assumed to be WGS84, that cannot be degrees. counts holds
+    each record's number of pairs, where a record may hold more than one
     """
+    def _record(bad: np.ndarray) -> int:
+        first = int(np.flatnonzero(bad)[0])
+        return first if counts is None else int(np.searchsorted(np.cumsum(counts), first, side='right'))
+
     bad = ~np.isfinite(xy).all(axis=1)
     if bad.any():
-        first = int(np.flatnonzero(bad)[0])
-        record = first if counts is None else int(np.searchsorted(np.cumsum(counts), first, side='right'))
         raise ValueError(
-            f'Shapefile layer {name!r}, record {record}: coordinates may not be NaN or infinite'
+            f'Shapefile layer {layer.name!r}, record {_record(bad)}: coordinates may not be NaN or infinite'
+        )
+    if layer.crs_known:
+        return
+    bad = (np.abs(xy) > _DEGREE_LIMITS).any(axis=1)
+    if bad.any():
+        x, y = xy[np.flatnonzero(bad)[0]].tolist()
+        raise ValueError(
+            f'Shapefile layer {layer.name!r}, record {_record(bad)}: ({x}, {y}) cannot be a longitude and '
+            "latitude, and the layer has no .prj that can be read to say what CRS it is in. Pass crs, e.g. "
+            "crs='EPSG:32633', to name it (crs='EPSG:4326' reads the values as degrees whatever their size)."
         )
 
 
@@ -355,7 +379,7 @@ def _layers(archive: ZipFile, zip_fpath: Union[str, Path], read_layers: Optional
         reader = shapefile.Reader(Path(zip_fpath) / file_name)
         reader.shp.seek(0)
         shp = reader.shp.read()
-        yield _Layer(file_name, reader, shp, _layer_crs(archive, names, file_name, crs))
+        yield _Layer(file_name, reader, shp, *_layer_crs(archive, names, file_name, crs))
 
 
 def _point_layers(layers: List[_Layer]) -> Optional[List[Tuple[_Layer, _Points]]]:
@@ -393,7 +417,7 @@ def _point_layers(layers: List[_Layer]) -> Optional[List[Tuple[_Layer, _Points]]
 
 
 def _projected(layer: _Layer, lons: np.ndarray, lats: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    _check_finite(layer.name, np.column_stack([lons, lats]))
+    _check_coordinates(layer, np.column_stack([lons, lats]))
     if layer.crs is None:
         return lons, lats
     return project_xy(lons, lats, layer.crs, WGS84)
@@ -479,7 +503,7 @@ def _get_dt(rec: Dict[str, Any], time_start_field: str, time_end_field: str) -> 
 
 def _ready_shapes(layer: _Layer, shapes: List[Any]) -> None:
     """
-    Check a layer's pyshp shapes for coordinates that are NaN or infinite,
+    Check a layer's pyshp shapes for coordinates that cannot be read,
     and project them to WGS84 where the layer is in another CRS, before any
     is built
     """
@@ -487,7 +511,7 @@ def _ready_shapes(layer: _Layer, shapes: List[Any]) -> None:
     if not counts.sum():
         return
     xy = np.array([point[:2] for shape in shapes for point in shape.points], dtype=np.float64)
-    _check_finite(layer.name, xy, counts)
+    _check_coordinates(layer, xy, counts)
     if layer.crs is None:
         return
     x, y = project_xy(xy[:, 0], xy[:, 1], layer.crs, WGS84)

@@ -590,11 +590,12 @@ FeatureCollection.from_geojson(lonlat, crs='EPSG:3857')[0].centroid  # <Coordina
 **Shapefiles with a `.prj` (Behavior Change).** `from_shapefile` now reads each layer's `.prj`.
 A `.prj` naming a CRS other than WGS84 has its coordinates projected to WGS84 as they are read;
 before, they were taken as longitude and latitude whatever the `.prj` said. A WGS84 `.prj`, or
-none, gives exactly what it gave before. The common WGS84 texts (geostructures' own, Esri's
+none, gives what it gave before. The common WGS84 texts (geostructures' own, Esri's
 `GCS_WGS_1984`, GDAL's) are recognised without pyproj; any other `.prj` needs it. Where it can't
 be checked, the layer is read as WGS84, as before, with a warning logged once a session. Pass `crs`
 to name the CRS of a layer whose `.prj` is missing or can't be read; without pyproj, any `crs` but
-WGS84 raises `ImportError`. The warnings are:
+WGS84 raises `ImportError`. With no `crs` either, a latitude beyond ±90 or a longitude beyond ±360
+raises `ValueError`, since the values can't be degrees. The warnings are:
 
 - without pyproj: `A shapefile .prj could not be checked because pyproj is not installed; its
   coordinates are read as WGS84 longitude and latitude. Install geostructures[proj] to read files
