@@ -646,6 +646,11 @@ to [Semantic Versioning](https://semver.org/).
   gives holes clockwise, as before. `to_shapely` on such a collection creates
   no shapes. A ring needs at least three vertices, and an empty ring now
   raises `ValueError` as the arrays are read.
+- **`from_ragged_array` of multipoints, multilinestrings and multipolygons no
+  longer needs shapely**, and nor does `to_ragged_array` of the collection it
+  gives. All that is said of lines and polygons above holds for these, whose
+  parts are held in the same way. A multi-shape with an empty part now raises
+  `ValueError` as the arrays are read.
 - **`FeatureCollection.from_polars(df, time_start_field, time_end_field,
   lon_field, lat_field)`**, and the same on `Track`, reads a Polars `DataFrame`
   or `LazyFrame` into a collection, the way back from `to_polars()`. Each row

@@ -1,29 +1,39 @@
 """
 Collections of shapes held as arrays: a sequence of shapes whose geometry
-part is one or more stores (see _line_store and _polygon_store), each holding
-shapes of one type and layout, with a store and a position in it for each row.
+part is one or more stores (see _line_store, _polygon_store and
+_multi_stores), each holding shapes of one type and layout, with a store and a
+position in it for each row.
 
-from_ragged_array makes one of lines or polygons (see _ragged_io).
+from_ragged_array makes one of lines, polygons or multi-shapes (see _ragged_io).
 LazyStored.from_lines, from_polygons and from_shapes are for geostructures'
 own use, given to a collection's _from_lazy.
 """
 
 __all__ = ['LazyStored', 'StoredGeometry']
 
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union, cast
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 
-from geostructures._base import BaseShape, in_place_changes
+from geostructures._base import BaseShape, MultiShapeBase, in_place_changes
 from geostructures._light_table import LightTable
 from geostructures._line_store import LineStore
+from geostructures._multi_stores import MultiLineStore, MultiPointStore, MultiPolygonStore
 from geostructures._polygon_store import PolygonStore
 from geostructures._shapely_io import LazyShapes, _carried_shapes, _Source
-from geostructures._vertex_storage import layout_of, ring_is_counter_clockwise
-from geostructures.structures import GeoLineString, GeoPolygon
+from geostructures._vertex_storage import layout_of, ring_is_counter_clockwise, value_rows
+from geostructures.coordinates import Coordinate
+from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
+from geostructures.structures import GeoLineString, GeoPoint, GeoPolygon
 from geostructures.time import GEOTIME_TYPE, _TimeColumns
 
-_STORE = Union[LineStore, PolygonStore]
+_STORE = Union[LineStore, PolygonStore, MultiPointStore, MultiLineStore, MultiPolygonStore]
+_MULTI_SHAPE = Union[MultiGeoPoint, MultiGeoLineString, MultiGeoPolygon]
+
+# A shape's layout, the rows of its coordinates (an array for each line, ring
+# or multipoint) and, for each further level of its store's offsets, innermost
+# first, how many of the level below each thing in it has
+_ROWS = Tuple[str, List[np.ndarray], List[List[int]]]
 
 
 class StoredGeometry:
@@ -150,8 +160,8 @@ class StoredGeometry:
             coords, offsets = parts[0]
             return _of_width(coords, width), offsets
 
-        # Which store each row is in, then each ring (of polygons), then each
-        # vertex; compacted, a store's are in order
+        # Which store each row is in, then each of its parts, level by level
+        # (a polygon's rings, say), then each vertex; compacted, a store's are in order
         which, joined = held._which, []
         for level in reversed(range(len(parts[0][1]))):
             lengths = np.empty(len(which), dtype=np.int64)
@@ -263,14 +273,20 @@ class LazyStored(LazyShapes):
         """
         count = in_place_changes()
         if self._looked != count:
-            # A shape drops the array it was created with when that is
-            # replaced, and a polygon also when its holes are
-            self._changed = [
-                row for row, shape in self._source.shapes.items()
-                if any('_coords' not in x.__dict__ for x in (shape, *getattr(shape, 'holes', ())))
-            ]
+            self._changed = [row for row, shape in self._source.shapes.items() if self._differs(row, shape)]
             self._looked = count
         return self._changed
+
+    def _differs(self, row: int, shape: BaseShape) -> bool:
+        """Whether shape, created for row, has been given other coordinates since"""
+        if isinstance(shape, MultiShapeBase):
+            # Its parts can be replaced by others that hold arrays, and points
+            # hold none, so the coordinates themselves are compared
+            stored = cast(MultiShapeBase, self.geometry.shape(row, None, None))
+            return not _same_parts(stored.geoshapes, shape.geoshapes)
+        # A shape drops the array it was created with when that is replaced,
+        # and a polygon also when its holes are
+        return any('_coords' not in x.__dict__ for x in (shape, *getattr(shape, 'holes', ())))
 
     def compacted(self) -> 'LazyStored':
         """
@@ -324,35 +340,37 @@ class LazyStored(LazyShapes):
     @classmethod
     def from_shapes(cls, shapes: Sequence[BaseShape]) -> 'LazyStored':
         """
-        The same shapes, all lines or all polygons, with their coordinates
-        copied into stores (one for each layout), their times and their
-        properties. The shapes themselves are not kept.
+        The same shapes, all of one type, with their coordinates copied into
+        stores (one for each layout), their times and their properties. The
+        shapes themselves are not kept.
 
         Raises:
             ValueError: for a shape no store holds yet (any but a
-                GeoLineString, or a GeoPolygon whose holes are GeoPolygons),
-                shapes of both types, or one its store could not hold exactly:
-                with no vertices, a NaN Z or M, or Z (or M) on only some of
-                its vertices; or a polygon with the like (see _polygon_rows)
+                GeoLineString, a GeoPolygon whose holes are GeoPolygons, or a
+                multi-shape of such parts or of GeoPoints), shapes of more
+                than one type, or one its store could not hold exactly: with
+                no vertices or no parts, a NaN Z or M, or Z (or M) on only
+                some of its vertices; or a polygon or part with the like (see
+                _polygon_rows and _multi_rows)
         """
         kinds = {type(shape) for shape in shapes}
-        for kind in kinds - {GeoLineString, GeoPolygon}:
+        for kind in kinds - set(_KINDS):
             raise ValueError(f'No store holds a {kind.__name__}')
         if len(kinds) > 1:
-            raise ValueError('No store holds both lines and polygons')
-        # The rows of each shape: a line's vertices, or each ring's
-        rows_of = _polygon_rows if GeoPolygon in kinds else _line_rows
-        groups: Dict[str, List[List[np.ndarray]]] = {}
+            names = [name for kind, (name, *_) in _KINDS.items() if kind in kinds]
+            raise ValueError(f'No store holds both {" and ".join(names)}')
+        _, rows_of, store_type = _KINDS[kinds.pop() if kinds else GeoLineString]
+        groups: Dict[str, List[_ROWS]] = {}
         # Each row's layout, and its position among the shapes of that layout
         places: List[Tuple[str, int]] = []
         for shape in shapes:
-            layout, arrays = rows_of(shape)
-            held = groups.setdefault(layout, [])
-            places.append((layout, len(held)))
-            held.append(arrays)
+            rows = rows_of(shape)
+            held = groups.setdefault(rows[0], [])
+            places.append((rows[0], len(held)))
+            held.append(rows)
 
         stores: Tuple[_STORE, ...] = tuple(
-            _store_of(group, layout, GeoPolygon in kinds) for layout, group in groups.items()
+            _store_of(group, store_type) for group in groups.values()
         ) or (LineStore(np.empty((0, 2)), np.zeros(1, dtype=np.int64)),)
         if len(stores) == 1:
             geometry = StoredGeometry(stores)
@@ -410,46 +428,143 @@ def _of_width(coords: np.ndarray, width: int) -> np.ndarray:
     return np.ascontiguousarray(coords[:, :width])
 
 
-def _line_rows(shape: BaseShape) -> Tuple[str, List[np.ndarray]]:
-    """A line's layout, and its vertices (or those of one ring of a polygon) as an array of it"""
+def _vertex_values(vertices: Iterable[Coordinate]) -> List[Tuple]:
+    """The values of each Coordinate, as value_rows gives them"""
+    return [(x.longitude, x.latitude, x.z, x.m) for x in vertices]
+
+
+def _same_parts(stored: Sequence[BaseShape], parts: Sequence[BaseShape]) -> bool:
+    """
+    Whether parts are of the same types, with the same coordinates in the same
+    order, as those a store gives (stored). Times and properties are not
+    compared, and no array is made into Coordinates to be kept.
+    """
+    # pylint: disable=protected-access
+    if [type(x) for x in stored] != [type(x) for x in parts]:
+        return False
+    for mine, theirs in zip(stored, parts):
+        if isinstance(mine, GeoPoint):
+            points = mine.coordinate, cast(GeoPoint, theirs).coordinate
+            if _vertex_values(points[:1]) != _vertex_values(points[1:]):
+                return False
+            continue
+        if not _same_parts(getattr(mine, 'holes', ()), getattr(theirs, 'holes', ())):
+            return False
+        line = cast(Union[GeoLineString, GeoPolygon], theirs)
+        array, layout = cast(Tuple[np.ndarray, str], cast(GeoLineString, mine)._stored_array())
+        held = line._stored_array()
+        if held is not None:
+            same = held[1] == layout and np.array_equal(held[0], array)
+        else:
+            same = _vertex_values(getattr(line, line._coordinate_attr)) == value_rows(array, layout)
+        if not same:
+            return False
+    return True
+
+
+def _coordinate_rows(vertices: Sequence[Coordinate]) -> Tuple[str, np.ndarray]:
+    """The layout of some Coordinates, and an array of them"""
+    kinds = {(x.z is not None, x.m is not None) for x in vertices}
+    if len(kinds) != 1:
+        raise ValueError('A stored line must have a vertex, and Z (or M) on every vertex or none')
+    return layout_of(*kinds.pop()), np.array([x.to_float() for x in vertices], dtype=np.float64)
+
+
+def _line_rows(shape: BaseShape) -> _ROWS:
+    """The rows of a line, or of a polygon's outline"""
     # pylint: disable=protected-access
     line = cast(Union[GeoLineString, GeoPolygon], shape)
     stored = line._stored_array()
     if stored is not None:
-        return stored[1], [stored[0]]
-    vertices = getattr(line, line._coordinate_attr)
-    kinds = {(x.z is not None, x.m is not None) for x in vertices}
-    if len(kinds) != 1:
-        raise ValueError('A stored line must have a vertex, and Z (or M) on every vertex or none')
-    return layout_of(*kinds.pop()), [np.array([x.to_float() for x in vertices], dtype=np.float64)]
+        return stored[1], [stored[0]], []
+    layout, array = _coordinate_rows(getattr(line, line._coordinate_attr))
+    return layout, [array], []
 
 
-def _polygon_rows(shape: BaseShape) -> Tuple[str, List[np.ndarray]]:
+def _polygon_rows(shape: BaseShape) -> _ROWS:
     """
-    A polygon's layout, and its rings, outline first, as arrays of it. Raises
-    ValueError for one its store would not give back as it is: with a hole
-    that is not a GeoPolygon, has a time or properties, or another layout; or
-    a ring that is clockwise, or has fewer than four vertices.
+    The rows of a polygon, its rings, outline first. Raises ValueError for one
+    its store would not give back as it is: with a hole that is not a
+    GeoPolygon, has a time or properties, or another layout; or a ring that is
+    clockwise, or has fewer than four vertices.
     """
     # pylint: disable=protected-access,unidiomatic-typecheck
     polygon = cast(GeoPolygon, shape)
-    layout, rings = _line_rows(polygon)
+    layout, rings, _ = _line_rows(polygon)
     for hole in polygon.holes:
         if type(hole) is not GeoPolygon or hole.dt is not None or hole._properties:
             raise ValueError('No store holds a hole that is not a GeoPolygon, or has a time or properties')
-        hole_layout, ring = _line_rows(hole)
+        hole_layout, ring, _ = _line_rows(hole)
         if hole_layout != layout:
             raise ValueError("A stored polygon's holes must have Z (or M) where its outline does")
         rings += ring
     if any(len(ring) < 4 or not ring_is_counter_clockwise(ring) for ring in rings):
         raise ValueError("A stored polygon's rings must be counter-clockwise, of four vertices or more")
-    return layout, rings
+    return layout, rings, [[len(rings)]]
 
 
-def _store_of(group: List[List[np.ndarray]], layout: str, polygons: bool) -> _STORE:
-    """A store of the shapes whose rows (see _line_rows and _polygon_rows) are given"""
-    arrays = [array for shape in group for array in shape]
-    coords, offsets = np.concatenate(arrays), np.cumsum([0, *map(len, arrays)])
-    if polygons:
-        return PolygonStore.from_arrays(coords, offsets, np.cumsum([0, *map(len, group)]), layout)
-    return LineStore.from_arrays(coords, offsets, layout)
+def _together(rows: List[_ROWS]) -> Tuple[List[np.ndarray], List[List[int]]]:
+    """The arrays, and the counts of each level, of several shapes, one shape's after another's"""
+    return (
+        [array for x in rows for array in x[1]],
+        [[n for counts in level for n in counts] for level in zip(*(x[2] for x in rows))],
+    )
+
+
+def _point_rows(shape: BaseShape) -> _ROWS:
+    """The one row of a point"""
+    layout, array = _coordinate_rows([cast(GeoPoint, shape).coordinate])
+    return layout, [array], []
+
+
+# The type of a multi-shape's parts where a store holds it, and their rows
+_PARTS: Dict[type, Tuple[type, Callable[[BaseShape], _ROWS]]] = {
+    MultiGeoPoint: (GeoPoint, _point_rows),
+    MultiGeoLineString: (GeoLineString, _line_rows),
+    MultiGeoPolygon: (GeoPolygon, _polygon_rows),
+}
+
+
+def _multi_rows(shape: BaseShape) -> _ROWS:
+    """
+    The rows of a multi-shape: its parts', one after another. Raises
+    ValueError for one its store would not give back as it is: with no parts,
+    parts of another type (a circle in a multipolygon), with a time or
+    properties, or of more than one layout, or a part no store holds.
+    """
+    # pylint: disable=protected-access,unidiomatic-typecheck
+    parts = cast(_MULTI_SHAPE, shape).geoshapes
+    part_type, rows_of = _PARTS[type(shape)]
+    if any(type(x) is not part_type or x.dt is not None or x._properties for x in parts):
+        raise ValueError(
+            f'No store holds a {type(shape).__name__} with a part that is not a {part_type.__name__}, '
+            'or has a time or properties'
+        )
+    rows = [rows_of(x) for x in parts]
+    if len({x[0] for x in rows}) != 1:
+        raise ValueError('A stored multi-shape must have a part, and Z (or M) on every part or none')
+    arrays, counts = _together(rows)
+    if isinstance(shape, MultiGeoPoint):
+        # Held as one line of points is
+        return rows[0][0], [np.concatenate(arrays)], []
+    return rows[0][0], arrays, [*counts, [len(parts)]]
+
+
+# The shapes stores hold: what several are called, a shape's rows and its store
+_KINDS: Dict[type, Tuple[str, Callable[[BaseShape], _ROWS], Any]] = {
+    GeoLineString: ('lines', _line_rows, LineStore),
+    GeoPolygon: ('polygons', _polygon_rows, PolygonStore),
+    MultiGeoPoint: ('multipoints', _multi_rows, MultiPointStore),
+    MultiGeoLineString: ('multilinestrings', _multi_rows, MultiLineStore),
+    MultiGeoPolygon: ('multipolygons', _multi_rows, MultiPolygonStore),
+}
+
+
+def _store_of(group: List[_ROWS], store_type: Any) -> _STORE:
+    """A store of the shapes, all of one layout, whose rows are given"""
+    arrays, counts = _together(group)
+    return store_type.from_arrays(
+        np.concatenate(arrays),
+        *(np.cumsum([0, *x]) for x in (map(len, arrays), *counts)),
+        layout=group[0][0],
+    )
