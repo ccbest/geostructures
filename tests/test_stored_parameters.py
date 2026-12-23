@@ -326,6 +326,35 @@ def test_shapely_and_ragged_arrays(geodesic_algorithm, kind, mix):
         out.flags.writeable = True
 
 
+@pytest.mark.parametrize('layouts', [['xyz'], ['xyzm'], list(LAYOUTS)], ids=['xyz', 'xyzm', 'every layout'])
+@pytest.mark.parametrize('every', [True, False], ids=['every radius 0', 'some radii 0'])
+def test_exports_of_circles_of_radius_0(geodesic_algorithm, layouts, every):
+    """Under Vincenty alone, a circle of radius 0 is drawn with its centre's Z"""
+    shapely = pytest.importorskip('shapely')
+    shapes = [
+        GeoCircle(Coordinate(i, i / 2, **dict(zip(layouts[i % len(layouts)][2:], (i + .5, 7.)))),
+                  0. if every or i % 3 == 0 else 100. * i, dt=T0, properties={'id': i})
+        for i in range(24)
+    ]
+    for idx in (range(24), [3, 3, 0], [1, 2], [23, 2, 6, 4]):
+        fc = _stored(shapes)._subset(np.array(idx))
+        listed = FeatureCollection([shapes[i] for i in idx])
+        made = fc.to_shapely()
+        assert _wkb(made) == _wkb(listed.to_shapely())
+        for include_z in (None, True, False):
+            _same_ragged(fc.to_ragged_array(include_z), listed.to_ragged_array(include_z))
+        assert _created(fc) == 0
+        assert _wkb(made) == _wkb([x.to_shapely() for x in fc])
+        assert shapely.has_z(made).tolist() == [
+            geodesic_algorithm == 'vincenty' and x.radius == 0 and x.center.z is not None for x in listed
+        ]
+    pytest.importorskip('geopandas')
+    fc, listed = _stored(shapes), FeatureCollection(shapes)
+    mine, theirs = fc.to_geopandas(), listed.to_geopandas()
+    assert _wkb(mine.geometry) == _wkb(theirs.geometry)
+    assert mine.drop(columns='geometry').equals(theirs.drop(columns='geometry'))
+
+
 @KINDS
 def test_crs(kind):
     pytest.importorskip('pyproj')

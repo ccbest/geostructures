@@ -164,18 +164,31 @@ def _outlines_by_array(lons: np.ndarray, lats: np.ndarray, radii: np.ndarray) ->
     return out
 
 
-def _outlines_by_circle(lons: np.ndarray, lats: np.ndarray, radii: np.ndarray) -> np.ndarray:
-    """Each circle's closed outline under any geodesic algorithm, drawn one circle at a time"""
+def _outlines_by_circle(
+    lons: np.ndarray, lats: np.ndarray, radii: np.ndarray, zs: Optional[np.ndarray] = None
+) -> np.ndarray:
+    """
+    Each circle's closed outline under any geodesic algorithm, drawn one
+    circle at a time. Given the centres' Z, any drawn with it (one of radius 0
+    under Vincenty, whose outline is the centre itself) has it as a third
+    column, NaN for the others; where none is, there is no such column.
+    """
     bearings, haversine = _circle_bearings(), _active_is_haversine()
-    out = []
-    for lon, lat, radius in zip(lons.tolist(), lats.tolist(), radii.tolist()):
-        given = Coordinate(lon, lat), bearings, [radius] * len(bearings)
+    centers = zip(lons.tolist(), lats.tolist(), *([] if zs is None else [zs.tolist()]))
+    out, drawn_z = [], []
+    for center, radius in zip(centers, radii.tolist()):
+        given = Coordinate(*center), bearings, [radius] * len(bearings)
         if haversine:
             out.append(_outline_array(*given, closed=True))
         else:
-            points = [(x.longitude, x.latitude) for x in _outline_points(*given)]
-            out.append(np.array([*points, points[0]]))
-    return np.concatenate(out) if out else np.empty((0, 2))
+            points = _outline_points(*given)
+            out.append(np.array([(x.longitude, x.latitude) for x in (*points, points[0])]))
+            drawn_z.append(points[0].z)
+    coords = np.concatenate(out) if out else np.empty((0, 2))
+    if any(z is not None for z in drawn_z):
+        # (As floats, None is NaN)
+        coords = np.column_stack([coords, np.repeat(np.array(drawn_z, dtype=np.float64), len(bearings) + 1)])
+    return coords
 
 
 @lru_cache(maxsize=None)
@@ -454,10 +467,12 @@ class CircleStore(ParameterStore):
         return positions is not None and len(positions) * _FEW < len(self)
 
     def _outlines(self) -> Tuple[np.ndarray, int]:
-        # A circle is drawn without its centre's Z
-        draw = _outlines_by_array if _active_is_haversine() and _outlines_match() else _outlines_by_circle
-        coords, size = draw(*self._circles()), len(_circle_bearings()) + 1
-        undrawn = np.flatnonzero(np.isnan(coords[::size]).any(axis=1))
+        if _active_is_haversine() and _outlines_match():
+            coords = _outlines_by_array(*self._circles())
+        else:
+            coords = _outlines_by_circle(*self._circles(), self._columns[2] if 'z' in self._layout else None)
+        size = len(_circle_bearings()) + 1
+        undrawn = np.flatnonzero(np.isnan(coords[::size, :2]).any(axis=1))
         if len(undrawn):
             # Shapely refuses the ring GeoCircle.to_shapely gives it here too
             raise ValueError(
@@ -501,6 +516,23 @@ class CircleStore(ParameterStore):
                 return _circle_envelopes(*(x[positions] for x in self._circles()))
             self._envelopes = _read_only(_circle_envelopes(*self._circles()))
         return self._envelopes if positions is None else self._envelopes[positions]
+
+    def geometries(self) -> np.ndarray:
+        shapely = _shapely()
+        coords, (rings, polygons) = self.ragged()
+        if coords.shape[1] == 2:
+            return shapely.from_ragged_array(shapely.GeometryType.POLYGON, coords, (rings, polygons))
+        # Only some may be drawn with Z, and the others' polygons are 2D
+        size = len(_circle_bearings()) + 1
+        with_z = ~np.isnan(coords[::size, 2])
+        out = np.empty(len(self), dtype=object)
+        for rows, width in ((with_z, 3), (~with_z, 2)):
+            count = np.arange(rows.sum() + 1)
+            out[rows] = shapely.from_ragged_array(
+                shapely.GeometryType.POLYGON,
+                np.ascontiguousarray(coords[np.repeat(rows, size), :width]), (count * size, count)
+            )
+        return out
 
     def shape(
         self, i: int, dt: Optional[GEOTIME_TYPE] = None, properties: Optional[Dict] = None

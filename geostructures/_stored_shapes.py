@@ -161,7 +161,7 @@ class StoredGeometry:
         held = self.compacted()
         parts = [store.ragged() for store in held.stores]
         if include_z is None:
-            # (A circle is drawn without its centre's)
+            # (A circle is drawn without its centre's, but for one of radius 0 under Vincenty)
             include_z = any(coords.shape[1] == 3 for coords, _ in parts)
         width = 3 if include_z else 2
         if held._which is None:

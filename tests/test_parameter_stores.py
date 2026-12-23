@@ -88,6 +88,13 @@ def _make(kind, n, layout='xy', seed=0):
     return STORES[kind].from_arrays(*columns, layout=layout), public_shapes(kind, columns, layout)
 
 
+def _drawable(n, layout='xy', seed=0):
+    """The columns of random_circles, none touching a pole exactly: such a one may have no first position"""
+    columns = random_circles(n, layout, seed)
+    columns[-1] = np.where(np.arange(n) % 5 == 3, columns[-1] * .99, columns[-1])
+    return columns
+
+
 # ------------------------------------------------- numpy against Python's math
 
 @pytest.mark.parametrize('name', _parameter_stores._MATH)
@@ -228,13 +235,10 @@ def test_bounds_follow_the_algorithm_and_envelopes_do_not(monkeypatch):
 @pytest.mark.parametrize('layout', LAYOUTS)
 def test_outlines_equal_the_shapes(geodesic_algorithm, kind, layout):
     n = 6_000 if layout == 'xy' and geodesic_algorithm == 'haversine' else 200
-    columns = RANDOM[kind](n, layout, seed=6)
+    columns = (_drawable if kind is GeoCircle else random_boxes)(n, layout, seed=6)
     if kind is GeoCircle:
-        # (One touching a pole may have no first position, and no polygon)
-        columns[-1] = np.where(np.arange(n) % 5 == 3, columns[-1] * .99, columns[-1])
-        if 'z' in layout and geodesic_algorithm == 'vincenty':
-            # The shape draws one of radius 0 with its centre's Z then, and only then
-            columns[-1] = np.maximum(columns[-1], .001)
+        # (Those of radius 0 whose centre has Z are in test_outlines_of_radius_0)
+        columns[-1] = np.maximum(columns[-1], .001 if 'z' in layout else 0.)
     store, shapes = STORES[kind].from_arrays(*columns, layout=layout), public_shapes(kind, columns, layout)
     coords, (rings, polygons) = store.ragged()
     expected = [x._ring_arrays()[0] for x in shapes]
@@ -244,6 +248,30 @@ def test_outlines_equal_the_shapes(geodesic_algorithm, kind, layout):
     np.testing.assert_array_equal(polygons, np.arange(n + 1))
     shapely = pytest.importorskip('shapely')
     assert shapely.to_wkb(store.geometries()).tolist() == [x.to_shapely().wkb for x in shapes]
+
+
+@pytest.mark.parametrize('layout', LAYOUTS)
+@pytest.mark.parametrize('radii', ['every one 0', 'some 0', 'none 0'])
+def test_outlines_of_radius_0(geodesic_algorithm, layout, radii):
+    """Vincenty gives the centre itself back at a distance of 0, so its Z is drawn too; the others never do"""
+    columns = _drawable(40, layout, seed=8)
+    columns[-1] = np.where(np.arange(40) % 3 == 0, 0., np.maximum(columns[-1], .001))
+    rows = {'every one 0': slice(None, None, 3), 'some 0': slice(None), 'none 0': slice(1, None, 3)}[radii]
+    columns = [x[rows] for x in columns]
+    store, shapes = CircleStore.from_arrays(*columns, layout=layout), public_shapes(GeoCircle, columns, layout)
+    with_z = (columns[-1] == 0) & ('z' in layout and geodesic_algorithm == 'vincenty')
+    expected = [x._ring_arrays()[0] for x in shapes]
+    assert [x.shape[1] == 3 for x in expected] == with_z.tolist()
+
+    coords = store.ragged()[0]
+    assert coords.shape[1] == (3 if with_z.any() else 2)
+    for drawn, ring in zip(coords.reshape(len(shapes), -1, coords.shape[1]), expected):
+        np.testing.assert_array_equal(drawn[:, :ring.shape[1]], ring)
+        assert np.isnan(drawn[:, ring.shape[1]:]).all()
+    shapely = pytest.importorskip('shapely')
+    made = store.geometries()
+    assert shapely.has_z(made).tolist() == with_z.tolist()
+    assert shapely.to_wkb(made).tolist() == [x.to_shapely().wkb for x in shapes]
 
 
 @pytest.mark.filterwarnings('ignore:invalid value')
