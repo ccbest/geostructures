@@ -67,7 +67,7 @@ class _bounds_property(cached_property):  # pylint: disable=too-few-public-metho
     """
     A cached_property for bounds and what is worked out from them, except for
     shapes held in stores whose bounds depend on the geodesic algorithm
-    (circles): the collection keeps no value for those, so none is handed back
+    (curved ones): the collection keeps no value for those, so none is handed back
     once the algorithm has changed. (Its columns do, with the algorithm)
     """
 

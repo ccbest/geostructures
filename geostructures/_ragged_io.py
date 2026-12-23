@@ -14,7 +14,7 @@ import numpy as np
 from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._line_store import LineStore
 from geostructures._multi_stores import MultiLineStore, MultiPointStore, MultiPolygonStore
-from geostructures._parameter_stores import BoxStore, CircleStore
+from geostructures._parameter_stores import BoxStore, CircleStore, EllipseStore, RingStore
 from geostructures._point_store import _read_only
 from geostructures._polygon_store import PolygonStore
 from geostructures._stored_shapes import LazyStored, StoredGeometry
@@ -43,6 +43,8 @@ _TYPES: Dict[type, _GeometryType] = {
     MultiPolygonStore: _GeometryType.MULTIPOLYGON,
     BoxStore: _GeometryType.POLYGON,
     CircleStore: _GeometryType.POLYGON,
+    EllipseStore: _GeometryType.POLYGON,
+    RingStore: _GeometryType.POLYGON,
 }
 
 # What each array of offsets marks in a store of more than one, outermost

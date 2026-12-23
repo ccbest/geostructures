@@ -19,20 +19,24 @@ from geostructures._base import BaseShape, MultiShapeBase, in_place_changes
 from geostructures._light_table import LightTable
 from geostructures._line_store import LineStore
 from geostructures._multi_stores import MultiLineStore, MultiPointStore, MultiPolygonStore
-from geostructures._parameter_stores import BoxStore, CircleStore, ParameterStore
+from geostructures._parameter_stores import (
+    BoxStore, CircleStore, EllipseStore, ParameterStore, RingStore
+)
 from geostructures._polygon_store import PolygonStore
 from geostructures._shapely_io import LazyShapes, _carried_shapes, _Source
 from geostructures._vertex_storage import layout_of, ring_is_counter_clockwise, value_rows
 from geostructures.coordinates import Coordinate
 from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
-from geostructures.structures import GeoBox, GeoCircle, GeoLineString, GeoPoint, GeoPolygon
+from geostructures.structures import (
+    GeoBox, GeoCircle, GeoEllipse, GeoLineString, GeoPoint, GeoPolygon, GeoRing
+)
 from geostructures.time import GEOTIME_TYPE, _TimeColumns
 
 _STORE = Union[LineStore, PolygonStore, MultiPointStore, MultiLineStore, MultiPolygonStore, ParameterStore]
 _MULTI_SHAPE = Union[MultiGeoPoint, MultiGeoLineString, MultiGeoPolygon]
 
 # A shape's layout, the rows of its coordinates (an array for each line, ring
-# or multipoint; one row of its values for a box or circle) and, for each
+# or multipoint; one row of its values for a box or curved shape) and, for each
 # further level of its store's offsets, innermost first, how many of the level
 # below each thing in it has
 _ROWS = Tuple[str, List[np.ndarray], List[List[int]]]
@@ -161,7 +165,7 @@ class StoredGeometry:
         held = self.compacted()
         parts = [store.ragged() for store in held.stores]
         if include_z is None:
-            # (A circle is drawn without its centre's, but for one of radius 0 under Vincenty)
+            # (A curve is drawn without its centre's, but for one of radius 0 under Vincenty)
             include_z = any(coords.shape[1] == 3 for coords, _ in parts)
         width = 3 if include_z else 2
         if held._which is None:
@@ -292,9 +296,9 @@ class LazyStored(LazyShapes):
             # hold none, so the coordinates themselves are compared
             stored = cast(MultiShapeBase, self.geometry.shape(row, None, None))
             return not _same_parts(stored.geoshapes, shape.geoshapes)
-        if isinstance(shape, (GeoBox, GeoCircle)):
+        if isinstance(shape, tuple(_PARAMETERS)):
             # These hold no array either
-            return bool(shape.holes) or _values(shape) != _values(self.geometry.shape(row, None, None))
+            return bool(getattr(shape, 'holes')) or _values(shape) != _values(self.geometry.shape(row, None, None))
         # A shape drops the array it was created with when that is replaced,
         # and a polygon also when its holes are
         return any('_coords' not in x.__dict__ for x in (shape, *getattr(shape, 'holes', ())))
@@ -341,9 +345,9 @@ class LazyStored(LazyShapes):
         properties: Optional[Sequence[Optional[Dict]]] = None,
     ) -> 'LazyStored':
         """
-        The boxes (BoxStore) or circles (CircleStore) that arrays of their
-        values define (see ParameterStore.from_arrays), with the time and
-        properties of each
+        The boxes (BoxStore), circles (CircleStore), ellipses (EllipseStore)
+        or rings (RingStore) that arrays of their values define (see
+        ParameterStore.from_arrays), with the time and properties of each
         """
         return cls(StoredGeometry((store_type.from_arrays(*columns, layout=layout),)), times, properties)
 
@@ -374,12 +378,13 @@ class LazyStored(LazyShapes):
         Raises:
             ValueError: for a shape no store holds yet (any but a
                 GeoLineString, a GeoPolygon whose holes are GeoPolygons, a
-                multi-shape of such parts or of GeoPoints, or a GeoBox or
-                GeoCircle without holes), shapes of more than one type, or
-                one its store could not hold exactly: with no vertices or no
-                parts, a NaN Z or M, an infinite radius, or Z (or M) on only
-                some of its vertices; or a polygon or part with the like (see
-                _polygon_rows, _multi_rows and _parameter_rows)
+                multi-shape of such parts or of GeoPoints, or a GeoBox,
+                GeoCircle, GeoEllipse or GeoRing without holes), shapes of
+                more than one type, or one its store could not hold exactly:
+                with no vertices or no parts, a NaN Z or M, an infinite radius
+                or angle, or Z (or M) on only some of its vertices; or a
+                polygon or part with the like (see _polygon_rows, _multi_rows
+                and _parameter_rows)
         """
         kinds = {type(shape) for shape in shapes}
         for kind in kinds - set(_KINDS):
@@ -578,20 +583,26 @@ def _multi_rows(shape: BaseShape) -> _ROWS:
     return rows[0][0], arrays, [*counts, [len(parts)]]
 
 
+# What defines each shape a ParameterStore holds: its coordinates, and then its sizes
+_PARAMETERS: Dict[type, Tuple[str, ...]] = {
+    GeoBox: ('nw_bound', 'se_bound'),
+    GeoCircle: ('center', 'radius'),
+    GeoEllipse: ('center', 'semi_major', 'semi_minor', 'rotation'),
+    GeoRing: ('center', 'inner_radius', 'outer_radius', 'angle_min', 'angle_max'),
+}
+
+
 def _values(shape: BaseShape) -> Tuple[Any, ...]:
-    """What defines a box or a circle: its coordinates, and then its radius"""
-    if isinstance(shape, GeoBox):
-        return shape.nw_bound, shape.se_bound
-    circle = cast(GeoCircle, shape)
-    return circle.center, circle.radius
+    """What defines a box or a curved shape, in its store's order"""
+    return tuple(getattr(shape, name) for name in _PARAMETERS[type(shape)])
 
 
 def _parameter_rows(shape: BaseShape) -> _ROWS:
     """
-    The one row of a box or a circle: its values, in its store's order. Raises
+    The one row of a box or a curved shape: its values, in its store's order. Raises
     ValueError for one with holes, or a box with Z (or M) on one corner only.
     """
-    if cast(Union[GeoBox, GeoCircle], shape).holes:
+    if getattr(shape, 'holes'):
         raise ValueError(f'No store holds a {type(shape).__name__} with holes')
     values: List[float] = []
     kinds = set()
@@ -615,6 +626,8 @@ _KINDS: Dict[type, Tuple[str, Callable[[BaseShape], _ROWS], Any]] = {
     MultiGeoPolygon: ('multipolygons', _multi_rows, MultiPolygonStore),
     GeoBox: ('boxes', _parameter_rows, BoxStore),
     GeoCircle: ('circles', _parameter_rows, CircleStore),
+    GeoEllipse: ('ellipses', _parameter_rows, EllipseStore),
+    GeoRing: ('rings', _parameter_rows, RingStore),
 }
 
 

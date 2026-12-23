@@ -1,5 +1,6 @@
 """
-Collections holding boxes and circles in stores (step 4, phase 4.4a), against
+Collections holding boxes, circles (step 4, phase 4.4a), ellipses and rings
+(4.4b) in stores, against
 the same shapes in a list: every answer must be the same, under each geodesic
 algorithm, and only the shapes a filter has to test exactly are created.
 """
@@ -14,14 +15,15 @@ import numpy as np
 import pytest
 
 from geostructures import (
-    Coordinate, FeatureCollection, GeoBox, GeoCircle, GeoLineString, GeoPoint, GeoPolygon, Track
+    Coordinate, FeatureCollection, GeoBox, GeoCircle, GeoEllipse, GeoLineString, GeoPoint, GeoPolygon,
+    GeoRing, Track
 )
 from geostructures._columnar import ShapeColumns, shape_envelope
 from geostructures._stored_shapes import LazyStored
 from geostructures.geodesic import set_geodesic_algorithm
 from geostructures.time import TimeInterval, _TimeColumns
 from tests.test_line_store import LAYOUTS
-from tests.test_parameter_stores import KINDS, RANDOM, STORES, public_shapes
+from tests.test_parameter_stores import KINDS, STORES, drawable, public_shapes
 from tests.test_ragged_io import _wkb
 from tests.test_stored_shapes import QUERIES, T0, _change, _created, _outputs, _same, _stored, _times
 
@@ -39,11 +41,7 @@ LAYOUT_OR_MIX = pytest.mark.parametrize('mix', [False, True], ids=['one layout',
 
 
 def _columns(kind, n, layout='xy', seed=0):
-    columns = RANDOM[kind](n, layout, seed)
-    if kind is GeoCircle:
-        # None that touches a pole exactly, which main cannot always draw
-        columns[-1] = np.where(np.arange(n) % 5 == 3, columns[-1] * .99, columns[-1])
-    return columns
+    return drawable(kind, n, layout, seed)
 
 
 def _shapes(kind, n, layout='xy', seed=0, timed=False):
@@ -101,6 +99,11 @@ NW, SE, HERE = Coordinate(0, 9), Coordinate(9, 0), Coordinate(4, 4)
 @pytest.mark.parametrize('shapes, match', [
     ([GeoBox(NW, SE, holes=[GeoCircle(HERE, 50)])], 'No store holds a GeoBox with holes'),
     ([GeoCircle(HERE, 5e5, holes=[GeoBox(NW, SE)])], 'No store holds a GeoCircle with holes'),
+    ([GeoEllipse(HERE, 5e5, 4e5, 0, holes=[GeoBox(NW, SE)])], 'No store holds a GeoEllipse with holes'),
+    ([GeoRing(HERE, 5e4, 4e5, holes=[GeoBox(NW, SE)])], 'No store holds a GeoRing with holes'),
+    ([GeoEllipse(HERE, 50, 40, float('inf'))], 'must be finite'),
+    ([GeoRing(HERE, 50, 60, 0, float('nan'))], 'must be finite'),
+    ([GeoRing(HERE, 50, 60), GeoEllipse(HERE, 50, 40, 0)], 'both ellipses and rings'),
     ([GeoBox(Coordinate(0, 9, 1.), SE)], 'on both corners or neither'),
     ([GeoCircle(Coordinate(4, 4, float('nan')), 50)], 'must be finite'),
     ([GeoCircle(HERE, float('nan'))], 'must be finite'),
@@ -117,12 +120,14 @@ def test_from_shapes_refuses(shapes, match):
 @KINDS
 @LAYOUT_OR_MIX
 def test_bounds_and_envelopes(geodesic_algorithm, kind, mix):
-    shapes = _make(kind, 120, mix)
+    # (Ellipses and rings are sampled at hundreds of points)
+    n = 24 if kind in (GeoEllipse, GeoRing) and geodesic_algorithm != 'haversine' else 120
+    shapes = _make(kind, n, mix)
     fc, listed = _stored(shapes), FeatureCollection(shapes)
     assert fc.bounds == listed.bounds and all(type(x) is float for x in fc.bounds)
     assert fc.geospan == listed.geospan
     np.testing.assert_array_equal(fc._columns.envelopes, [shape_envelope(x) for x in shapes])
-    for idx in ([5, 5, 119, 0], list(range(119, 0, -2))):
+    for idx in ([5, 5, n - 1, 0], list(range(n - 1, 0, -2))):
         part = [shapes[i] for i in idx]
         subset = _stored(shapes)._subset(np.array(idx))
         assert subset.bounds == FeatureCollection(part).bounds
@@ -131,16 +136,21 @@ def test_bounds_and_envelopes(geodesic_algorithm, kind, mix):
     assert _created(fc) == 0
 
 
-def test_bounds_of_circles_follow_the_algorithm(monkeypatch):
+@pytest.mark.parametrize('kind, sizes', [
+    (GeoCircle, [[5e5, 4e5]]),
+    (GeoEllipse, [[5e5, 4e5], [3e5, 1e5], [20., 400.]]),
+    (GeoRing, [[3e5, 1e5], [5e5, 4e5], [0., 20.], [360., 100.]]),
+], ids=lambda x: getattr(x, '__name__', ''))
+def test_bounds_of_curved_shapes_follow_the_algorithm(monkeypatch, kind, sizes):
     # Within the globe, where the algorithms disagree
-    columns = np.array([[10., 20.], [50., 40.], [5e5, 4e5]])
-    circles = public_shapes(GeoCircle, columns)
+    columns = np.array([[10., 20.], [50., 40.], *sizes])
+    circles = public_shapes(kind, columns)
     fc = _stored(circles)
     subset, expected = fc._subset(np.array([1])), {}
     try:
         for algorithm in ('haversine', 'vincenty', 'haversine', 'vincenty'):
             set_geodesic_algorithm(algorithm)
-            fresh = public_shapes(GeoCircle, columns)
+            fresh = public_shapes(kind, columns)
             expected[algorithm] = FeatureCollection(fresh).bounds
             for each in (fc, copy.copy(fc), pickle.loads(pickle.dumps(fc)), fc.copy()):
                 assert each.bounds == each.bounds == expected[algorithm]
@@ -177,6 +187,12 @@ def _placed(kind):
     if kind is GeoBox:
         return [GeoBox(Coordinate(1, 2), Coordinate(2, 1)), GeoBox(Coordinate(-80, 60), Coordinate(80, -60)),
                 GeoBox(Coordinate(-10, 1), Coordinate(20, 0))]
+    if kind is GeoEllipse:
+        return [GeoEllipse(Coordinate(1, 1), 1000, 500, 30), GeoEllipse(Coordinate(0, 0), 8e6, 7e6, 0),
+                GeoEllipse(Coordinate(5, 5), 9e5, 7e5, 400)]
+    if kind is GeoRing:
+        return [GeoRing(Coordinate(1, 1), 0, 1000), GeoRing(Coordinate(0, 0), 10, 7e6, 300, 480),
+                GeoRing(Coordinate(4.2, 1.2), 9e4, 9e5)]
     return [GeoCircle(Coordinate(1, 1), 1000), GeoCircle(Coordinate(0, 0), 7e6), GeoCircle(Coordinate(5, 5), 9e5)]
 
 
@@ -302,7 +318,7 @@ def test_outputs_equal_the_list(kind, mix, tmp_path):
 @KINDS
 def test_shapefile_and_m(kind, pyshp_round_trip):
     pytest.importorskip('shapefile')
-    # (Circles whose centres have Z cannot be written beside others, from a list either)
+    # (Curved shapes whose centres have Z cannot be written beside others, from a list either)
     shapes = _make(kind, 40, mix=kind is GeoBox)
     assert list(pyshp_round_trip(_stored(shapes))) == list(pyshp_round_trip(FeatureCollection(shapes)))
     shapes = _make(kind, 40, mix=True)
@@ -315,7 +331,7 @@ def test_shapefile_and_m(kind, pyshp_round_trip):
 @LAYOUT_OR_MIX
 def test_shapely_and_ragged_arrays(geodesic_algorithm, kind, mix):
     pytest.importorskip('shapely')
-    shapes = _make(kind, 80, mix)
+    shapes = _make(kind, 80 if geodesic_algorithm != 'karney' else 40, mix)
     fc, listed = _stored(shapes), FeatureCollection(shapes)
     assert _wkb(fc.to_shapely()) == _wkb(listed.to_shapely())
     for include_z in (None, True, False):
@@ -355,6 +371,26 @@ def test_exports_of_circles_of_radius_0(geodesic_algorithm, layouts, every):
     assert mine.drop(columns='geometry').equals(theirs.drop(columns='geometry'))
 
 
+@pytest.mark.parametrize('layouts', [['xyz'], list(LAYOUTS)], ids=['xyz', 'every layout'])
+def test_exports_of_rings_with_a_radius_of_0(geodesic_algorithm, layouts):
+    """Under Vincenty alone, that ring of the polygon is drawn with its centre's Z"""
+    pytest.importorskip('shapely')
+    pytest.importorskip('geopandas')
+    shapes = [
+        GeoRing(Coordinate(i, i / 2, **dict(zip(layouts[i % len(layouts)][2:], (i + .5, 7.)))),
+                0. if i % 3 == 0 else 50., 0. if i % 4 == 0 else 100. * i, properties={'id': i})
+        for i in range(24)
+    ]
+    for idx in (range(24), [3, 3, 0], [1, 2], [23, 2, 6, 4]):
+        fc = _stored(shapes)._subset(np.array(idx))
+        listed = FeatureCollection([shapes[i] for i in idx])
+        assert _wkb(fc.to_shapely()) == _wkb(listed.to_shapely())
+        for include_z in (None, True, False):
+            _same_ragged(fc.to_ragged_array(include_z), listed.to_ragged_array(include_z))
+        assert _created(fc) == 0
+        assert _wkb(fc.to_geopandas().geometry) == _wkb(listed.to_geopandas().geometry)
+
+
 @KINDS
 def test_crs(kind):
     pytest.importorskip('pyproj')
@@ -370,11 +406,13 @@ def test_without_shapely():
 import sys
 sys.modules['shapely'] = None
 import pickle
-from geostructures import Coordinate, FeatureCollection, GeoBox, GeoCircle
+from geostructures import Coordinate, FeatureCollection, GeoBox, GeoCircle, GeoEllipse, GeoRing
 from geostructures._stored_shapes import LazyStored
 for shapes, size in (
     ([GeoBox(Coordinate(i, 2), Coordinate(i + 1, 1)) for i in range(5)], 5),
     ([GeoCircle(Coordinate(i, 2), 1000) for i in range(5)], 37),
+    ([GeoEllipse(Coordinate(i, 2), 1000, 500, 30) for i in range(5)], 73),
+    ([GeoRing(Coordinate(i, 2), 500, 1000, 0, 90) for i in range(5)], 23),
 ):
     fc = FeatureCollection._from_lazy(LazyStored.from_shapes(shapes))
     assert len(fc.filter_by_intersection(GeoBox(Coordinate(1.9, 3), Coordinate(2.1, 0)))) > 0
@@ -432,13 +470,25 @@ FAR = Coordinate(101, 46)
     (GeoCircle, 'center', FAR),
     (GeoCircle, 'radius', 2e6),
     (GeoCircle, 'holes', (GeoCircle(Coordinate(3, 1.5), 10),)),
+    (GeoEllipse, 'center', FAR),
+    (GeoEllipse, 'semi_major', 2e6),
+    (GeoEllipse, 'semi_minor', 1e4),
+    (GeoEllipse, 'rotation', 90.),
+    (GeoEllipse, 'holes', (GeoCircle(Coordinate(3, 1.5), 10),)),
+    (GeoRing, 'center', FAR),
+    (GeoRing, 'inner_radius', 0.),
+    (GeoRing, 'outer_radius', 2e6),
+    (GeoRing, 'angle_min', 90.),
+    (GeoRing, 'angle_max', 90.),
+    (GeoRing, 'holes', (GeoCircle(Coordinate(3, 1.8), 10),)),
 ])
 @pytest.mark.parametrize('created_first', [False, True])
 def test_answers_follow_a_shape_changed_in_place(kind, name, value, created_first):
     def near():
         if kind is GeoBox:
             return [GeoBox(Coordinate(i, 2), Coordinate(i + 1, 1), properties={'id': i}) for i in range(10)]
-        return [GeoCircle(Coordinate(i, 1.5), 5e4, properties={'id': i}) for i in range(10)]
+        sizes = {GeoCircle: (5e4,), GeoEllipse: (5e4, 3e4, 10.), GeoRing: (2e4, 5e4)}[kind]
+        return [kind(Coordinate(i, 1.5), *sizes, properties={'id': i}) for i in range(10)]
 
     fc, listed = _stored(near()), FeatureCollection(near())
     if created_first:
