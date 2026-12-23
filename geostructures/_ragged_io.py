@@ -14,6 +14,7 @@ import numpy as np
 from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._line_store import LineStore
 from geostructures._multi_stores import MultiLineStore, MultiPointStore, MultiPolygonStore
+from geostructures._parameter_stores import BoxStore, CircleStore
 from geostructures._point_store import _read_only
 from geostructures._polygon_store import PolygonStore
 from geostructures._stored_shapes import LazyStored, StoredGeometry
@@ -40,6 +41,8 @@ _TYPES: Dict[type, _GeometryType] = {
     MultiPointStore: _GeometryType.MULTIPOINT,
     MultiLineStore: _GeometryType.MULTILINESTRING,
     MultiPolygonStore: _GeometryType.MULTIPOLYGON,
+    BoxStore: _GeometryType.POLYGON,
+    CircleStore: _GeometryType.POLYGON,
 }
 
 # What each array of offsets marks in a store of more than one, outermost
@@ -308,14 +311,14 @@ def stored_to_ragged(
     shapes: Any, include_z: Optional[bool] = None, crs: Optional[str] = None
 ) -> Optional[Tuple[Any, np.ndarray, Tuple[np.ndarray, ...]]]:
     """
-    What shapely.to_ragged_array gives for the lines, polygons or multi-shapes
-    of a collection (its _shapes), read from their stores: only the
+    What shapely.to_ragged_array gives for the lines, polygons, multi-shapes,
+    boxes or circles of a collection (its _shapes), read from their stores: only the
     collection's own, in order. None where they cannot be read from there:
     shapes not held in stores, no shapes, or one changed in place.
 
     The coordinates are read-only, and cannot be made writable: those of a
     collection holding exactly its store's shapes are the store's own, unless
-    they are (multi)polygons with holes.
+    they are (multi)polygons with holes, or drawn (boxes and circles).
 
     Args:
         shapes:

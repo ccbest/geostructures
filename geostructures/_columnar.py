@@ -19,9 +19,11 @@ import numpy as np
 
 from geostructures import geodesic
 from geostructures._base import BaseShape
+from geostructures._bounds import _cap_envelope
 from geostructures._const import COORDINATE_TOLERANCE, EARTH_RADIUS_METERS
 from geostructures._geometry import ensure_edge_bounds
 from geostructures.coordinates import Coordinate
+from geostructures.geodesic import _active_algorithm
 from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
 from geostructures.structures import (
     GeoBox, GeoCircle, GeoEllipse, GeoLineString, GeoPoint, GeoPolygon, GeoRing
@@ -36,11 +38,6 @@ _ENVELOPE = Tuple[float, float, float, float]
 # Envelopes are padded well beyond the tolerance the exact predicates allow
 # when deciding whether edges touch
 _ENVELOPE_PAD = 10 * COORDINATE_TOLERANCE
-
-# Curved shapes are enveloped by a spherical cap. Ellipsoidal geodesic
-# algorithms (vincenty, karney) can reach ~0.6% further in latitude than the
-# spherical earth, so the cap radius is inflated to cover them
-_CAP_RADIUS_FACTOR = 1.01
 
 # Mirrors math.isclose's default, used by GeoPolygon._point_in_polygon
 _ISCLOSE_REL_TOL = 1e-9
@@ -84,25 +81,6 @@ def _lon_lat_envelope(lons: List[float], lats: List[float]) -> _ENVELOPE:
     if any(abs(a - b) > 180 for a, b in zip(lons, lons[1:])):
         return -math.inf, min(lats), math.inf, max(lats)
     return min(lons), min(lats), max(lons), max(lats)
-
-
-def _cap_envelope(center: Coordinate, radius: float) -> _ENVELOPE:
-    """The envelope of every point within radius meters of center"""
-    delta = math.degrees(radius * _CAP_RADIUS_FACTOR / EARTH_RADIUS_METERS)
-    lat = center.latitude
-    min_lat, max_lat = lat - delta, lat + delta
-    if min_lat <= -90 or max_lat >= 90:
-        # Covers a pole, and therefore every longitude
-        return -math.inf, max(min_lat, -90.), math.inf, min(max_lat, 90.)
-
-    # The widest point of a spherical cap isn't due east/west of its center
-    half_width = math.degrees(math.asin(min(
-        1., math.sin(math.radians(delta)) / math.cos(math.radians(lat))
-    )))
-    min_lon, max_lon = center.longitude - half_width, center.longitude + half_width
-    if min_lon < -180 or max_lon > 180:
-        return -math.inf, min_lat, math.inf, max_lat
-    return min_lon, min_lat, max_lon, max_lat
 
 
 def _with_holes(shape, envelope: _ENVELOPE) -> _ENVELOPE:
@@ -408,6 +386,9 @@ class ShapeColumns:
     over whatever has already been computed.
     """
 
+    # What bounds gave for shapes held in stores, and the geodesic algorithm it is for
+    _stored_bounds: Optional[Tuple[object, _ENVELOPE]] = None
+
     def __init__(self, shapes: Sequence[BaseShape]):
         self._shapes = shapes
 
@@ -443,8 +424,13 @@ class ShapeColumns:
         The (min_lon, min_lat, max_lon, max_lat) covering every shape's bounds,
         as combining each shape.bounds would give. Points come from their
         coordinate arrays, and shapes held in stores from those; only other
-        shapes are visited.
+        shapes are visited. Those of shapes held in stores are kept for the
+        geodesic algorithm active then.
         """
+        algorithm = _active_algorithm()
+        if self._stored_bounds is not None and self._stored_bounds[0] is algorithm:
+            return self._stored_bounds[1]
+
         if isinstance(self._shapes, LazyStored) and len(self._shapes):
             stored = self._shapes.geometry.bounds()
             changed = self._shapes.changed()
@@ -453,7 +439,8 @@ class ShapeColumns:
                 stored[changed] = [self._shapes[i].bounds for i in changed]
             min_lon, min_lat = stored[:, :2].min(axis=0).tolist()
             max_lon, max_lat = stored[:, 2:].max(axis=0).tolist()
-            return min_lon, min_lat, max_lon, max_lat
+            self._stored_bounds = algorithm, (min_lon, min_lat, max_lon, max_lat)
+            return self._stored_bounds[1]
 
         is_point, lons, lats = self._points
         all_bounds = [self._shapes[i].bounds for i in np.flatnonzero(~is_point).tolist()]

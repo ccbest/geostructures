@@ -53,6 +53,11 @@ if TYPE_CHECKING:  # pragma: no cover
     import shapefile
 
 
+def _circle_bearings(k: int = 36) -> List[float]:
+    """The bearings (degrees) of the k points a circle's outline is drawn with"""
+    return [math.degrees(math.pi * 2 / k * i) for i in range(k, 0, -1)]
+
+
 def _outline_points(
     center: Coordinate, bearings: List[float], distances: List[float]
 ) -> List[Coordinate]:
@@ -1191,7 +1196,7 @@ class GeoCircle(PolygonBase):
     def _outline_arguments(self, k: Optional[int]) -> Tuple[List[float], List[float]]:
         """The bearings and distances of the outline's points"""
         k = k or 36
-        return [math.degrees(math.pi * 2 / k * i) for i in range(k, 0, -1)], [self.radius] * k
+        return _circle_bearings(k), [self.radius] * k
 
     def bounding_coords(self, **kwargs) -> List[Coordinate]:
         coords = _outline_points(self.center, *self._outline_arguments(kwargs.get('k')))

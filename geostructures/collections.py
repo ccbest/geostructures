@@ -63,6 +63,21 @@ def _intersects_time_rule(columns: ShapeColumns, dt: TimeInterval) -> np.ndarray
     return columns.time_intersects(dt) & (~columns.is_point | columns.time_within(dt))
 
 
+class _bounds_property(cached_property):  # pylint: disable=too-few-public-methods
+    """
+    A cached_property for bounds and what is worked out from them, except for
+    shapes held in stores whose bounds depend on the geodesic algorithm
+    (circles): the collection keeps no value for those, so none is handed back
+    once the algorithm has changed. (Its columns do, with the algorithm)
+    """
+
+    def __get__(self, instance, owner=None):
+        shapes = getattr(instance, '_shapes', None)
+        if isinstance(shapes, LazyStored) and shapes.geometry.bounds_follow_algorithm:
+            return self.func(instance)
+        return super().__get__(instance, owner)
+
+
 # No argument given (see _single_argument)
 _MISSING = object()
 
@@ -348,7 +363,7 @@ class CollectionBase:
         """
         return frame_attribute(self, name)
 
-    @cached_property
+    @_bounds_property
     def bounds(self) -> Tuple[float, float, float, float]:
         return self._columns.bounds()
 
@@ -1161,7 +1176,7 @@ class CollectionBase:
             geometries = project_geometries(geometries, crs, WGS84)
         return cls._from_lazy(points_from_shapely(geometries) or LazyShapes(geometries))
 
-    @cached_property
+    @_bounds_property
     def geospan(self) -> float:
         """
         A summary statistic equal to the width of self.bounds in degrees
