@@ -180,6 +180,55 @@ def test_no_return_raises(polars_fc):
         _matched(fc)
 
 
+_OTHER_KINDS = {
+    'lazy to eager': (True, lambda d: d.collect(), 'returned a Polars DataFrame.*given a Polars LazyFrame.*collect'),
+    'lazy to eager, lon moved': (True, lambda d: d.with_columns(_LON + 10).collect(), 'returned a Polars DataFrame'),
+    'lazy to eager, without the rows': (True, lambda d: d.drop('__row').collect(), "leave out '__gs_lon', '__gs_lat'"),
+    'eager to lazy': (False, lambda d: d.lazy(), r'returned a Polars LazyFrame.*given a Polars DataFrame.*lazy\(\)'),
+    'eager to lazy, t moved': (False, lambda d: d.lazy().with_columns(_T.dt.truncate('1h')), 'a Polars LazyFrame'),
+    'Polars to pandas': (
+        False, lambda d: pd.DataFrame(d.to_dict(as_series=False)), 'returned a pandas DataFrame.*Return the kind',
+    ),
+}
+
+
+@pytest.mark.parametrize('name', list(_OTHER_KINDS))
+def test_another_kind_of_frame_raises(name):
+    lazy, change, message = _OTHER_KINDS[name]
+    fc = _polars(lazy=lazy)
+    with pytest.raises(TypeError, match=message):
+        fc.pipe(change)
+    _matched(fc)
+
+
+def test_pandas_to_polars_raises():
+    with pytest.raises(TypeError, match='returned a Polars DataFrame.*given a pandas DataFrame'):
+        _pandas().pipe(lambda d: pl.DataFrame(d.assign(__row=0).to_dict('list')))
+
+
+def test_the_kind_is_changed_on_the_collection_instead():
+    def _fast(d):
+        return d.filter(pl.col('speed') > 2)
+
+    for out in (_polars(lazy=True).pipe(_fast).collect(), _polars(lazy=True).collect().pipe(_fast),
+                _polars().lazy().pipe(_fast), _polars().pipe(_fast).lazy()):
+        _matched(out, [0, 2, 4, 5])
+
+
+def test_a_summary_of_another_kind_is_the_functions_own():
+    out = _polars(lazy=True).pipe(lambda d: d.select(pl.col('speed').max()).collect())
+    assert isinstance(out, pl.DataFrame) and out.item() == 6.0
+    out = _polars().pipe(lambda d: d.lazy().select(pl.col('speed').max()))
+    assert isinstance(out, pl.LazyFrame) and out.collect().item() == 6.0
+
+
+def test_a_lent_column_renamed_beside_a_new_column_is_data(polars_fc):
+    """The documented limit: it can no longer be told apart, so it is a data column; the points stay"""
+    out = polars_fc.pipe(lambda d: d.rename({'lon': 'x'}).with_columns(pl.col('x') + 1, knots=pl.col('speed') * 1.944))
+    _matched(out)
+    assert out[0].properties['x'] == 11.25
+
+
 def test_other_results_are_as_they_were(polars_fc):
     assert _polars().pipe(lambda d: d.height) == _N
     assert polars_fc.pipe(lambda d, k: k, 3) == 3

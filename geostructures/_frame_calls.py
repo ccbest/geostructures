@@ -28,8 +28,9 @@ cycle; the caller's frame and the stored points are never written to.
 
 pipe hands the lent frame to a function of the user's, so it is stricter than
 the other calls: a function that returns None, or that gives the collection's
-rows with a point's coordinates or a time changed, raises, where another call
-drops a change to a lent column without a word. Rows are compared with the
+rows with a point's coordinates or a time changed, or a frame of another kind
+still holding '__row', raises, where another call drops a change to a lent
+column without a word. Rows are compared with the
 points they are matched to; a lazy plan compares them inside the plan, so
 there it raises when the plan runs.
 
@@ -47,6 +48,7 @@ __all__ = [
 
 from datetime import timezone
 import inspect
+import sys
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 import warnings
 
@@ -406,6 +408,40 @@ def lent_error(names: List[str]) -> ValueError:
         "lends from each row's point and time, so the change cannot be kept. Put the new values "
         "in a column of another name, or change points and times through geostructures' own "
         'methods.'
+    )
+
+
+def _refuse_other_frame(calls: Any, result: Any, lent: _Lent) -> None:
+    """
+    Raise TypeError where a function given to pipe gave a frame of another
+    kind than the one it was handed (a DataFrame for a LazyFrame or the
+    reverse, or another tool's) that still holds '__row' or a hidden column:
+    its rows cannot be matched or checked, and it would show those columns.
+    One without them (a summary) is the function's own result
+    """
+    polars, pandas = sys.modules.get('polars'), sys.modules.get('pandas')
+    if polars is not None and isinstance(result, (polars.DataFrame, polars.LazyFrame)):
+        kind, columns = f'a Polars {type(result).__name__}', result.collect_schema().names()
+    elif pandas is not None and isinstance(result, pandas.DataFrame):
+        kind, columns = 'a pandas DataFrame', list(result.columns)
+    else:
+        return
+    found = [x for x in (lent.row, *calls.hidden) if x in columns]
+    if not found:
+        return
+    if calls.tool == 'Polars' and 'Polars' in kind:
+        advice = (
+            'Return a LazyFrame, and call collect() on the collection before or after pipe instead'
+            if calls.lazy else
+            'Return a DataFrame, or call lazy() on the collection before pipe'
+        )
+    else:
+        advice = 'Return the kind of frame the function is given, or convert what pipe gives back'
+    raise TypeError(
+        f"The function given to pipe returned {kind}, but it was given a {calls.tool} "
+        f"{'LazyFrame' if calls.lazy else 'DataFrame'}, so its rows cannot be matched to their "
+        f'points and times. {advice}. (For a summary, leave out {", ".join(map(repr, found))}, '
+        'which geostructures adds.)'
     )
 
 
@@ -872,6 +908,8 @@ def frame_call(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> Any:
             'from. It may be missing its return statement: return the changed frame (or, for a '
             'function called only for what it does, the frame it was given).'
         )
+    if strict and not calls.is_frame(result):
+        _refuse_other_frame(calls, result, lent)
     if calls.lazy:
         return _rewrap_lazy(fc, calls, result, lent_frame, lent, strict)
     return _rewrap(fc, calls, result, lent_frame, lent, strict=strict)

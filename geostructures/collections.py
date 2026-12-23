@@ -350,7 +350,8 @@ class CollectionBase:
 
         pipe is stricter: a function that changes one of the lent columns in
         the collection's rows raises ValueError (on a LazyFrame, when the plan
-        runs), and one that returns None raises TypeError.
+        runs), and one that returns None, or a DataFrame when it was given a
+        LazyFrame (or the reverse), raises TypeError.
 
         On a LazyFrame a call adds to the plan and runs nothing; the rows are
         worked out (the plan run for them alone) the first time something

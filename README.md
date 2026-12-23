@@ -756,8 +756,10 @@ def fast(d):
 fc.pipe(fast)                                # <FeatureCollection with 2 shapes>
 ```
 
-What it returns is treated as any call's result (see "What comes back"), with two stricter
-checks, as a mistake inside a function is easy to miss:
+`pipe` gives a collection when what your function returns still holds the collection's own rows.
+Anything else, such as a number, a Series or a summary frame, comes back as the tool's own
+result (see "What comes back"): `fc.pipe(lambda d: d.height)` is `4`. There are three stricter
+checks than on other calls, as a mistake inside a function is easy to miss:
 
 - **A changed point or time raises `ValueError`**, where other calls discard the change:
   `The function given to pipe changed 't', which geostructures lends from each row's point and
@@ -769,6 +771,16 @@ checks, as a mistake inside a function is easy to miss:
 - **A function that returns `None` raises `TypeError`**, as it has usually lost its `return`.
   That includes one called only for what it does, such as `fc.pipe(print)`: have it return the
   frame it was given.
+- **Another kind of frame raises `TypeError`**: a `DataFrame` where the function was given a
+  `LazyFrame` (a `collect()` inside it), the reverse, or another tool's frame. Its rows could be
+  neither matched nor checked. Call `collect()` or `lazy()` on the collection, before or after
+  `pipe`, instead. A summary without `__row` may be of any kind.
+
+The first check covers the lent columns that can still be told apart in what your function
+returns: those under their own names, and renamed ones where renaming is the only change to the
+set of columns. One that is renamed while another column is added or dropped is an ordinary data
+column from then on, holding whatever your function put in it. The points and times themselves
+never change either way.
 
 ```python
 fc.pipe(lambda d: d.with_columns(pl.col('t').dt.truncate('1d')))      # ValueError: ... changed 't' ...
