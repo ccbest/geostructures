@@ -6,7 +6,7 @@ relative to the shape's center, then each edge is wrapped to [-180, 180),
 so a shape crossing the antimeridian has its west edge greater than its east.
 """
 
-__all__ = ['circle_bounds', 'sampled_bounds']
+__all__ = ['circle_bounds', 'ellipse_bounds', 'ring_bounds', 'sampled_bounds']
 
 import math
 from typing import Tuple
@@ -215,3 +215,52 @@ def sampled_bounds(
         _wrap_lon(center.longitude + float(rel_lons[east]) + lon_pad(east)),
         min(float(lats.max()) + pad, 90.),
     )
+
+
+def ellipse_bounds(
+    center: Coordinate, semi_major: float, semi_minor: float, rotation: float
+) -> Tuple[float, float, float, float]:
+    """
+    The bounding box of a GeoEllipse with these values.
+
+    Returns:
+        (min_lon, min_lat, max_lon, max_lat)
+    """
+    # No closed form; sample the outline and pad. Samples are evenly spaced
+    # in the parametric angle t (point a*cos(t), b*sin(t)), not in bearing:
+    # evenly spaced bearings leave gaps near the tips that bulge further
+    # than the padding allows
+    params = np.linspace(0., 2. * math.pi, 256, endpoint=False)
+    along_major = semi_major * np.cos(params)
+    along_minor = semi_minor * np.sin(params)
+    return sampled_bounds(
+        center,
+        np.degrees(np.arctan2(along_minor, along_major)) + rotation,
+        np.hypot(along_major, along_minor),
+        semi_major,
+    )
+
+
+def ring_bounds(
+    center: Coordinate, inner_radius: float, outer_radius: float, angle_min: float, angle_max: float
+) -> Tuple[float, float, float, float]:
+    """
+    The bounding box of a GeoRing with these values.
+
+    Returns:
+        (min_lon, min_lat, max_lon, max_lat)
+    """
+    if angle_max - angle_min >= 360:
+        return circle_bounds(center, outer_radius)
+
+    # A wedge: sample both arcs (which include the four corners) and both
+    # straight edges, which at high latitude can reach past the arcs
+    arc = np.linspace(angle_min, angle_max, 257)
+    edge = np.linspace(inner_radius, outer_radius, 64)
+    bearings = np.concatenate(
+        (arc, arc, np.full(64, angle_min), np.full(64, angle_max))
+    )
+    distances = np.concatenate(
+        (np.full(257, outer_radius), np.full(257, inner_radius), edge, edge)
+    )
+    return sampled_bounds(center, bearings, distances, outer_radius)

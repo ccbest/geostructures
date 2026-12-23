@@ -28,7 +28,7 @@ from geostructures._base import (
     _RE_LINESTRING_WKT, BaseShape, LineLikeMixin, PointLikeMixin, PolygonLikeMixin,
     SingleShapeBase, SimpleShapeMixin, _coordinate_arrays
 )
-from geostructures._bounds import circle_bounds, sampled_bounds
+from geostructures._bounds import circle_bounds, ellipse_bounds, ring_bounds
 from geostructures._vertex_storage import (
     ArrayCoordinates, ArrayStorageMixin, checked_array, lon_lat_lists, position_view,
     ring_is_counter_clockwise, value_rows,
@@ -1297,19 +1297,7 @@ class GeoEllipse(PolygonBase):
 
     @cached_property
     def bounds(self) -> Tuple[float, float, float, float]:
-        # No closed form; sample the outline and pad. Samples are evenly spaced
-        # in the parametric angle t (point a*cos(t), b*sin(t)), not in bearing:
-        # evenly spaced bearings leave gaps near the tips that bulge further
-        # than the padding allows
-        params = np.linspace(0., 2. * math.pi, 256, endpoint=False)
-        along_major = self.semi_major * np.cos(params)
-        along_minor = self.semi_minor * np.sin(params)
-        return sampled_bounds(
-            self.center,
-            np.degrees(np.arctan2(along_minor, along_major)) + self.rotation,
-            np.hypot(along_major, along_minor),
-            self.semi_major,
-        )
+        return ellipse_bounds(self.center, self.semi_major, self.semi_minor, self.rotation)
 
     @property
     def centroid(self) -> Coordinate:
@@ -1568,20 +1556,9 @@ class GeoRing(PolygonBase):
 
     @cached_property
     def bounds(self) -> Tuple[float, float, float, float]:
-        if self.angle_max - self.angle_min >= 360:
-            return circle_bounds(self.center, self.outer_radius)
-
-        # A wedge: sample both arcs (which include the four corners) and both
-        # straight edges, which at high latitude can reach past the arcs
-        arc = np.linspace(self.angle_min, self.angle_max, 257)
-        edge = np.linspace(self.inner_radius, self.outer_radius, 64)
-        bearings = np.concatenate(
-            (arc, arc, np.full(64, self.angle_min), np.full(64, self.angle_max))
+        return ring_bounds(
+            self.center, self.inner_radius, self.outer_radius, self.angle_min, self.angle_max
         )
-        distances = np.concatenate(
-            (np.full(257, self.outer_radius), np.full(257, self.inner_radius), edge, edge)
-        )
-        return sampled_bounds(self.center, bearings, distances, self.outer_radius)
 
     @property
     def centroid(self) -> Coordinate:

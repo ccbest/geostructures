@@ -1,8 +1,8 @@
 """
-The box and circle stores (step 4, phase 4.4a): the values that define each
-shape as arrays, the shapes they hand out, and the bounds, envelopes and
-outlines worked out from the arrays, which must be exactly those the shapes
-themselves give.
+The box and circle stores (step 4, phase 4.4a) and the ellipse and ring stores
+(4.4b): the values that define each shape as arrays, the shapes they hand out,
+and the bounds, envelopes and outlines worked out from the arrays, which must
+be exactly those the shapes themselves give.
 """
 # pylint: disable=protected-access
 import math
@@ -12,17 +12,20 @@ import warnings
 import numpy as np
 import pytest
 
-from geostructures import Coordinate, GeoBox, GeoCircle
+from geostructures import Coordinate, GeoBox, GeoCircle, GeoEllipse, GeoRing
 from geostructures import _parameter_stores
-from geostructures._bounds import circle_bounds
+from geostructures._bounds import circle_bounds, ellipse_bounds, ring_bounds
 from geostructures._columnar import shape_envelope
 from geostructures._const import EARTH_RADIUS_METERS
-from geostructures._parameter_stores import BoxStore, CircleStore
+from geostructures._parameter_stores import BoxStore, CircleStore, EllipseStore, RingStore
 from geostructures.geodesic import set_geodesic_algorithm
 from tests.test_line_store import LAYOUTS
 
-STORES = {GeoBox: BoxStore, GeoCircle: CircleStore}
+STORES = {GeoBox: BoxStore, GeoCircle: CircleStore, GeoEllipse: EllipseStore, GeoRing: RingStore}
 KINDS = pytest.mark.parametrize('kind', STORES, ids=lambda x: x.__name__)
+DRAWN = pytest.mark.parametrize('kind', [GeoEllipse, GeoRing], ids=lambda x: x.__name__)
+# How many floats hold one
+FLOATS = {GeoBox: 4, GeoCircle: 3, GeoEllipse: 5, GeoRing: 6}
 
 
 def _extra(rng, n, layout):
@@ -69,7 +72,41 @@ def random_boxes(n, layout='xy', seed=0):
     ]
 
 
-RANDOM = {GeoBox: random_boxes, GeoCircle: random_circles}
+def random_ellipses(n, layout='xy', seed=0):
+    """
+    The columns of n ellipses, placed and as large as random_circles', up to 6
+    (and one in 500, 300) times as long as wide, a tenth of them wider than
+    long; turned as far as two turns either way, but not those touching a pole
+    """
+    *centers, major = random_circles(n, layout, seed)
+    rng, rows = np.random.default_rng(seed + 1), np.arange(n)
+    major = np.maximum(major, .001)
+    ratio = np.where(rows % 10 == 6, rng.uniform(.06, 1, n), 10 ** rng.uniform(0, .8, n))
+    ratio[5::500], ratio[1::50] = 300., 1.
+    return [*centers, major, major / ratio, np.where(rows % 5 == 3, 0., rng.uniform(-720, 720, n))]
+
+
+def random_rings(n, layout='xy', seed=0):
+    """
+    The columns of n rings, placed and as large as random_circles', of every
+    kind of angle: a third full rings, the rest wedges, some past 360 or below
+    0 degrees, a full turn from elsewhere or more than a turn; with some inner
+    radii of 0 and some as long as the outer
+    """
+    *centers, outer = random_circles(n, layout, seed)
+    rng, rows = np.random.default_rng(seed + 1), np.arange(n)
+    inner = outer * rng.uniform(0, 1, n)
+    inner[::7], inner[1::50] = 0., outer[1::50]
+    low, span = rng.uniform(0, 270, n), rng.uniform(0, 90, n)
+    low = np.where(rows % 6 == 1, rng.uniform(300, 360, n), np.where(rows % 6 == 2, rng.uniform(-360, 0, n), low))
+    span = np.where(rows % 6 == 4, rng.uniform(90, 360, n), span)
+    low[5::12], span[5::12] = 10., 360.
+    low[11::12], span[11::12] = 0., rng.uniform(360, 720, len(span[11::12]))
+    low[::3], span[::3] = 0., 360.
+    return [*centers, inner, outer, low, low + span]
+
+
+RANDOM = {GeoBox: random_boxes, GeoCircle: random_circles, GeoEllipse: random_ellipses, GeoRing: random_rings}
 
 
 def public_shapes(kind, columns, layout='xy', **kwargs):
@@ -78,8 +115,8 @@ def public_shapes(kind, columns, layout='xy', **kwargs):
     out = []
     for row in zip(*(x.tolist() for x in columns)):
         first = Coordinate(**dict(zip(names, row)))
-        second = row[width] if kind is GeoCircle else Coordinate(**dict(zip(names, row[width:])))
-        out.append(kind(first, second, **kwargs))
+        others = [Coordinate(**dict(zip(names, row[width:])))] if kind is GeoBox else row[width:]
+        out.append(kind(first, *others, **kwargs))
     return out
 
 
@@ -88,10 +125,18 @@ def _make(kind, n, layout='xy', seed=0):
     return STORES[kind].from_arrays(*columns, layout=layout), public_shapes(kind, columns, layout)
 
 
-def _drawable(n, layout='xy', seed=0):
-    """The columns of random_circles, none touching a pole exactly: such a one may have no first position"""
-    columns = random_circles(n, layout, seed)
-    columns[-1] = np.where(np.arange(n) % 5 == 3, columns[-1] * .99, columns[-1])
+def drawable(kind, n, layout='xy', seed=0):
+    """
+    Random columns, without the shapes main cannot always draw: a curved one
+    that touches a pole exactly may have no first position, and a wedge with
+    one radius of 0 and Z mixes positions with and without Z under Vincenty
+    """
+    columns = RANDOM[kind](n, layout, seed)
+    for i in {GeoBox: [], GeoCircle: [-1], GeoEllipse: [-3], GeoRing: [-4, -3]}[kind]:
+        columns[i] = np.where(np.arange(n) % 5 == 3, columns[i] * .99, columns[i])
+    if kind is GeoRing and 'z' in layout:
+        wedge = (columns[-2] != 0) | (columns[-1] != 360)
+        columns[-4] = np.where(wedge & (columns[-4] == 0) & (columns[-3] != 0), .5, columns[-4])
     return columns
 
 
@@ -106,7 +151,7 @@ def test_functions_give_maths_values_on_this_machine(name):
     """
     function, by_float = _parameter_stores._exact(name), _parameter_stores._MATH[name]
     rng = np.random.default_rng(11)
-    end = {'arcsin': 1., 'radians': 180.}.get(name, math.pi)
+    end = {'arcsin': 1., 'degrees': 4 * math.pi, 'radians': 720.}.get(name, math.pi)
     values = np.concatenate([
         rng.uniform(-end, end, 200_000), end * 10 ** rng.uniform(-15, 0, 100_000),
         end * (1 - 10 ** rng.uniform(-15, 0, 100_000)),
@@ -122,7 +167,7 @@ def test_functions_give_maths_values_on_this_machine(name):
 @pytest.fixture
 def fresh_choices():
     """The choices between numpy and math made again in the test, and once more after it"""
-    choices = _parameter_stores._exact, _parameter_stores._outlines_match
+    choices = _parameter_stores._exact, _parameter_stores._outlines_match, _parameter_stores._points_match
     for choice in choices:
         choice.cache_clear()
     yield
@@ -169,9 +214,12 @@ def test_circles_by_either_route(monkeypatch, by):
 @pytest.mark.parametrize('layout', LAYOUTS)
 def test_bounds_and_envelopes_equal_the_shapes(geodesic_algorithm, kind, layout):
     n = 10_000 if layout == 'xy' else 500
-    if kind is GeoCircle and geodesic_algorithm != 'haversine':
-        n //= 20  # Each is searched for
-    store, shapes = _make(kind, n, layout, seed=3)
+    if kind is not GeoBox and geodesic_algorithm != 'haversine':
+        # Each is searched for, or sampled at hundreds of points
+        n = n // 20 if kind is GeoCircle else 80 if geodesic_algorithm == 'vincenty' else 20
+    # (An ellipse that touches a pole exactly may have no bounds: see test_no_bounds_at_a_pole)
+    columns = drawable(kind, n, layout, 3) if kind is GeoEllipse else RANDOM[kind](n, layout, 3)
+    store, shapes = STORES[kind].from_arrays(*columns, layout=layout), public_shapes(kind, columns, layout)
     bounds = store.bounds()
     np.testing.assert_array_equal(bounds, [x.bounds for x in shapes])
     np.testing.assert_array_equal(store.envelopes(), [shape_envelope(x, pad=False) for x in shapes])
@@ -180,6 +228,25 @@ def test_bounds_and_envelopes_equal_the_shapes(geodesic_algorithm, kind, layout)
         for idx in (np.array([7, 7, 0, n - 1]), np.arange(n - 1, 0, -2)):
             np.testing.assert_array_equal(source.bounds(idx), bounds[idx])
             np.testing.assert_array_equal(source.envelopes(idx), store.envelopes()[idx])
+
+
+@pytest.mark.filterwarnings('ignore:invalid value')
+def test_no_bounds_at_a_pole():
+    """Rounding can leave a sampled position at a pole without a value, and then neither gives bounds"""
+    lats = np.random.default_rng(0).uniform(0, 85, 2_000)
+    reach = np.radians(90 - lats) * EARTH_RADIUS_METERS
+    store = EllipseStore(np.zeros(2_000), lats, reach, reach / 2, np.zeros(2_000))
+    refused = 0
+    for i in range(2_000):
+        try:
+            expected = store.shape(i).bounds
+        except ValueError:
+            refused += 1
+            with pytest.raises(ValueError, match='must be finite numbers'):
+                store.bounds(np.array([i]))
+        else:
+            assert tuple(store.bounds(np.array([i]))[0]) == expected
+    assert 0 < refused < 2_000
 
 
 def test_envelopes_that_span_every_longitude():
@@ -198,6 +265,43 @@ def test_negative_and_enormous_radii():
     store = CircleStore.from_arrays(lons, lats, radii)
     np.testing.assert_array_equal(store.bounds(), [x.bounds for x in shapes])
     np.testing.assert_array_equal(store.envelopes(), [shape_envelope(x, pad=False) for x in shapes])
+
+
+@pytest.mark.parametrize('kind, sizes', [
+    (GeoEllipse, [[-100., 5e4, 1e9, 5e7], [-50., -10., 1., 4e7], [0., 1e4, -1e4, 370.]]),
+    (GeoRing, [[500., -10., 1e9, 2.], [-100., -5e4, 1e8, 5e7], [0., 0., 50., -90.], [360., 90., 20., 90.]]),
+], ids=['GeoEllipse', 'GeoRing'])
+def test_sizes_no_ellipse_or_ring_should_have(kind, sizes):
+    # The constructors take these too: negative, enormous, or the wrong way round
+    columns = [np.array([10., 179.99, 0., 30.]), np.array([5., 40., 0., -89.]), *map(np.array, sizes)]
+    store, shapes = STORES[kind].from_arrays(*columns), public_shapes(kind, columns)
+    np.testing.assert_array_equal(store.bounds(), [x.bounds for x in shapes])
+    np.testing.assert_array_equal(store.envelopes(), [shape_envelope(x, pad=False) for x in shapes])
+
+
+@DRAWN
+def test_bounds_of_ellipses_and_rings_are_kept_for_the_algorithm(monkeypatch, kind):
+    name, function = ('ellipse_bounds', ellipse_bounds) if kind is GeoEllipse else ('ring_bounds', ring_bounds)
+    worked_out = []
+    monkeypatch.setattr(_parameter_stores, name, lambda *x: worked_out.append(x) or function(*x))
+    store, _ = _make(kind, 30)
+    envelopes, by_algorithm = store.envelopes(), {}
+    try:
+        for algorithm in ('haversine', 'vincenty', 'haversine'):
+            set_geodesic_algorithm(algorithm)
+            fresh = store.take(np.arange(30))
+            worked_out.clear()
+            for idx in ([3, 3, 5], [5, 9], [3, 5, 9]):
+                part = fresh.bounds(np.array(idx))
+                np.testing.assert_array_equal(part, store.bounds()[idx])
+            # Each once: three here, and all thirty of store
+            assert len(worked_out) == 33
+            by_algorithm[algorithm] = store.bounds().copy()
+            np.testing.assert_array_equal(by_algorithm[algorithm], [x.bounds for x in _make(kind, 30)[1]])
+            assert store.envelopes() is envelopes
+        assert (by_algorithm['haversine'] != by_algorithm['vincenty']).any()
+    finally:
+        set_geodesic_algorithm('haversine')
 
 
 def test_bounds_follow_the_algorithm_and_envelopes_do_not(monkeypatch):
@@ -235,17 +339,21 @@ def test_bounds_follow_the_algorithm_and_envelopes_do_not(monkeypatch):
 @pytest.mark.parametrize('layout', LAYOUTS)
 def test_outlines_equal_the_shapes(geodesic_algorithm, kind, layout):
     n = 6_000 if layout == 'xy' and geodesic_algorithm == 'haversine' else 200
-    columns = (_drawable if kind is GeoCircle else random_boxes)(n, layout, seed=6)
-    if kind is GeoCircle:
-        # (Those of radius 0 whose centre has Z are in test_outlines_of_radius_0)
-        columns[-1] = np.maximum(columns[-1], .001 if 'z' in layout else 0.)
+    if kind in (GeoEllipse, GeoRing) and geodesic_algorithm == 'karney':
+        n = 60
+    columns = drawable(kind, n, layout, seed=6)
+    if 'z' in layout:
+        # (Those of radius 0 whose centre has Z are in test_outlines_of_radius_0 and test_rings_with_a_radius_of_0)
+        for i in {GeoCircle: [-1], GeoRing: [-4, -3]}.get(kind, []):
+            columns[i] = np.maximum(columns[i], .001)
     store, shapes = STORES[kind].from_arrays(*columns, layout=layout), public_shapes(kind, columns, layout)
     coords, (rings, polygons) = store.ragged()
-    expected = [x._ring_arrays()[0] for x in shapes]
-    np.testing.assert_array_equal(coords, np.concatenate(expected))
+    expected = [x._ring_arrays() for x in shapes]
+    np.testing.assert_array_equal(coords, np.concatenate([ring for x in expected for ring in x]))
     assert coords.shape[1] == (3 if kind is GeoBox and 'z' in layout else 2)
-    np.testing.assert_array_equal(np.diff(rings), [len(x) for x in expected])
-    np.testing.assert_array_equal(polygons, np.arange(n + 1))
+    np.testing.assert_array_equal(np.diff(rings), [len(ring) for x in expected for ring in x])
+    np.testing.assert_array_equal(np.diff(polygons), [len(x) for x in expected])
+    assert set(np.diff(polygons).tolist()) == ({1, 2} if kind is GeoRing else {1})
     shapely = pytest.importorskip('shapely')
     assert shapely.to_wkb(store.geometries()).tolist() == [x.to_shapely().wkb for x in shapes]
 
@@ -254,7 +362,7 @@ def test_outlines_equal_the_shapes(geodesic_algorithm, kind, layout):
 @pytest.mark.parametrize('radii', ['every one 0', 'some 0', 'none 0'])
 def test_outlines_of_radius_0(geodesic_algorithm, layout, radii):
     """Vincenty gives the centre itself back at a distance of 0, so its Z is drawn too; the others never do"""
-    columns = _drawable(40, layout, seed=8)
+    columns = drawable(GeoCircle, 40, layout, seed=8)
     columns[-1] = np.where(np.arange(40) % 3 == 0, 0., np.maximum(columns[-1], .001))
     rows = {'every one 0': slice(None, None, 3), 'some 0': slice(None), 'none 0': slice(1, None, 3)}[radii]
     columns = [x[rows] for x in columns]
@@ -296,6 +404,131 @@ def test_outlines_with_a_position_lost_at_a_pole():
         store.shape(0).to_shapely()
 
 
+@pytest.mark.parametrize('layout', LAYOUTS)
+def test_rings_with_a_radius_of_0(geodesic_algorithm, layout):
+    """As for circles, that arc alone is drawn with Z, and one ring of a polygon can have it without the other"""
+    shapely = pytest.importorskip('shapely')
+    n = 24
+    inner, outer = np.tile([0., 50., 0., 50.], 6), np.tile([900., 900., 0., 0.], 6)
+    *centers, _ = random_circles(n, layout, seed=8)
+    columns = [*centers, inner, outer, np.zeros(n), np.full(n, 360.)]
+    with_z = 'z' in layout and geodesic_algorithm == 'vincenty'
+    for rows in (slice(None), slice(1, None, 4), slice(2, None, 4)):
+        own = [x[rows] for x in columns]
+        store, shapes = RingStore.from_arrays(*own, layout=layout), public_shapes(GeoRing, own, layout)
+        made, theirs = store.geometries(), [x.to_shapely() for x in shapes]
+        assert shapely.to_wkb(made).tolist() == shapely.to_wkb(theirs).tolist()
+        assert shapely.has_z(made).tolist() == (with_z & ((own[-4] == 0) | (own[-3] == 0))).tolist()
+        assert store.ragged()[0].shape[1] == (3 if shapely.has_z(made).any() else 2)
+
+    # A wedge is one ring, which cannot have Z on one arc alone
+    columns[-1] = np.full(n, 200.)
+    for row, mixes in enumerate((True, False, False, True)):
+        own = [x[row::4] for x in columns]
+        store, shapes = RingStore.from_arrays(*own, layout=layout), public_shapes(GeoRing, own, layout)
+        if with_z and mixes:
+            with pytest.raises(ValueError, match='the other arc has none'):
+                store.ragged()
+            with pytest.raises(ValueError, match='inhomogeneous'):
+                shapes[0].to_shapely()
+        else:
+            assert shapely.to_wkb(store.geometries()).tolist() == [x.to_shapely().wkb for x in shapes]
+
+
+def test_ellipses_of_few_points(geodesic_algorithm):
+    """Wider than long, down to the two points Shapely still makes a ring of"""
+    shapely = pytest.importorskip('shapely')
+    minor = np.array([18., 17., 30., 12.1, 12., 10., 1., 35.9])
+    columns = [np.arange(8.), np.arange(8.), np.ones(8), minor, np.arange(8.) * 50]
+    store, shapes = EllipseStore.from_arrays(*columns), public_shapes(GeoEllipse, columns)
+    expected = [x.to_shapely() for x in shapes]
+    assert shapely.to_wkb(store.geometries()).tolist() == shapely.to_wkb(expected).tolist()
+    _, coords, offsets = shapely.to_ragged_array(expected)
+    mine, mine_offsets = store.ragged()
+    np.testing.assert_array_equal(mine, coords)
+    for a, b in zip(mine_offsets, offsets):
+        np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize('kind, sizes, error', [
+    (GeoEllipse, (1., 36., 0.), ValueError),
+    (GeoEllipse, (0., 5., 0.), ValueError),
+    (GeoEllipse, (5., 0., 0.), ZeroDivisionError),
+    (GeoEllipse, (0., 0., 0.), ZeroDivisionError),
+    (GeoEllipse, (-5., 2., 0.), ValueError),
+])
+def test_shapes_that_cannot_be_drawn(kind, sizes, error):
+    pytest.importorskip('shapely')
+    columns = [np.array([x]) for x in (1., 2., *sizes)]
+    store, (shape,) = STORES[kind].from_arrays(*columns), public_shapes(kind, columns)
+    with pytest.raises(ValueError, match=f'{kind.__name__} at .* cannot be drawn'):
+        store.ragged()
+    with pytest.raises(error):
+        shape.to_shapely()
+    # They have bounds and envelopes all the same
+    np.testing.assert_array_equal(store.bounds(), [shape.bounds])
+    np.testing.assert_array_equal(store.envelopes(), [shape_envelope(shape, pad=False)])
+
+
+@pytest.mark.filterwarnings('ignore:invalid value')
+@DRAWN
+def test_ellipses_and_rings_with_a_position_lost_at_a_pole(kind):
+    lats = np.random.default_rng(0).uniform(-85, 85, 20_000)
+    lons, reach = np.full(len(lats), 178.), np.radians(90 - lats) * EARTH_RADIUS_METERS
+    # The point at the pole is the first of some, and further on in others
+    turned = {False: (0., (0., 360.)), True: (90., (-100., 100.))}
+    for later, (rotation, angles) in turned.items():
+        if kind is GeoEllipse:
+            # (Turned a quarter, its short axis points north, and one of its 40 points is there)
+            axes = (reach * 1.11, reach) if later else (reach, reach * .9)
+            columns = [lons, lats, *axes, np.full(len(lats), rotation)]
+        else:
+            columns = [lons, lats, reach / 2, reach, *(np.full(len(lats), x) for x in angles)]
+        store = STORES[kind](*columns)
+        shapes = public_shapes(kind, columns)
+        rings = [x._ring_arrays() for x in shapes]
+        lost = np.array([any(np.isnan(ring).any() for ring in x) for x in rings])
+        first = np.array([any(np.isnan(ring[0]).any() for ring in x) for x in rings])
+        assert lost.any() and first.any() != later
+        drawn = store.take(np.flatnonzero(~first))
+        np.testing.assert_array_equal(
+            drawn.ragged()[0], np.concatenate([ring for x, bad in zip(rings, first) if not bad for ring in x])
+        )
+        if first.any():
+            with pytest.raises(ValueError, match='starts at a pole'):
+                store.ragged()
+
+
+@DRAWN
+@pytest.mark.parametrize('route', ['math', 'one at a time'])
+def test_ellipses_and_rings_by_the_other_route(monkeypatch, fresh_choices, kind, route):
+    if route == 'math':
+        monkeypatch.setattr(_parameter_stores, '_exact', lambda name: lambda x: np.array(
+            [_parameter_stores._MATH[name](v) for v in x.tolist()], dtype=float))
+    else:
+        by_array = _parameter_stores._points_by_array
+        monkeypatch.setattr(_parameter_stores, '_points_by_array', lambda *x: np.nextafter(by_array(*x), np.inf))
+        assert not _parameter_stores._points_match()
+    columns = drawable(kind, 1_000)
+    shapes = public_shapes(kind, columns)
+    store = STORES[kind](*columns)
+    np.testing.assert_array_equal(
+        store.ragged()[0], np.concatenate([ring for x in shapes for ring in x._ring_arrays()]))
+    np.testing.assert_array_equal(store.envelopes(), [shape_envelope(x, pad=False) for x in shapes])
+
+
+def test_blocks_hold_every_shape_once(monkeypatch):
+    monkeypatch.setattr(_parameter_stores, '_BLOCK_POINTS', 100)
+    counts = np.array([40, 60, 1, 500, 99, 1, 1, 3])
+    blocks = list(_parameter_stores._blocks(counts))
+    assert [counts[x].tolist() for x in blocks] == [[40, 60], [1], [500], [99, 1], [1, 3]]
+    assert not list(_parameter_stores._blocks(counts[:0]))
+    for kind in (GeoEllipse, GeoRing):
+        columns = drawable(kind, 60)
+        np.testing.assert_array_equal(STORES[kind](*columns).ragged()[0], np.concatenate(
+            [ring for x in public_shapes(kind, columns) for ring in x._ring_arrays()]))
+
+
 def test_outlines_one_at_a_time_where_many_differ(monkeypatch, fresh_choices):
     by_array = _parameter_stores._outlines_by_array
     monkeypatch.setattr(_parameter_stores, '_outlines_by_array', lambda *x: np.nextafter(by_array(*x), np.inf))
@@ -311,6 +544,7 @@ def test_many_outlines_match_on_this_machine():
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         assert _parameter_stores._outlines_match()
+        assert _parameter_stores._points_match()
 
 
 # --------------------------------------------------------------- the stores' arrays
@@ -325,8 +559,7 @@ def test_init_and_from_arrays_keep_the_arrays(kind):
         for mine, theirs in zip(store.columns, columns):
             assert np.shares_memory(mine, theirs)
             assert not mine.flags.writeable and theirs.flags.writeable
-    # Four floats a box, three a circle
-    assert sum(x.nbytes for x in STORES[kind](*RANDOM[kind](10)).columns) == 10 * 8 * (4 if kind is GeoBox else 3)
+    assert sum(x.nbytes for x in STORES[kind](*RANDOM[kind](10)).columns) == 10 * 8 * FLOATS[kind]
 
 
 @KINDS
@@ -348,6 +581,11 @@ def test_values_out_of_range_are_wrapped():
     before = [x.copy() for x in given]
     store = CircleStore.from_arrays(*given)
     assert [store.shape(i) for i in range(5)] == public_shapes(GeoCircle, before)
+    sizes = [np.arange(2, 7.), np.arange(1, 6.), np.arange(5.), np.arange(100, 105.)]
+    assert [EllipseStore.from_arrays(*before[:2], *sizes[:3]).shape(i) for i in range(5)] == (
+        public_shapes(GeoEllipse, [*before[:2], *sizes[:3]]))
+    assert [RingStore.from_arrays(*before[:2], *sizes).shape(i) for i in range(5)] == (
+        public_shapes(GeoRing, [*before[:2], *sizes]))
     corners = [np.array(x) for x in ([-190., 5.], [95., 8.], [175., 6.], [80., 7.])]
     boxes = BoxStore.from_arrays(corners[0] - 360, corners[1], corners[2], corners[3])
     assert [boxes.shape(i) for i in range(2)] == public_shapes(
@@ -359,6 +597,10 @@ def test_values_out_of_range_are_wrapped():
 @pytest.mark.parametrize('store, columns, match', [
     (CircleStore, ([0.], [0.]), r'define a GeoCircle \(xy\)'),
     (BoxStore, ([0.], [0.], [0.]), r'define a GeoBox \(xy\)'),
+    (EllipseStore, ([0.], [0.], [2.], [1.]), r'define a GeoEllipse \(xy\)'),
+    (RingStore, ([0.], [0.], [1.], [2.], [0.]), r'define a GeoRing \(xy\)'),
+    (EllipseStore, ([0.], [0.], [2.], [1.], [np.nan]), 'must be finite'),
+    (RingStore, ([0.], [0.], [1.], [2.], [0.], [np.inf]), 'must be finite'),
     (CircleStore, ([0.], [0.], [1., 2.]), 'one value per shape'),
     (CircleStore, ([[0.]], [[0.]], [[1.]]), 'one-dimensional'),
     (CircleStore, ([0.], [0.], [np.nan]), 'must be finite'),
@@ -412,7 +654,7 @@ def test_pickle_is_read_only_and_holds_no_worked_out_values(kind):
 
 @KINDS
 def test_no_shapes(kind):
-    store = STORES[kind].from_arrays(*([],) * (4 if kind is GeoBox else 3))
+    store = STORES[kind].from_arrays(*([],) * FLOATS[kind])
     assert len(store) == 0
     assert store.bounds().shape == store.envelopes().shape == (0, 4)
     coords, offsets = store.ragged()

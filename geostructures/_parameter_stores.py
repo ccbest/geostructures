@@ -1,20 +1,23 @@
 """
-The parameter stores: boxes held as their two corners and circles as their
-centre and radius, an array for each value, matched by position. Their
-envelopes, bounds and outlines are worked out from those in array steps, and
-are exactly the ones the shapes themselves give.
+The parameter stores: boxes held as their two corners, and circles, ellipses
+and rings as their centre, radii and angles, an array for each value, matched
+by position. Their envelopes, bounds and outlines are worked out from those,
+in array steps where that is quicker, and are exactly the ones the shapes
+themselves give.
 """
 
-__all__ = ['BoxStore', 'CircleStore', 'ParameterStore']
+__all__ = ['BoxStore', 'CircleStore', 'CurvedStore', 'EllipseStore', 'ParameterStore', 'RingStore']
 
 from functools import lru_cache
 import math
-from typing import Any, Callable, Dict, Optional, Tuple, Type, TypeVar
+from typing import Any, Callable, Dict, Iterator, Optional, Tuple, Type, TypeVar, Union
 
 import numpy as np
 
 from geostructures._base import BaseShape, _coordinate_arrays
-from geostructures._bounds import _CAP_RADIUS_FACTOR, _cap_envelope, circle_bounds
+from geostructures._bounds import (
+    _CAP_RADIUS_FACTOR, _cap_envelope, circle_bounds, ellipse_bounds, ring_bounds
+)
 from geostructures._const import EARTH_RADIUS_METERS
 from geostructures._line_store import _FEW
 from geostructures._point_store import _read_only
@@ -22,20 +25,24 @@ from geostructures._shapely_io import _shapely
 from geostructures.coordinates import Coordinate
 from geostructures.geodesic import _active_algorithm, _active_is_haversine
 from geostructures.structures import (
-    GeoBox, GeoCircle, _circle_bearings, _outline_array, _outline_points
+    GeoBox, GeoCircle, GeoEllipse, GeoRing, _circle_bearings, _outline_array, _outline_points
 )
 from geostructures.time import GEOTIME_TYPE
 
 _STORE = TypeVar('_STORE', bound='ParameterStore')
 _FUNCTION = Callable[[np.ndarray], np.ndarray]
+_BOUNDS = Tuple[float, float, float, float]
+_OFFSETS = Tuple[np.ndarray, np.ndarray]
 
 # Outlines are drawn for this many circles at a time, so the arrays worked with stay small
 _BLOCK = 1 << 12
+# or, for shapes drawn with differing numbers of points, for this many points
+_BLOCK_POINTS = 36 * _BLOCK
 
 
 # ------------------------------------------------- numpy against Python's math
 
-# numpy's name for each function a circle's envelope, bounds or outline takes, and math's
+# numpy's name for each function a curved shape's envelope, bounds or outline takes, and math's
 _MATH: Dict[str, Callable[[float], float]] = {
     'arcsin': math.asin,
     'cos': math.cos,
@@ -48,11 +55,11 @@ _MATH: Dict[str, Callable[[float], float]] = {
 def _probe_values(name: str) -> np.ndarray:
     """
     The values _exact compares numpy's function and math's on: over all of the
-    range circles give it, close to zero, close to where it turns or ends, and
-    those places themselves
+    range curved shapes give it (bearings, as far as two turns), close to zero,
+    close to where it turns or ends, and those places themselves
     """
     rng = np.random.default_rng(42)
-    end = {'arcsin': 1., 'radians': 180.}.get(name, math.pi)
+    end = {'arcsin': 1., 'degrees': 4 * math.pi, 'radians': 720.}.get(name, math.pi)
     small = 10 ** rng.uniform(-12, 0, 4_000)
     edges = np.array([0., end / 2, end, np.nextafter(end, 0), np.nextafter(end / 2, 0)])
     values = np.concatenate([
@@ -206,7 +213,109 @@ def _outlines_match() -> bool:
     return np.array_equal(_outlines_by_array(*circles), _outlines_by_circle(*circles), equal_nan=True)
 
 
+# ------------------------------------------ outlines of differing numbers of points
+
+def _starts(counts: np.ndarray) -> np.ndarray:
+    """Where each shape's things start, and the last's end, given how many each has"""
+    return np.concatenate([[0], np.cumsum(counts, dtype=np.int64)])
+
+
+def _within(counts: np.ndarray) -> np.ndarray:
+    """0, 1, 2... for the things of each shape, given how many each has"""
+    starts = _starts(counts)
+    return np.arange(starts[-1]) - np.repeat(starts[:-1], counts)
+
+
+def _blocks(counts: np.ndarray) -> Iterator[slice]:
+    """The shapes in turn, as many at a time as have _BLOCK_POINTS points between them, and at least one"""
+    starts, first = _starts(counts), 0
+    while first < len(counts):
+        last = int(np.searchsorted(starts, starts[first] + _BLOCK_POINTS, side='right')) - 1
+        last = max(last, first + 1)
+        yield slice(first, last)
+        first = last
+
+
+def _points_by_array(
+    lons: np.ndarray, lats: np.ndarray, bearings: np.ndarray, distances: np.ndarray, counts: np.ndarray
+) -> np.ndarray:
+    """
+    The positions _outline_array gives under Haversine for each centre and the
+    bearings and distances of its points (counts says how many each has), one
+    centre's after another's. As there, the centre's sines and cosines are
+    math's, and every other is numpy's.
+    """
+    lon1, lat1 = _exact('radians')(lons), _exact('radians')(lats)
+    lon1, sin_lat, cos_lat = (np.repeat(x, counts) for x in (lon1, _exact('sin')(lat1), _exact('cos')(lat1)))
+    bearings_rad, ang_dist = np.radians(bearings), distances / EARTH_RADIUS_METERS
+    sin_dist, cos_dist = np.sin(ang_dist), np.cos(ang_dist)
+
+    lat2 = np.arcsin(sin_lat * cos_dist + cos_lat * sin_dist * np.cos(bearings_rad))
+    lon2 = lon1 + np.arctan2(
+        np.sin(bearings_rad) * sin_dist * cos_lat, cos_dist - sin_lat * np.sin(lat2)
+    )
+    out = np.column_stack([np.degrees(lon2), np.degrees(lat2)])
+    if not (out[:, 0].min() >= -180 and out[:, 0].max() < 180):
+        out[:, 0] = _wrapped(out[:, 0])
+    # Rounding at a pole can leave a position without a value, and
+    # _outline_array does not wrap that shape
+    starts = _starts(counts)
+    for i in np.unique(np.searchsorted(starts, np.flatnonzero(np.isnan(out[:, 1])), side='right') - 1).tolist():
+        own = slice(starts[i], starts[i + 1])
+        out[own] = _outline_array(
+            Coordinate(float(lons[i]), float(lats[i])), bearings[own], distances[own]  # type: ignore[arg-type]
+        )
+    return out
+
+
+def _points_by_shape(  # pylint: disable=too-many-arguments
+    lons: np.ndarray, lats: np.ndarray, bearings: np.ndarray, distances: np.ndarray, counts: np.ndarray,
+    zs: Optional[np.ndarray] = None
+) -> np.ndarray:
+    """
+    The positions _points_by_array gives, under any geodesic algorithm, worked
+    out one shape at a time. Given the centres' Z, each position has a third
+    column: that Z where the point is drawn with it (at a distance of 0 under
+    Vincenty, which gives the centre itself), and NaN elsewhere.
+    """
+    haversine, starts = _active_is_haversine(), _starts(counts).tolist()
+    centers = zip(lons.tolist(), lats.tolist(), *([] if zs is None else [zs.tolist()]))
+    out = np.empty((starts[-1], 2 if zs is None else 3))
+    for center, first, last in zip(centers, starts, starts[1:]):
+        given = Coordinate(*center), bearings[first:last].tolist(), distances[first:last].tolist()
+        if haversine:
+            out[first:last, :2] = _outline_array(*given)
+            out[first:last, 2:] = np.nan
+        else:
+            # (As floats, a Z of None is NaN)
+            out[first:last] = np.array(
+                [(x.longitude, x.latitude, x.z)[:out.shape[1]] for x in _outline_points(*given)], dtype=np.float64
+            )
+    return out
+
+
+@lru_cache(maxsize=None)
+def _points_match() -> bool:
+    """
+    Whether the points of many shapes worked out at once are, on this machine,
+    exactly those worked out one shape at a time, as for _outlines_match
+    """
+    rng = np.random.default_rng(42)
+    n = 400
+    lons, lats, counts = rng.uniform(-180, 180, n), rng.uniform(-90, 90, n), rng.integers(1, 80, n)
+    lons[:50], lats[50:100] = rng.uniform(179, 180, 50), rng.uniform(89, 90, 50)
+    points = int(counts.sum())
+    given = lons, lats, rng.uniform(-720, 720, points), 10 ** rng.uniform(0, 7, points), counts
+    return np.array_equal(_points_by_array(*given), _points_by_shape(*given), equal_nan=True)
+
+
 # ------------------------------------------------------------------- the stores
+
+def _one_ring_each(n: int, size: int) -> _OFFSETS:
+    """The offsets of n shapes of one ring each, all of this many positions"""
+    shapes = np.arange(n + 1, dtype=np.int64)
+    return shapes * size, shapes
+
 
 def _unpickled(cls: Type[_STORE], columns: Tuple[np.ndarray, ...], layout: str) -> _STORE:
     """A store made again from its pickled arrays, which nothing else holds"""
@@ -279,8 +388,8 @@ class ParameterStore:
         values = [float(x[i]) for x in self._columns[first:first + len(self._layout)]]
         return Coordinate(**dict(zip(('longitude', 'latitude', *self._layout[2:]), values)))  # type: ignore[arg-type]
 
-    def _outlines(self) -> Tuple[np.ndarray, int]:
-        """Every shape's closed outline, one after another, and the number of positions in each"""
+    def _outlines(self) -> Tuple[np.ndarray, _OFFSETS]:
+        """Every shape's closed rings, one after another, and the offsets of the rings and of the shapes"""
         raise NotImplementedError  # pragma: no cover
 
     def bounds(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
@@ -352,11 +461,10 @@ class ParameterStore:
         The shapes' outlines (never with M) and offsets (the rings', then the
         polygons'), as ragged arrays have them. Drawn anew for each call.
         """
-        coords, size = self._outlines()
+        coords, offsets = self._outlines()
         # Made for this call, so given as it is rather than copied
         coords.flags.writeable = False
-        rings = np.arange(len(self) + 1, dtype=np.int64)
-        return coords, (rings * size, rings)
+        return coords, offsets
 
     def shape(
         self, i: int, dt: Optional[GEOTIME_TYPE] = None, properties: Optional[Dict] = None
@@ -406,7 +514,7 @@ class BoxStore(ParameterStore):
         if (north < south).any():
             raise ValueError('The northwest corner must lie north of the southeast corner')
 
-    def _outlines(self) -> Tuple[np.ndarray, int]:
+    def _outlines(self) -> Tuple[np.ndarray, _OFFSETS]:
         # As GeoBox.bounding_coords. A drawn corner has the north-west one's Z
         west, south, east, north = self._corners()
         lons, lats = (west, west, east, east, west), (north, south, south, north, north)
@@ -416,7 +524,7 @@ class BoxStore(ParameterStore):
             out[k::5, 0], out[k::5, 1] = lons[k], lats[k]
             if has_z:
                 out[k::5, 2] = self._columns[2 + (len(self._layout) if k == 2 else 0)]
-        return out, 5
+        return out, _one_ring_each(len(self), 5)
 
     def bounds(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
         # Nothing to work out, so not kept
@@ -437,65 +545,122 @@ class BoxStore(ParameterStore):
         return GeoBox(self._coordinate(i), self._coordinate(i, 1), dt=dt, properties=properties)
 
 
-class CircleStore(ParameterStore):
+class CurvedStore(ParameterStore):
     """
-    Circles without holes, as GeoCircle holds them: the longitude and latitude
-    (and Z and M, where the layout has them) of the centre, then the radius in
-    meters. Three floats a circle.
+    Curved shapes without holes: the longitude and latitude (and Z and M, where
+    the layout has them) of each one's centre, then its sizes. What follows
+    from those (envelopes, and bounds with the geodesic algorithm they are for)
+    is kept once worked out.
     """
 
     __slots__ = ('_bounds', '_envelopes')
 
-    shape_type = GeoCircle
     bounds_follow_algorithm = True
     _coordinates = 1
-    _sizes = 1
+
+    # Whether _new_bounds works out many shapes at once under Haversine
+    _together = False
 
     def __init__(self, *columns: np.ndarray, layout: str = 'xy'):
         super().__init__(*columns, layout=layout)
         # The bounds worked out so far, the geodesic algorithm they are for,
-        # and which circles have them
+        # and which shapes have them
         self._bounds: Optional[Tuple[object, np.ndarray, np.ndarray]] = None
         self._envelopes: Optional[np.ndarray] = None
 
-    def _circles(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """The longitude and latitude of each centre, and each radius"""
-        return self._columns[0], self._columns[1], self._columns[-1]
+    @property
+    def _numbers(self) -> Tuple[np.ndarray, ...]:
+        """The longitude and latitude of each centre, and each size"""
+        return self._columns[0], self._columns[1], *self._columns[len(self._layout):]
+
+    def _bounds_of(self, center: Coordinate, *sizes: float) -> _BOUNDS:
+        """The bounds of the shape with these values, as its own bounds gives them"""
+        raise NotImplementedError  # pragma: no cover
+
+    def _check_drawn(self, coords: np.ndarray, rings: np.ndarray, polygons: np.ndarray) -> None:
+        """Raises ValueError where a ring's first position has no value"""
+        undrawn = np.flatnonzero(np.isnan(coords[rings[:-1], :2]).any(axis=1))
+        if len(undrawn):
+            # Shapely refuses the ring the shape's to_shapely gives it here too
+            row = int(np.searchsorted(polygons, undrawn[0], side='right')) - 1
+            raise ValueError(
+                f'The outline of {self.shape(row)} cannot be drawn: it starts at a pole, '
+                'where rounding leaves it without a position'
+            )
+
+    def _draw(
+        self,
+        counts: np.ndarray,
+        lengths: np.ndarray,
+        points: Callable[[slice], Tuple[np.ndarray, np.ndarray]],
+        order: Callable[[np.ndarray, np.ndarray], np.ndarray],
+    ) -> np.ndarray:
+        """
+        Every shape's outline, one after another, under the active geodesic
+        algorithm. Any point drawn with its centre's Z has it as a third
+        column, NaN for the others; where none is, there is no such column.
+
+        Args:
+            counts, lengths:
+                How many points each shape is drawn with, and how many
+                positions its rings have (some points are there twice)
+
+            points:
+                Gives the bearings and the distances of the points of some shapes
+
+            order:
+                Given some of counts and lengths, which of its shape's points
+                each position is
+        """
+        haversine = _active_is_haversine()
+        zs = None if haversine or 'z' not in self._layout else self._columns[2]
+        lons, lats = self._columns[:2]
+        starts = _starts(lengths)
+        out = np.empty((starts[-1], 2 if zs is None else 3))
+        for rows in _blocks(counts):
+            own = counts[rows], lengths[rows]
+            given = lons[rows], lats[rows], *points(rows), counts[rows]
+            if haversine and _points_match():
+                drawn = _points_by_array(*given)
+            else:
+                drawn = _points_by_shape(*given, None if zs is None else zs[rows])
+            out[starts[rows.start]:starts[rows.stop]] = drawn[
+                np.repeat(_starts(own[0])[:-1], own[1]) + order(*own)
+            ]
+        if zs is not None and np.isnan(out[:, 2]).all():
+            out = out[:, :2].copy()
+        return out
 
     def _few(self, positions: Optional[np.ndarray]) -> bool:
         """Whether positions are few enough to read alone"""
         return positions is not None and len(positions) * _FEW < len(self)
 
-    def _outlines(self) -> Tuple[np.ndarray, int]:
-        if _active_is_haversine() and _outlines_match():
-            coords = _outlines_by_array(*self._circles())
-        else:
-            coords = _outlines_by_circle(*self._circles(), self._columns[2] if 'z' in self._layout else None)
-        size = len(_circle_bearings()) + 1
-        undrawn = np.flatnonzero(np.isnan(coords[::size, :2]).any(axis=1))
-        if len(undrawn):
-            # Shapely refuses the ring GeoCircle.to_shapely gives it here too
-            raise ValueError(
-                f'The outline of {self.shape(int(undrawn[0]))} cannot be drawn: it starts at a pole, '
-                'where rounding leaves it without a position'
-            )
-        return coords, size
+    def _new_bounds(self, positions: Union[np.ndarray, slice]) -> np.ndarray:
+        """The bounds of each shape at positions, worked out one at a time"""
+        rows = zip(*(x[positions].tolist() for x in self._numbers))
+        return np.array([
+            self._bounds_of(Coordinate(lon, lat), *sizes) for lon, lat, *sizes in rows
+        ], dtype=np.float64).reshape(-1, 4)
+
+    def _reach(self) -> np.ndarray:
+        """The radius of the circle that holds each shape"""
+        raise NotImplementedError  # pragma: no cover
 
     def bounds(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
         """
-        The bounds of each circle, or of those at positions, as an (n, 4)
-        array equal to each GeoCircle.bounds under the active geodesic
-        algorithm, for which they are kept. Under Haversine every circle's are
-        worked out together; the others search for each circle's (about 0.2 ms),
-        so only those asked for are.
+        The bounds of each shape, or of those at positions, as an (n, 4) array
+        equal to each one's bounds under the active geodesic algorithm, for
+        which they are kept. Circles' under Haversine are worked out together;
+        any others one at a time (40 microseconds and up), so only those asked
+        for are.
         """
         algorithm = _active_algorithm()
         held = self._bounds
         if held is None or held[0] is not algorithm:
-            if _active_is_haversine():
-                if self._few(positions):
-                    return _circle_bounds(*(x[positions] for x in self._circles()))
-                held = algorithm, _circle_bounds(*self._circles()), np.ones(len(self), dtype=bool)
+            if self._together and _active_is_haversine():
+                if positions is not None and self._few(positions):
+                    return self._new_bounds(positions)
+                held = algorithm, self._new_bounds(slice(None)), np.ones(len(self), dtype=bool)
             else:
                 held = algorithm, np.empty((len(self), 4)), np.zeros(len(self), dtype=bool)
             self._bounds = held
@@ -503,18 +668,16 @@ class CircleStore(ParameterStore):
         missing = ~known if positions is None else ~known[positions]
         if missing.any():
             rows = np.flatnonzero(missing) if positions is None else np.unique(positions[missing])
-            lons, lats, radii = self._circles()
-            for i in rows.tolist():
-                bounds[i] = circle_bounds(Coordinate(float(lons[i]), float(lats[i])), float(radii[i]))
-                known[i] = True
+            bounds[rows], known[rows] = self._new_bounds(rows), True
         return _read_only(bounds) if positions is None else bounds[positions]
 
     def envelopes(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
-        """As ParameterStore.envelopes; every circle's are kept once worked out"""
+        """As ParameterStore.envelopes; every shape's are kept once worked out"""
         if self._envelopes is None:
+            circles = self._columns[0], self._columns[1], self._reach()
             if self._few(positions):
-                return _circle_envelopes(*(x[positions] for x in self._circles()))
-            self._envelopes = _read_only(_circle_envelopes(*self._circles()))
+                return _circle_envelopes(*(x[positions] for x in circles))
+            self._envelopes = _read_only(_circle_envelopes(*circles))
         return self._envelopes if positions is None else self._envelopes[positions]
 
     def geometries(self) -> np.ndarray:
@@ -523,18 +686,207 @@ class CircleStore(ParameterStore):
         if coords.shape[1] == 2:
             return shapely.from_ragged_array(shapely.GeometryType.POLYGON, coords, (rings, polygons))
         # Only some may be drawn with Z, and the others' polygons are 2D
-        size = len(_circle_bearings()) + 1
-        with_z = ~np.isnan(coords[::size, 2])
+        with_z = np.logical_or.reduceat(~np.isnan(coords[:, 2]), rings[polygons[:-1]])
         out = np.empty(len(self), dtype=object)
         for rows, width in ((with_z, 3), (~with_z, 2)):
-            count = np.arange(rows.sum() + 1)
+            of_rings = np.repeat(rows, np.diff(polygons))
+            of_positions = np.repeat(of_rings, np.diff(rings))
             out[rows] = shapely.from_ragged_array(
                 shapely.GeometryType.POLYGON,
-                np.ascontiguousarray(coords[np.repeat(rows, size), :width]), (count * size, count)
+                np.ascontiguousarray(coords[of_positions, :width]),
+                (_starts(np.diff(rings)[of_rings]), _starts(np.diff(polygons)[rows])),
             )
+        # A ring of a polygon with Z may have none itself. NaN in its place
+        # would have Shapely take that ring for an open one
+        flat = np.isnan(coords[rings[:-1], 2])
+        for row in np.flatnonzero(with_z & np.logical_or.reduceat(flat, polygons[:-1])).tolist():
+            shell, *holes = [
+                shapely.linearrings(coords[rings[i]:rings[i + 1], :2 if flat[i] else 3])
+                for i in range(polygons[row], polygons[row + 1])
+            ]
+            out[row] = shapely.polygons(shell, holes=holes)
         return out
 
     def shape(
         self, i: int, dt: Optional[GEOTIME_TYPE] = None, properties: Optional[Dict] = None
-    ) -> GeoCircle:
-        return GeoCircle(self._coordinate(i), float(self._columns[-1][i]), dt=dt, properties=properties)
+    ) -> BaseShape:
+        make: Any = self.shape_type
+        sizes = [float(x[i]) for x in self._columns[len(self._layout):]]
+        return make(self._coordinate(i), *sizes, dt=dt, properties=properties)
+
+
+class CircleStore(CurvedStore):
+    """
+    Circles without holes, as GeoCircle holds them: the longitude and latitude
+    (and Z and M, where the layout has them) of the centre, then the radius in
+    meters. Three floats a circle.
+    """
+
+    __slots__ = ()
+
+    shape_type = GeoCircle
+    _sizes = 1
+    _together = True
+
+    def _bounds_of(self, center: Coordinate, *sizes: float) -> _BOUNDS:
+        return circle_bounds(center, *sizes)
+
+    def _new_bounds(self, positions: Union[np.ndarray, slice]) -> np.ndarray:
+        if _active_is_haversine():
+            return _circle_bounds(*(x[positions] for x in self._numbers))
+        return super()._new_bounds(positions)
+
+    def _outlines(self) -> Tuple[np.ndarray, _OFFSETS]:
+        lons, lats, radii = self._numbers
+        if _active_is_haversine() and _outlines_match():
+            coords = _outlines_by_array(lons, lats, radii)
+        else:
+            coords = _outlines_by_circle(lons, lats, radii, self._columns[2] if 'z' in self._layout else None)
+        offsets = _one_ring_each(len(self), len(_circle_bearings()) + 1)
+        self._check_drawn(coords, *offsets)
+        return coords, offsets
+
+    def _reach(self) -> np.ndarray:
+        return self._columns[-1]
+
+
+def _whole(counts: np.ndarray, fewest: int, store: CurvedStore) -> np.ndarray:
+    """How many points to draw each shape with, as integers; ValueError where one has too few, or no end of them"""
+    undrawn = np.flatnonzero(~((counts >= fewest) & (counts < 2 ** 53)))
+    if len(undrawn):
+        raise ValueError(
+            f'The outline of {store.shape(int(undrawn[0]))} cannot be drawn: '
+            'its sizes do not give a number of points to draw it with'
+        )
+    return counts.astype(np.int64)
+
+
+class EllipseStore(CurvedStore):
+    """
+    Ellipses without holes, as GeoEllipse holds them: the longitude and
+    latitude (and Z and M, where the layout has them) of the centre, then the
+    semi-major and semi-minor axes in meters, and the rotation in degrees.
+    Five floats an ellipse.
+    """
+
+    __slots__ = ()
+
+    shape_type = GeoEllipse
+    _sizes = 3
+
+    def _bounds_of(self, center: Coordinate, *sizes: float) -> _BOUNDS:
+        return ellipse_bounds(center, *sizes)
+
+    def _outlines(self) -> Tuple[np.ndarray, _OFFSETS]:
+        # As GeoEllipse._outline_arguments, value for value. The longer an
+        # ellipse for its width, the more points it is drawn with
+        major, minor, rotation = self._columns[-3:]
+        with np.errstate(all='ignore'):
+            counts = _whole(np.ceil(36 * major / minor), 2, self)
+        # The angles an ellipse is drawn at depend only on how many there are
+        sizes, kind = np.unique(counts, return_inverse=True)
+        first = _starts(sizes)
+        angles = math.pi * 2 / np.repeat(sizes, sizes) * (np.repeat(sizes, sizes) - _within(sizes))
+        # Always Python's **: numpy's square is out in the last bit for one value in a thousand
+        sin_squared = np.fromiter((math.sin(x) ** 2 for x in angles.tolist()), np.float64, len(angles))
+        cos_squared = np.fromiter((math.cos(x) ** 2 for x in angles.tolist()), np.float64, len(angles))
+
+        def points(rows: slice) -> Tuple[np.ndarray, np.ndarray]:
+            own = counts[rows]
+            at = np.repeat(first[kind[rows]], own) + _within(own)
+            squared = [np.repeat(np.array([x ** 2 for x in axis[rows].tolist()]), own) for axis in (major, minor)]
+            turned = np.repeat(_exact('radians')(rotation[rows]), own)
+            with np.errstate(all='ignore'):
+                distances = np.repeat(major[rows] * minor[rows], own) / np.sqrt(
+                    squared[0] * sin_squared[at] + squared[1] * cos_squared[at]
+                )
+            return _exact('degrees')(angles[at] + turned), distances
+
+        # The first point again at the end; twice for an ellipse of two
+        # points, as Shapely makes the four positions a ring must have
+        lengths = np.maximum(counts + 1, 4)
+
+        def order(count: np.ndarray, length: np.ndarray) -> np.ndarray:
+            at = _within(length)
+            return np.where(at < np.repeat(count, length), at, 0)
+
+        coords = self._draw(counts, lengths, points, order)
+        rings, polygons = _starts(lengths), np.arange(len(self) + 1, dtype=np.int64)
+        self._check_drawn(coords, rings, polygons)
+        return coords, (rings, polygons)
+
+    def _reach(self) -> np.ndarray:
+        return np.maximum(self._columns[-3], self._columns[-2])
+
+
+class RingStore(CurvedStore):
+    """
+    Rings and wedges without holes, as GeoRing holds them: the longitude and
+    latitude (and Z and M, where the layout has them) of the centre, then the
+    inner and outer radius in meters, and the minimum and maximum angle in
+    degrees. Six floats a ring.
+    """
+
+    __slots__ = ()
+
+    shape_type = GeoRing
+    _sizes = 4
+
+    def _bounds_of(self, center: Coordinate, *sizes: float) -> _BOUNDS:
+        return ring_bounds(center, *sizes)
+
+    def _check_wedges(self, coords: np.ndarray, starts: np.ndarray, full: np.ndarray) -> None:
+        """Raises ValueError for a wedge with one arc drawn with Z and the other without: no ring can mix them"""
+        drawn = np.add.reduceat(~np.isnan(coords[:, 2]), starts[:-1], dtype=np.int64)
+        mixed = np.flatnonzero(~full & (drawn > 0) & (drawn < np.diff(starts)))
+        if len(mixed):
+            # GeoRing.to_shapely refuses it too
+            raise ValueError(
+                f'The outline of {self.shape(int(mixed[0]))} cannot be drawn: Vincenty gives the '
+                "arc of radius 0 its centre's Z, and the other arc has none"
+            )
+
+    def _outlines(self) -> Tuple[np.ndarray, _OFFSETS]:
+        # As GeoRing._arc_bearings and _compute_ring_arrays, value for value. A
+        # ring from 0 to 360 degrees has a second ring, its inner circle
+        inner, outer, angle_min, angle_max = self._columns[-4:]
+        steps = _whole(np.maximum(np.ceil((angle_max - angle_min) / 10), 10), 10, self)
+        full = (angle_min == 0) & (angle_max == 360)
+        # The outer arc's points, then the inner one's, each from the maximum angle back
+        counts = 2 * (steps + 1)
+
+        def points(rows: slice) -> Tuple[np.ndarray, np.ndarray]:
+            own, arcs = counts[rows], np.repeat(steps[rows] + 1, 2)
+            low, span = angle_min[rows], angle_max[rows] - angle_min[rows]
+            at = np.repeat(arcs - 1, arcs) - _within(arcs)
+            bearings = _exact('degrees')(
+                math.pi * (np.repeat(low, own) + np.repeat(span / steps[rows], own) * at) / 180
+            )
+            return bearings, np.repeat(np.column_stack([outer[rows], inner[rows]]).ravel(), arcs)
+
+        # A wedge: the outer arc, the inner one backwards, and the first point
+        # again. A full ring: the outer circle and its first point, then the
+        # inner circle's first point and that circle backwards
+        lengths = counts + 1 + full
+
+        def order(count: np.ndarray, length: np.ndarray) -> np.ndarray:
+            # (A full ring's points are there twice for two of them, a wedge's for one)
+            at, whole = _within(length), np.repeat(length - count == 2, length)
+            arc = np.repeat(count // 2, length)
+            return np.where(
+                at < arc, at,
+                np.where(whole, np.where(at < arc + 2, (at - arc) * arc, 3 * arc + 1 - at),
+                         np.where(at < 2 * arc, 3 * arc - 1 - at, 0))
+            )
+
+        coords = self._draw(counts, lengths, points, order)
+        of_rings = 1 + full
+        rings = _starts(np.repeat(lengths // of_rings, of_rings))
+        polygons = _starts(of_rings)
+        self._check_drawn(coords, rings, polygons)
+        if coords.shape[1] == 3:
+            self._check_wedges(coords, rings[polygons], full)
+        return coords, (rings, polygons)
+
+    def _reach(self) -> np.ndarray:
+        return self._columns[-3]
