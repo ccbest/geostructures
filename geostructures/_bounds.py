@@ -20,6 +20,11 @@ from geostructures.geodesic import (
     destination_point, distance_meters,
 )
 
+# Curved shapes are enveloped by a spherical cap. Ellipsoidal geodesic
+# algorithms (vincenty, karney) can reach ~0.6% further in latitude than the
+# spherical earth, so the cap radius is inflated to cover them
+_CAP_RADIUS_FACTOR = 1.01
+
 # Samples taken around a full turn when an outline has no closed form
 _SAMPLES = 256
 
@@ -68,6 +73,25 @@ def _widest_offset(center: Coordinate, radius: float, guess: float) -> float:
             f_left = offset(left)
 
     return max(f_left, f_right)
+
+
+def _cap_envelope(center: Coordinate, radius: float) -> Tuple[float, float, float, float]:
+    """The envelope of every point within radius meters of center"""
+    delta = math.degrees(radius * _CAP_RADIUS_FACTOR / EARTH_RADIUS_METERS)
+    lat = center.latitude
+    min_lat, max_lat = lat - delta, lat + delta
+    if min_lat <= -90 or max_lat >= 90:
+        # Covers a pole, and therefore every longitude
+        return -math.inf, max(min_lat, -90.), math.inf, min(max_lat, 90.)
+
+    # The widest point of a spherical cap isn't due east/west of its center
+    half_width = math.degrees(math.asin(min(
+        1., math.sin(math.radians(delta)) / math.cos(math.radians(lat))
+    )))
+    min_lon, max_lon = center.longitude - half_width, center.longitude + half_width
+    if min_lon < -180 or max_lon > 180:
+        return -math.inf, min_lat, math.inf, max_lat
+    return min_lon, min_lat, max_lon, max_lat
 
 
 def circle_bounds(center: Coordinate, radius: float) -> Tuple[float, float, float, float]:
