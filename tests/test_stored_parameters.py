@@ -103,12 +103,10 @@ NW, SE, HERE = Coordinate(0, 9), Coordinate(9, 0), Coordinate(4, 4)
     ([GeoRing(HERE, 5e4, 4e5, holes=[GeoBox(NW, SE)])], 'No store holds a GeoRing with holes'),
     ([GeoEllipse(HERE, 50, 40, float('inf'))], 'must be finite'),
     ([GeoRing(HERE, 50, 60, 0, float('nan'))], 'must be finite'),
-    ([GeoRing(HERE, 50, 60), GeoEllipse(HERE, 50, 40, 0)], 'both ellipses and rings'),
     ([GeoBox(Coordinate(0, 9, 1.), SE)], 'on both corners or neither'),
     ([GeoCircle(Coordinate(4, 4, float('nan')), 50)], 'must be finite'),
     ([GeoCircle(HERE, float('nan'))], 'must be finite'),
     ([type('Mine', (GeoCircle,), {})(HERE, 50)], 'No store holds a Mine'),
-    ([GeoBox(NW, SE), GeoCircle(HERE, 50)], 'both boxes and circles'),
 ])
 def test_from_shapes_refuses(shapes, match):
     with pytest.raises(ValueError, match=match):

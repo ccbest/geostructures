@@ -133,7 +133,6 @@ def test_from_shapes_reads_lines_held_as_arrays():
 
 
 @pytest.mark.parametrize('shape, match', [
-    (GeoPoint(Coordinate(0, 0)), 'No store holds a GeoPoint'),
     (type('Mine', (GeoLineString,), {})([Coordinate(0, 0), Coordinate(1, 1)]), 'No store holds a Mine'),
     (GeoLineString([Coordinate(0, 0, 1), Coordinate(1, 1)]), 'every vertex or none'),
     (GeoLineString([]), 'must have a vertex'),

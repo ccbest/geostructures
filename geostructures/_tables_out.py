@@ -38,6 +38,7 @@ from geostructures._frame_calls import _NAIVE, _state, _zone_name
 from geostructures._light_table import LightTable
 from geostructures._list_table import table_of
 from geostructures._shapely_io import LazyPoints, LazyShapes, _Source, _shapely
+from geostructures._stored_shapes import LazyStored
 from geostructures.errors import ColumnRenamedWarning
 from geostructures.structures import GeoPoint
 from geostructures.time import _TimeColumns
@@ -277,6 +278,9 @@ def _of_shapes(shapes: Sequence[BaseShape]) -> Optional[_Points]:
     if isinstance(shapes, LazyShapes):
         if any(x != 'GeoPoint' for x in shapes.type_names()):
             return None
+        if isinstance(shapes, LazyStored):
+            # The points left of a mix of shapes. (Shapely's would have no M)
+            return _of_shapes(list(shapes))
         shapely = _shapely()
         _, lons, lats = shapes.point_columns()
         geometries = shapes.geometries

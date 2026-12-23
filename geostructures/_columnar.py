@@ -542,7 +542,7 @@ class ShapeColumns:
             new.__dict__['envelopes'] = self.envelopes[idx]
         if isinstance(shapes, (LazyPoints, LazyStored)):
             # Its own stores already hold these rows' times and coordinates,
-            # and are read without a copy; taking them again would duplicate them
+            # to be read when needed; taking them here would duplicate them
             return new
         if '_times' in self.__dict__:
             starts, ends, has_dt = self._times
