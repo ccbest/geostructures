@@ -216,8 +216,13 @@ class _PandasFrameCalls:
         The frame's method name, called on the lent frame. A call that names
         '__row' (drop, query, eval) or counts the columns (set_axis) is first
         tried on the frame without it and without rows, so that it fails as
-        it would were '__row' not there
+        it would were '__row' not there. A function given to pipe may change
+        the frame in place, so it gets one of its own, in the safe mode for
+        writes: the lent frame stays as it was, to compare the result with
         """
+        if name == 'pipe':
+            with _PandasFrameCalls.writing():
+                return frame.copy(deep=False).pipe(*args, **kwargs)
         if name == 'drop_duplicates' and not args and kwargs.get('subset') is None:
             # Over every column but '__row', which differs on every row
             kwargs = {**kwargs, 'subset': [x for x in frame.columns if x != row]}
@@ -506,6 +511,28 @@ class _PandasFrameCalls:
             return values.__array_interface__['data'][0], values.strides, len(values)
 
         return _where(column) == _where(lent[row])
+
+    @staticmethod
+    def values(frame: Any, name: str, kind: str) -> Optional[Tuple[np.ndarray, Optional[np.ndarray]]]:
+        """
+        The column name of a call's result as a lent column of kind is held:
+        float64 or UTC microseconds, and which rows have one (None for all).
+        None where it is of another type, or more than one column has the name
+        """
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        column = frame[name]
+        if not isinstance(column, pd.Series):
+            return None
+        column = column.infer_objects()
+        if kind == 'number':
+            if not pd.api.types.is_numeric_dtype(column.dtype):
+                return None
+            return column.to_numpy(dtype=np.float64, na_value=np.nan), None
+        if not pd.api.types.is_datetime64_any_dtype(column.dtype):
+            return None
+        has = column.notna().to_numpy() if column.hasnans else None
+        return column.dt.as_unit('us').array.asi8, has
 
     @staticmethod
     def without(value: Any, row: str) -> Any:

@@ -20,7 +20,7 @@ import numpy as np
 
 from geostructures._base import BaseShape
 from geostructures._crs import WGS84, is_wgs84, project_xy
-from geostructures._frame_calls import naive_columns
+from geostructures._frame_calls import lent_error, lent_kept, naive_columns
 from geostructures._light_frames import light_to_polars, polars_to_light, polars_values
 from geostructures._light_table import LightTable
 from geostructures._shapely_io import LazyPoints, LazyShapes, stored_coordinates
@@ -526,6 +526,27 @@ class _PolarsFrameCalls:
             return False
 
     @staticmethod
+    def values(frame: Any, name: str, kind: str) -> Optional[Tuple[np.ndarray, Optional[np.ndarray]]]:
+        """
+        The column name of a call's result as a lent column of kind is held:
+        float64 or UTC microseconds, and which rows have one (None for all).
+        None where it is of another type
+        """
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        column = frame.get_column(name)
+        if kind == 'number':
+            if not column.dtype.is_numeric():
+                return None
+            return column.cast(pl.Float64).to_numpy(), None
+        if column.dtype == pl.Date:
+            column = column.cast(pl.Datetime('us'))
+        if not isinstance(column.dtype, pl.Datetime):
+            return None
+        has = column.is_not_null().to_numpy() if column.null_count() else None
+        return column.dt.cast_time_unit('us').to_physical().fill_null(0).to_numpy(), has
+
+    @staticmethod
     def without(value: Any, row: str) -> Any:  # pylint: disable=unused-argument
         """A call's result that is not a frame: Polars gives none indexed by the columns"""
         return value
@@ -955,6 +976,23 @@ class _LazyPolarsFrameCalls:
                 ).alias(column.name)
             )
         return frame.with_columns(lent)
+
+    @staticmethod
+    def lent_checked(frame: Any, row: Optional[str], columns: Dict[str, Any]) -> Any:
+        """
+        A plan a function given to pipe gave back, whose '__row' (its column
+        row) is checked inside the plan: everything taken by it raises where
+        columns, each of the plan's columns that should hold a lent one, no
+        longer do (see _lent_checked). As it is where it has no '__row'
+        """
+        import polars as pl  # pylint: disable=import-outside-toplevel
+
+        if not columns or row is None or frame.collect_schema()[row] != pl.Struct({_FIELD: pl.Int64}):
+            return frame
+        checked = functools.partial(_lent_checked, row=row, columns=columns)
+        return frame.with_columns(pl.struct(row, *columns).map_batches(
+            checked, return_dtype=pl.Struct({_FIELD: pl.Int64}), is_elementwise=True
+        ).alias(row))
 
     @staticmethod
     def lent_in_order(rows: Any, columns: List[Any]) -> Any:
@@ -1845,6 +1883,34 @@ def _row_checked(  # pylint: disable=unused-argument
         raise _order_error()
     if not _matching(x, y, expected[0][idx], expected[1][idx], wrap):
         raise _order_error()
+    return rows
+
+
+def _lent_checked(  # pylint: disable=unused-argument
+    batch: Any, row: str, columns: Dict[str, Any], return_dtype: Any = None
+) -> Any:
+    """
+    A batch's '__row' (of a struct of it, named row, and columns), once each
+    of columns is checked to hold the values that were lent, at each row's
+    '__row'. A row whose '__row' is missing or out of range is left for
+    resolve to report. Elementwise, and numpy alone (see _row_checked)
+    """
+    parts = batch.struct.unnest()
+    rows = parts.get_column(row)
+    position = rows.struct.field(_FIELD)
+    n = min(len(x.values) for x in columns.values())
+    known = position.is_between(0, n - 1).fill_null(False)
+    if not known.all():
+        parts, position = parts.filter(known), position.filter(known)
+    idx = position.to_numpy()
+    changed = [
+        lent.name for name, lent in columns.items()
+        if not lent_kept(_PolarsFrameCalls.values(parts, name, lent.kind), lent._replace(
+            values=lent.values[idx], has=None if lent.has is None else lent.has[idx]
+        ))
+    ]
+    if changed:
+        raise lent_error(changed)
     return rows
 
 

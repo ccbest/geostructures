@@ -845,6 +845,14 @@ to [Semantic Versioning](https://semver.org/).
   gives during a frame call (the `inplace` deprecation, for instance) points
   at the line making the call, and a boolean mask with missing values raises
   `ValueError` saying to fill them.
+- **`pipe` checks what its function gives back.** `fc.pipe(function)` raises
+  `ValueError` where the function changed a row's longitude, latitude or time
+  (other frame calls discard such a change), and `TypeError` where it returned
+  `None`. Dropping or renaming those columns, and showing a time in another
+  zone, are still fine. On a `LazyFrame` a change is found when the plan runs.
+  Under pandas 2 without copy-on-write, a function that changes its frame in
+  place no longer writes into the caller's frame or the stored times, or pairs
+  sorted rows with other rows' points.
 - **geostructures' own in-place methods keep a collection's frame.** On a
   collection read by `from_polars` or `from_pandas`, `append`, `extend`,
   `insert`, `pop`, `remove`, `clear`, `del fc[i]`, `fc[i] = shape`, the
