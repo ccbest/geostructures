@@ -695,8 +695,8 @@ len(fc.filter(pl.col('lon') > -0.115))      # 3
 
 **A change to a lent column does not take effect.** The points and times are geostructures',
 and the lent columns are dropped after every call, so a change made to one is discarded,
-without a warning, and the next call sees the true values again. To move a point or change
-its time, replace the shape with geostructures' own methods:
+without a warning, and the next call sees the true values again (`pipe` raises instead: see
+"Several steps in one `pipe`"). To move a point or change its time, replace the shape with geostructures' own methods:
 
 ```python
 moved = fc.with_columns(lon=pl.col('lon') + 10)
@@ -742,6 +742,53 @@ pfc.add_suffix('_x').columns.tolist()        # ['vessel_x', 'speed_x', 'lon', 'l
 fc.rename({'__row': 'r'}).columns            # ['vessel', 'speed', 'lon', 'lat', 't']
 fc.rename({'lon': 'x'}).columns              # ['vessel', 'speed', 'lon', 'lat', 't']
 ```
+
+##### Several steps in one `pipe`
+`fc.pipe(function)` hands your function the Polars or pandas frame itself, lent columns
+included. It can take as many steps as it likes in the tool's own syntax, and the points and
+times are matched back to its rows once, at the end:
+
+```python
+def fast(d):
+    d = d.with_columns(knots=pl.col('speed') * 1.944)
+    return d.filter(pl.col('knots') > 10).sort('t', descending=True)
+
+fc.pipe(fast)                                # <FeatureCollection with 2 shapes>
+```
+
+`pipe` gives a collection when what your function returns still holds the collection's own rows.
+Anything else, such as a number, a Series or a summary frame, comes back as the tool's own
+result (see "What comes back"): `fc.pipe(lambda d: d.height)` is `4`. There are three stricter
+checks than on other calls, as a mistake inside a function is easy to miss:
+
+- **A changed point or time raises `ValueError`**, where other calls discard the change:
+  `The function given to pipe changed 't', which geostructures lends from each row's point and
+  time, so the change cannot be kept. Put the new values in a column of another name, or change
+  points and times through geostructures' own methods.` Each row is compared with the point it
+  is matched to, so filtering, sorting and repeating rows are fine, and so are dropping or
+  renaming a lent column and showing a time in another zone. A call over every column
+  (pandas' `d.round(1)`) does change them: name the columns it should work on.
+- **A function that returns `None` raises `TypeError`**, as it has usually lost its `return`.
+  That includes one called only for what it does, such as `fc.pipe(print)`: have it return the
+  frame it was given.
+- **Another kind of frame raises `TypeError`**: a `DataFrame` where the function was given a
+  `LazyFrame` (a `collect()` inside it), the reverse, or another tool's frame. Its rows could be
+  neither matched nor checked. Call `collect()` or `lazy()` on the collection, before or after
+  `pipe`, instead. A summary without `__row` may be of any kind.
+
+The first check covers the lent columns that can still be told apart in what your function
+returns: those under their own names, and renamed ones where renaming is the only change to the
+set of columns. One that is renamed while another column is added or dropped is an ordinary data
+column from then on, holding whatever your function put in it. The points and times themselves
+never change either way.
+
+```python
+fc.pipe(lambda d: d.with_columns(pl.col('t').dt.truncate('1d')))      # ValueError: ... changed 't' ...
+fc.pipe(lambda d: d.with_columns(day=pl.col('t').dt.truncate('1d')))  # <FeatureCollection with 4 shapes>
+```
+
+On a collection holding a `LazyFrame`, a changed point or time is found when the plan runs, so
+the `ValueError` comes when the rows are first needed (`len()`, `collect()`, an export).
 
 ##### What comes back
 | The call gives back | You get |

@@ -348,6 +348,11 @@ class CollectionBase:
         slice; extend when given a frame; copy, clear, index, first and last
         are always the collection's. See the README, "Frame calls on a collection".
 
+        pipe is stricter: a function that changes one of the lent columns in
+        the collection's rows raises ValueError (on a LazyFrame, when the plan
+        runs), and one that returns None, or a DataFrame when it was given a
+        LazyFrame (or the reverse), raises TypeError.
+
         On a LazyFrame a call adds to the plan and runs nothing; the rows are
         worked out (the plan run for them alone) the first time something
         needs them, such as len(), a shape or geostructures' own methods, and

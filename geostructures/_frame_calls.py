@@ -26,6 +26,14 @@ item assignment, a write through loc or iloc) runs on the lent frame, and the
 collection then takes its points, times and data from that frame by the same
 cycle; the caller's frame and the stored points are never written to.
 
+pipe hands the lent frame to a function of the user's, so it is stricter than
+the other calls: a function that returns None, or that gives the collection's
+rows with a point's coordinates or a time changed, or a frame of another kind
+still holding '__row', raises, where another call drops a change to a lent
+column without a word. Rows are compared with the
+points they are matched to; a lazy plan compares them inside the plan, so
+there it raises when the plan runs.
+
 Everything here is tool-neutral. What differs between tools (building the
 lent columns, reading '__row' back, the tool's summary methods, which calls
 change the frame in place) lives in the tool's adapter, reached through the
@@ -35,11 +43,12 @@ data's `frame_calls`; a collection whose data has none takes no frame calls.
 __all__ = [
     'NotACollectionWarning', 'RowsRefusedWarning', 'TrackOrderWarning',
     'collected', 'frame_assign', 'frame_attribute', 'frame_call', 'frame_item', 'frame_names',
-    'is_tool_frame', 'naive_columns', 'refuse_in_place', 'resolve', 'takes_frame_calls',
+    'is_tool_frame', 'lent_error', 'lent_kept', 'naive_columns', 'refuse_in_place', 'resolve', 'takes_frame_calls',
 ]
 
 from datetime import timezone
 import inspect
+import sys
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 import warnings
 
@@ -295,13 +304,7 @@ def _unnumbered(fc: Any) -> Any:
     source = _state(fc)
     assert source is not None
     rows: Any = source.properties
-    points = source.geometries
-    lons, lats = points.longitudes, points.latitudes
-    columns = [
-        LentColumn(lent.longitude, 'number', lons),
-        LentColumn(lent.latitude, 'number', lats),
-    ]
-    return calls.lent_in_order(rows, columns + _lent_times(source, lent, len(lons)))
+    return calls.lent_in_order(rows, _lent_points(source, lent))
 
 
 def _ordered(times: _TimeColumns) -> bool:
@@ -379,6 +382,97 @@ def _named_back(calls: Any, result: Any, lent_frame: Any, lent: _Lent) -> Any:
     return calls.named(result, names)
 
 
+def lent_kept(found: Optional[Tuple[np.ndarray, Optional[np.ndarray]]], lent: LentColumn) -> bool:
+    """
+    Whether a column a call gave back (its values and which rows have one, as
+    the tool's adapter reads them; None where they are not of the lent kind)
+    still holds what was lent. A time is compared as an instant, to the
+    microsecond, whatever zone it is shown in
+    """
+    if found is None:
+        return False
+    values, has = found
+    expected = lent.values
+    if has is not None or lent.has is not None:
+        has = np.ones(len(values), dtype=bool) if has is None else has
+        if not np.array_equal(has, np.ones(len(expected), dtype=bool) if lent.has is None else lent.has):
+            return False
+        values, expected = values[has], expected[has]
+    return bool(np.array_equal(values, expected))
+
+
+def lent_error(names: List[str]) -> ValueError:
+    """The error for a function given to pipe that changed the lent columns names"""
+    return ValueError(
+        f"The function given to pipe changed {', '.join(map(repr, names))}, which geostructures "
+        "lends from each row's point and time, so the change cannot be kept. Put the new values "
+        "in a column of another name, or change points and times through geostructures' own "
+        'methods.'
+    )
+
+
+def _refuse_other_frame(calls: Any, result: Any, lent: _Lent) -> None:
+    """
+    Raise TypeError where a function given to pipe gave a frame of another
+    kind than the one it was handed (a DataFrame for a LazyFrame or the
+    reverse, or another tool's) that still holds '__row' or a hidden column:
+    its rows cannot be matched or checked, and it would show those columns.
+    One without them (a summary) is the function's own result
+    """
+    polars, pandas = sys.modules.get('polars'), sys.modules.get('pandas')
+    if polars is not None and isinstance(result, (polars.DataFrame, polars.LazyFrame)):
+        kind, columns = f'a Polars {type(result).__name__}', result.collect_schema().names()
+    elif pandas is not None and isinstance(result, pandas.DataFrame):
+        kind, columns = 'a pandas DataFrame', list(result.columns)
+    else:
+        return
+    found = [x for x in (lent.row, *calls.hidden) if x in columns]
+    if not found:
+        return
+    if calls.tool == 'Polars' and 'Polars' in kind:
+        advice = (
+            'Return a LazyFrame, and call collect() on the collection before or after pipe instead'
+            if calls.lazy else
+            'Return a DataFrame, or call lazy() on the collection before pipe'
+        )
+    else:
+        advice = 'Return the kind of frame the function is given, or convert what pipe gives back'
+    raise TypeError(
+        f"The function given to pipe returned {kind}, but it was given a {calls.tool} "
+        f"{'LazyFrame' if calls.lazy else 'DataFrame'}, so its rows cannot be matched to their "
+        f'points and times. {advice}. (For a summary, leave out {", ".join(map(repr, found))}, '
+        'which geostructures adds.)'
+    )
+
+
+def _lent_places(
+    calls: Any, result: Any, lent_frame: Any, lent: _Lent, renamed: bool
+) -> Dict[str, str]:
+    """
+    The column of a call's result each lent column is to be read from: the one
+    of its name, or, where the call only renamed columns (renamed), the one in
+    its place. A lent column the call dropped has none
+    """
+    after = [name for name, _ in calls.dtypes(result)]
+    places = {name: name for name in lent.names if name in after}
+    if renamed:
+        for (name, _), now in zip(calls.dtypes(lent_frame), after):
+            if name in lent.names:
+                places.setdefault(name, now)
+    return places
+
+
+def _lent_points(source: _Source, lent: _Lent) -> List[LentColumn]:
+    """What source's points and times are lent as: every lent column but '__row'"""
+    points = source.geometries
+    lons, lats = points.longitudes, points.latitudes
+    return [
+        LentColumn(lent.longitude, 'number', lons),
+        LentColumn(lent.latitude, 'number', lats),
+        *_lent_times(source, lent, len(lons)),
+    ]
+
+
 def _made(fc: Any, calls: Any, frame: Any, lent: _Lent) -> Tuple[Any, List[str]]:
     """
     frame, a call's result, without what the call made from '__row' or a
@@ -445,14 +539,16 @@ def _not_a_collection(  # pylint: disable=too-many-arguments
 
 
 def _rewrap(  # pylint: disable=too-many-arguments
-    fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent, stacklevel: int = 4
+    fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent, stacklevel: int = 4,
+    strict: bool = False,
 ) -> Any:
     """
     What a frame call returns, from what the tool gave back: a collection when
     the result is rows of this one ('__row' as lent, without missing values,
     every value one of its positions), the collection unchanged when rows
     were added that have no point or time, and anything else as the tool gave
-    it (a frame without '__row').
+    it (a frame without '__row'). With strict (pipe), rows of this collection
+    whose lent columns were changed raise ValueError.
     """
     if not calls.is_frame(result):
         # A Series (without a '__row' entry, as a row or a result per
@@ -460,6 +556,7 @@ def _rewrap(  # pylint: disable=too-many-arguments
         return calls.without(result, lent.row)
 
     n = len(fc)
+    given = result
     named = _named_back(calls, result, lent_frame, lent)
     if named is not None:
         # Only names changed, the lent ones among them: they take theirs back
@@ -484,15 +581,28 @@ def _rewrap(  # pylint: disable=too-many-arguments
     data = calls.held(calls.data(result, [*lent.names, *made]), n if idx is None else len(idx))
     source = _state(fc)
     assert source is not None
-    return _collection(fc, _points(source, idx, data), idx is not None, stacklevel)
+    points = _points(source, idx, data)
+    if strict:
+        places = _lent_places(calls, given, lent_frame, lent, named is not None)
+        changed = [
+            x.name for x in _lent_points(points._source, lent)  # pylint: disable=protected-access
+            if x.name in places and not lent_kept(calls.values(given, places[x.name], x.kind), x)
+        ]
+        if changed:
+            raise lent_error(changed)
+    return _collection(fc, points, idx is not None, stacklevel)
 
 
-def _rewrap_lazy(fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent) -> Any:
+def _rewrap_lazy(  # pylint: disable=too-many-arguments
+    fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent, strict: bool = False
+) -> Any:
     """
     What a frame call on a lazy frame returns: a collection whose rows are not
     yet known when the plan still holds '__row' as lent, and anything else as
     the tool gave it. A Track's rows are resolved at once, to know whether
-    they are still in time order.
+    they are still in time order. With strict (pipe), the plan compares the
+    lent columns with the points when it runs, and raises ValueError where
+    they were changed.
     """
     if not calls.is_frame(result):
         return result
@@ -500,6 +610,12 @@ def _rewrap_lazy(fc: Any, calls: Any, result: Any, lent_frame: Any, lent: _Lent)
     source = _state(fc)
     assert source is not None
     named = _named_back(calls, result, lent_frame, lent)
+    if strict:
+        places = _lent_places(calls, result, lent_frame, lent, named is not None)
+        result = calls.lent_checked(result, places.get(lent.row), {
+            places[x.name]: x for x in _lent_points(source, lent) if x.name in places
+        })
+        named = None if named is None else _named_back(calls, result, lent_frame, lent)
     if named is not None:
         # Only names changed, the lent ones among them: they take theirs back
         result = named
@@ -785,9 +901,18 @@ def frame_call(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> Any:
         return _run(lambda: getattr(frame, name)(*args, **kwargs), 3)
     lent_frame, lent, calls = _lend(fc)
     result = _run(lambda: calls.call(lent_frame, lent.row, name, args, kwargs), 3)
+    strict = name == 'pipe'
+    if strict and result is None:
+        raise TypeError(
+            'The function given to pipe returned None, so there is nothing to make a collection '
+            'from. It may be missing its return statement: return the changed frame (or, for a '
+            'function called only for what it does, the frame it was given).'
+        )
+    if strict and not calls.is_frame(result):
+        _refuse_other_frame(calls, result, lent)
     if calls.lazy:
-        return _rewrap_lazy(fc, calls, result, lent_frame, lent)
-    return _rewrap(fc, calls, result, lent_frame, lent)
+        return _rewrap_lazy(fc, calls, result, lent_frame, lent, strict)
+    return _rewrap(fc, calls, result, lent_frame, lent, strict=strict)
 
 
 def frame_attribute(fc: Any, name: str) -> Any:
