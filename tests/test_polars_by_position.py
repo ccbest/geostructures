@@ -347,3 +347,91 @@ def test_row_order_guard(tmp_path):
     frame.head(10).with_columns(longitude=pl.lit(None, pl.Float64)).write_csv(path)
     with pytest.raises(ValueError, match='another order'):
         _ = fcol[0]
+
+
+# A device that does not move: every row has one point, so only its time (or Z,
+# or M) tells one row from another
+
+def _still(n=12):
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    return pl.DataFrame({
+        'k': range(n), 'lon': [-77.1] * n, 'lat': [38.9] * n,
+        't': [start + timedelta(minutes=i) for i in range(n)],
+        'until': [start + timedelta(minutes=2 * i + 1) for i in range(n)],
+        'z': [float(i) for i in range(n)],
+    })
+
+
+_STILL_FIELDS = {
+    'time': {'time_start_field': 't', 'time_end_field': 't'},
+    'end time': {'time_start_field': 'start', 'time_end_field': 'until'},
+    'naive time': {'time_start_field': 'naive', 'time_end_field': 'naive'},
+    'missing times': {'time_start_field': 'gaps', 'time_end_field': 'gaps'},
+    'z': {},
+    'm': {},
+}
+
+_STILL_READS = {
+    'a shape': lambda fcol: fcol[0].properties,
+    'collect': lambda fcol: fcol.collect(),
+    'to_polars': lambda fcol: fcol.to_polars(),
+    'to_polars lazy, of a subset': lambda fcol: fcol[1:9].to_polars(lazy=True).collect(),
+    'subset': lambda fcol: fcol[1:9][0].properties,
+    'a frame call': lambda fcol: len(fcol.filter(pl.col('k') > 3)),
+    'a frame call, collected': lambda fcol: fcol.filter(pl.col('k') > 3).collect(),
+    'a frame call, lazily out': lambda fcol: fcol.filter(pl.col('k') > 3).to_polars(lazy=True).collect(),
+}
+
+
+@pytest.mark.parametrize('read', _STILL_READS)
+@pytest.mark.parametrize('fields', _STILL_FIELDS)
+def test_row_order_guard_where_points_repeat(fields, read):
+    frame = _still().with_columns(
+        # One start for every row, so the end alone differs
+        start=pl.lit(datetime(2026, 1, 1, tzinfo=UTC)),
+        naive=pl.col('t').dt.replace_time_zone(None),
+        gaps=pl.when(pl.col('k') % 3 > 0).then('t'),
+    )
+    if fields in ('z', 'm'):
+        # Z and M are read from geostructures' own form (see to_polars)
+        frame = frame.select('k', pl.lit('GeoPoint').alias('geometry_type'), 'lon', 'lat', pl.col('z').alias(fields))
+    state = {'frame': frame}
+    plan = pl.defer(lambda: state['frame'], schema=frame.schema)
+    fcol = FeatureCollection.from_polars(plan, lon_field='lon', lat_field='lat', **_STILL_FIELDS[fields])
+    _STILL_READS[read](fcol)
+
+    fcol = FeatureCollection.from_polars(plan, lon_field='lon', lat_field='lat', **_STILL_FIELDS[fields])
+    state['frame'] = frame.reverse()
+    with pytest.raises((ValueError, pl.exceptions.ComputeError), match='another order'):
+        _STILL_READS[read](fcol)
+
+
+def test_row_order_guard_after_a_frame_call():
+    """A chain's rows are checked against the times of the rows it kept, in its order"""
+    state = {'frame': _still()}
+    plan = pl.defer(lambda: state['frame'], schema=state['frame'].schema)
+    fields = {'lon_field': 'lon', 'lat_field': 'lat', 'time_start_field': 't', 'time_end_field': 'until'}
+    fcol = FeatureCollection.from_polars(plan, **fields)
+    out = fcol.filter(pl.col('k') > 3).sort('k', descending=True)
+    assert len(out) == 8
+    subset = out[2:5]
+    assert [x.properties['k'] for x in subset] == [9, 8, 7]
+    assert [x.start.minute for x in subset] == [9, 8, 7]
+    late = out[1:3]
+
+    state['frame'] = _still().with_columns(pl.col('t').reverse())
+    with pytest.raises(ValueError, match='another order'):
+        _ = late[0].properties
+
+
+@pytest.mark.parametrize('tag', ['Z', 'M'])
+def test_row_order_guard_wkt(tag):
+    frame = pl.DataFrame({'k': range(5), 'geometry': [f'POINT {tag} (1 2 {i})' for i in range(5)]})
+    state = {'frame': frame}
+    plan = pl.defer(lambda: state['frame'], schema=frame.schema)
+    fcol = FeatureCollection.from_polars(plan)
+    assert [x.properties['k'] for x in fcol] == list(range(5))
+    fcol = FeatureCollection.from_polars(plan)
+    state['frame'] = frame.reverse()
+    with pytest.raises(ValueError, match='another order'):
+        _ = fcol[0]

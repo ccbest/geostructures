@@ -115,6 +115,14 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A collection read from a Polars `LazyFrame` no longer takes another
+  row's time where points repeat.** A plan can give its rows back in another
+  order on a later run (`unique()` without `maintain_order`, for instance),
+  and the check that raises `ValueError` for that compared only the
+  coordinates. A device that does not move has the same ones in every row, so
+  its rows were given each other's times, silently, by `collect()`, `pipe()`,
+  `to_polars()` and the shapes' properties. The check now also compares the
+  times, and Z and M where the points have them.
 - **`Coordinate` raises `ValueError` for a NaN or infinite longitude or
   latitude**, where it looped for ever. A value too large to step back by
   360 (`1e20`, say) also looped for ever; it is now reduced in one exact
@@ -755,7 +763,9 @@ to [Semantic Versioning](https://semver.org/).
   `print()` and the notebook display of a `LazyFrame` given back by a
   summary after a chain, or as not the collection's rows, name `__row`;
   for a collection read from a `LazyFrame`, the same displays name the
-  `__gs_lon` and `__gs_lat` columns that check the row order, as does
+  `__gs_lon` and `__gs_lat` columns (and `__gs_z`, `__gs_m`,
+  `__gs_start` and `__gs_end` where the points have them) that check
+  the row order, as does
   `explain()` after geostructures' own row subsets (`fc[i:j]`, a mask,
   `filter_by_*`, `Track[datetime]`); and on a `LazyFrame`, Polars' own error
   messages, such as `unnest('x')`'s, can name both. Collections built from

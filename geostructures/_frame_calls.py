@@ -681,9 +681,9 @@ def resolve(fc: Any) -> LazyPoints:
     frame = calls.resolve(rows)
     idx = _matched(calls, frame, rows.row, len(lons))
     n = len(lons) if idx is None else len(idx)
-    points = _points(source, idx, calls.resolved(rows, n))
+    points = _points(source, idx, calls.resolved(rows, n, idx))
     held = points._source.geometries  # pylint: disable=protected-access
-    calls.check_guard(rows, frame, held.longitudes, held.latitudes)
+    calls.check_guard(rows, frame, held.longitudes, held.latitudes, idx)
 
     fc.__dict__['_shapes'] = points
     del fc.__dict__['_pending']
@@ -720,7 +720,7 @@ def _changed_kind(fc: Any, name: str, args: Tuple, kwargs: Dict[str, Any]) -> An
     n = len(lons) if idx is None else len(idx)
     points = _points(source, idx, calls.eager(frame, rows.columns, n))
     held = points._source.geometries  # pylint: disable=protected-access
-    calls.check_guard(rows, frame, held.longitudes, held.latitudes)
+    calls.check_guard(rows, frame, held.longitudes, held.latitudes, idx)
     return _collection(fc, points, idx is not None, 4)
 
 

@@ -929,9 +929,11 @@ type(fc.lazy()).__name__                     # 'FeatureCollection', holding a La
   `unique()`, `group_by` or join without `maintain_order=True`, or a file rewritten between
   runs), frame calls that take the points or times, and `to_polars()` on their results, raise
   `ValueError`, and so do summaries such as `group_by().agg()`, even ones that read only data
-  columns: `The LazyFrame gave back different points, or the same points in another order, from
-  when the collection was read, so its rows can no longer be matched to the points. ...` Keep
-  the order, or `collect()` first.
+  columns: `The LazyFrame gave back different points or times, or the same ones in another
+  order, from when the collection was read, so its rows can no longer be matched to the
+  points. ...` The check compares the times, and Z and M where the points have them, as well
+  as the coordinates, so it also catches rows reordered among repeated points. A time column
+  held as `pl.Object` is not checked. Keep the order, or `collect()` first.
 - A frame call on a lazy `Track` works out its rows at once, to know whether they are still in
   time order.
 - A collection holding a `LazyFrame` cannot be changed in place: `append`, `extend`, `insert`,
@@ -1019,7 +1021,8 @@ file or `fc.columns`, but expressions over "every column" can reach it:
   fields of those names taken out. A column your source already had is never dropped,
   whatever its name.
 - A function you pass to a call sees the lent frame, `__row` included (and, on a `LazyFrame`,
-  `__gs_lon` and `__gs_lat`), because geostructures needs `__row` to give back a collection.
+  `__gs_lon` and `__gs_lat`, with `__gs_z`, `__gs_m`, `__gs_start` and `__gs_end` where the
+  points have Z, M or times), because geostructures needs `__row` to give back a collection.
   That covers `pipe`, Polars' `map_rows`, and pandas' `apply`, `transform`, `map` and the
   functions given to `assign`, `loc` and `iloc`. So a function that counts columns counts one
   more than `fc.columns` shows: `pfc.assign(n=lambda d: d.shape[1])` gives 6 where the bare
@@ -1055,7 +1058,8 @@ fc.group_by('vessel', maintain_order=True).first().columns  # ['vessel', 'speed'
     chain (`fc.filter(...).count()`), or that is given back as not the collection's rows (a
     lazy `select` of an aggregate), name `__row`.
   - For a collection read from a `LazyFrame`, `print()` and the notebook display of every
-    `LazyFrame` given back, a summary's included, also name `__gs_lon` and `__gs_lat`, the
+    `LazyFrame` given back, a summary's included, also name `__gs_lon` and `__gs_lat` (and
+    `__gs_z`, `__gs_m`, `__gs_start` and `__gs_end` where the points have them), the
     columns that check the row order, with or without a chain. `explain()` and the timings
     frame of `profile()` can also name them after geostructures' own row subsets (`fc[i:j]`, a
     boolean mask as a Polars `Series` or numpy array, `Track[datetime]`). A collection made by
