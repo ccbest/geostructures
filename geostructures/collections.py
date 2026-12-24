@@ -1051,12 +1051,12 @@ class CollectionBase:
         Creates a collection from geometries in the GeoArrow-compatible
         ("ragged array") layout used by shapely.from_ragged_array: a single
         geometry type, an array of coordinates, and offset arrays delimiting
-        the parts of each geometry. Points are held as coordinate arrays, as
-        from_shapely holds them.
+        the parts of each geometry. Shapely is not needed. Points are held as
+        coordinate arrays, as from_shapely holds them.
 
         Lines (LINESTRING), polygons (POLYGON) and the three multi-shapes are
-        held as the arrays themselves and need no Shapely, unless one has a
-        NaN Z value. The arrays are copied, so changing them later leaves the
+        held as the arrays themselves, but for any with a NaN Z value, which
+        is created at once. The arrays are copied, so changing them later leaves the
         collection as it is; read-only arrays (float64 coordinates, int64
         offsets) are shared instead, unless the rings of (multi)polygons need
         changing: as GeoPolygon does, open rings are closed, and clockwise
@@ -1065,7 +1065,7 @@ class CollectionBase:
 
         Args:
             geometry_type:
-                A shapely.GeometryType, or its number (1 for LINESTRING, 3
+                A shapely.GeometryType, or its number (0 for POINT, 1 for LINESTRING, 3
                 for POLYGON, 4 for MULTIPOINT, 5 for MULTILINESTRING, 6 for
                 MULTIPOLYGON)
 
@@ -1084,14 +1084,7 @@ class CollectionBase:
         Returns:
             An object of this class's type
         """
-        stored = stored_from_ragged(geometry_type, coords, offsets, crs)
-        if stored is not None:
-            return cls._from_lazy(stored)
-
-        import_optional('shapely')
-        import shapely
-
-        return cls.from_shapely(shapely.from_ragged_array(geometry_type, coords, offsets), crs=crs)
+        return cls._from_lazy(stored_from_ragged(geometry_type, coords, offsets, crs))
 
     @classmethod
     def from_shapefile(  # pylint: disable=too-many-arguments

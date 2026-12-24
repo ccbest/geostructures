@@ -14,6 +14,7 @@ import numpy as np
 
 from geostructures._line_store import _FEW, LineStore, _rows_of
 from geostructures._point_store import _read_only
+from geostructures._shape_table import ShapeTable, joined_holes, polygon_geometries, taken_holes
 from geostructures._shapely_io import _shapely
 from geostructures._vertex_storage import position_view, ring_is_counter_clockwise
 from geostructures.structures import GeoPolygon
@@ -106,10 +107,12 @@ def _with_reversed(coords: np.ndarray, offsets: np.ndarray, rings: np.ndarray) -
     return out
 
 
-def _unpickled(coords: np.ndarray, ring_offsets: np.ndarray, offsets: np.ndarray, layout: str) -> 'PolygonStore':
+def _unpickled(
+    coords: np.ndarray, ring_offsets: np.ndarray, offsets: np.ndarray, layout: str, holes: Optional[ShapeTable] = None
+) -> 'PolygonStore':
     """A store made again from its pickled arrays, which nothing else holds"""
     coords.flags.writeable = ring_offsets.flags.writeable = offsets.flags.writeable = False
-    return PolygonStore(coords, ring_offsets, offsets, layout)
+    return PolygonStore(coords, ring_offsets, offsets, layout, holes)
 
 
 class PolygonStore:
@@ -123,6 +126,9 @@ class PolygonStore:
     Rings are held as GeoPolygon holds them: closed, and counter-clockwise,
     holes included. Shapely and ragged arrays have holes clockwise, so those
     are reversed on the way in (from_arrays) and out (ragged, geometries).
+
+    Holes that cannot be rings here (a circle, say, or one of another layout)
+    are in a table of their own, and come after a polygon's rings.
 
     The arrays are held as read-only views of those given, and are expected
     to be already checked and put right; from_arrays makes a store from arrays
@@ -142,28 +148,39 @@ class PolygonStore:
 
         layout:
             'xy', 'xyz', 'xym' or 'xyzm'
+
+        holes: (Optional)
+            Each polygon's holes that are not among its rings; None where no
+            polygon has any
     """
 
-    __slots__ = ('_rings', '_offsets', '_envelopes')
+    __slots__ = ('_rings', '_offsets', '_envelopes', '_table')
 
     # The class of the shapes held
     shape_type = GeoPolygon
 
     def __init__(
-        self, coords: np.ndarray, ring_offsets: np.ndarray, offsets: np.ndarray, layout: str = 'xy'
+        self,
+        coords: np.ndarray,
+        ring_offsets: np.ndarray,
+        offsets: np.ndarray,
+        layout: str = 'xy',
+        holes: Optional[ShapeTable] = None,
     ):
         # Every ring, outlines and holes alike, as a line: a ring's bounds,
         # and whether it crosses the antimeridian, are a line's
         self._rings = LineStore(coords, ring_offsets, layout)
         self._offsets = _read_only(offsets)
         self._envelopes: Optional[np.ndarray] = None
+        self._table = holes
 
     def __len__(self) -> int:
         return len(self._offsets) - 1
 
     def __reduce__(self):
         # As LineStore's
-        return _unpickled, (self.coords, self.ring_offsets, self._offsets, self.layout)
+        arrays = self.coords, self.ring_offsets, self._offsets, self.layout
+        return _unpickled, arrays if self._table is None else (*arrays, self._table)
 
     @property
     def coords(self) -> np.ndarray:
@@ -174,6 +191,11 @@ class PolygonStore:
     def has_m(self) -> bool:
         """Whether the polygons have M values"""
         return self._rings.has_m
+
+    @property
+    def holes(self) -> Optional[ShapeTable]:
+        """Each polygon's holes that are not among its rings; None where no polygon has any"""
+        return self._table
 
     @property
     def layout(self) -> str:
@@ -232,6 +254,7 @@ class PolygonStore:
             rings.offsets,
             np.concatenate([self._offsets, other._offsets[1:] + len(self._rings)]),
             self.layout,
+            joined_holes(self._table, len(self), other._table, len(other)),
         )
 
     def envelopes(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
@@ -245,11 +268,16 @@ class PolygonStore:
         if self._envelopes is None:
             if positions is not None and len(positions) * _FEW < len(self):
                 return self.take(positions).envelopes()
-            self._envelopes = _read_only(self._rings.joined_envelopes(self._offsets))
+            envelopes = self._rings.joined_envelopes(self._offsets)
+            if self._table is not None:
+                envelopes = self._table.widened(envelopes)
+            self._envelopes = _read_only(envelopes)
         return self._envelopes if positions is None else self._envelopes[positions]
 
     @classmethod
-    def from_arrays(cls, coords: Any, ring_offsets: Any, offsets: Any, layout: str = 'xy') -> 'PolygonStore':
+    def from_arrays(
+        cls, coords: Any, ring_offsets: Any, offsets: Any, layout: str = 'xy', holes: Optional[ShapeTable] = None
+    ) -> 'PolygonStore':
         """
         A store of the polygons held in arrays that have not been checked.
         Longitudes and latitudes out of range are wrapped, open rings closed
@@ -258,7 +286,7 @@ class PolygonStore:
         float64 array is kept, not copied. The arrays given are not changed.
 
         Args:
-            coords, ring_offsets, layout:
+            coords, ring_offsets, layout, holes:
                 As for PolygonStore; the offsets as LineStore.from_arrays
                 takes them
 
@@ -287,34 +315,39 @@ class PolygonStore:
             raise ValueError('A ring must have at least three vertices')
         held, ring_offsets = _closed(rings.coords, rings.offsets)
         held = _with_reversed(held, ring_offsets, _clockwise(held, ring_offsets))
-        return cls(held, ring_offsets, offsets, layout)
+        return cls(held, ring_offsets, offsets, layout, holes)
 
     def geometries(self) -> np.ndarray:
         """Every polygon as a Shapely Polygon, each its GeoPolygon.to_shapely() (which has no M)"""
         shapely = _shapely()
         coords, offsets = self.ragged()
+        if self._table is not None:
+            return polygon_geometries(coords, offsets)
         # Shapely takes no polygons' positions from among M values
         return shapely.from_ragged_array(shapely.GeometryType.POLYGON, np.ascontiguousarray(coords), offsets)
 
     def ragged(self) -> Tuple[np.ndarray, Tuple[np.ndarray, ...]]:
         """
         The polygons' positions (never M) and offsets (the rings', then the
-        polygons'), as ragged arrays have them: with holes clockwise. The
-        store's own arrays where there are no holes.
+        polygons'), as ragged arrays have them: with holes clockwise, those
+        that are not rings here drawn. The store's own arrays where there are
+        no holes.
         """
         coords = position_view(self.coords, self.layout)
         if self._has_holes:
             coords = _with_reversed(coords, self.ring_offsets, self._holes())
-        return coords, (self.ring_offsets, self._offsets)
+        offsets = self.ring_offsets, self._offsets
+        return (coords, offsets) if self._table is None else self._table.with_outlines(coords, offsets)
 
     def shape(
         self, i: int, dt: Optional[GEOTIME_TYPE] = None, properties: Optional[Dict] = None
     ) -> GeoPolygon:
-        """Polygon i as a GeoPolygon, whose outline and holes are slices of this store's memory"""
+        """Polygon i as a GeoPolygon, whose outline and own rings are slices of this store's memory"""
         coords = self.coords
         ends = self.ring_offsets[self._offsets[i]:self._offsets[i + 1] + 1].tolist()
         return GeoPolygon._from_store(  # pylint: disable=protected-access
-            [coords[start:end] for start, end in zip(ends, ends[1:])], self.layout, dt, properties
+            [coords[start:end] for start, end in zip(ends, ends[1:])], self.layout, dt, properties,
+            () if self._table is None else self._table.of_row(i),
         )
 
     def take(self, idx: np.ndarray) -> 'PolygonStore':
@@ -322,8 +355,9 @@ class PolygonStore:
         The polygons idx selects (positions, which may repeat or be
         negative), in a store holding a copy of their rings alone
         """
-        rings, offsets = _rows_of(self._offsets, np.arange(len(self))[idx])
+        idx = np.arange(len(self))[idx]
+        rings, offsets = _rows_of(self._offsets, idx)
         taken = self._rings.take(rings)
         # As LineStore.take
         offsets.flags.writeable = False
-        return PolygonStore(taken.coords, taken.offsets, offsets, self.layout)
+        return PolygonStore(taken.coords, taken.offsets, offsets, self.layout, taken_holes(self._table, idx))

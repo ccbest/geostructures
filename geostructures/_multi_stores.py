@@ -2,10 +2,11 @@
 The multi-shape stores: the parts of a collection's multi-shapes held as one
 coordinate array, as the line and polygon stores hold lines and polygons, with
 one more array of offsets marking which parts are each multi-shape's (the
-layout ragged arrays and GeoArrow use).
+layout ragged arrays and GeoArrow use). Multipolygons with parts of other types
+have those in stores of their own instead.
 """
 
-__all__ = ['MultiLineStore', 'MultiPointStore', 'MultiPolygonStore']
+__all__ = ['MixedMultiPolygonStore', 'MultiLineStore', 'MultiPointStore', 'MultiPolygonStore']
 
 from typing import Any, Dict, Optional, Tuple, Type, TypeVar, Union
 
@@ -14,6 +15,7 @@ import numpy as np
 from geostructures._line_store import _FEW, LineStore, _joined_bounds, _rows_of
 from geostructures._point_store import _read_only
 from geostructures._polygon_store import PolygonStore
+from geostructures._shape_table import ShapeTable, polygon_geometries
 from geostructures._shapely_io import _shapely
 from geostructures._vertex_storage import coords_from_array
 from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
@@ -288,3 +290,83 @@ class MultiPolygonStore(_MultiStore):
     def _lines(self) -> Tuple[LineStore, np.ndarray]:
         polygons = self._parts
         return polygons.rings, polygons.offsets[self._offsets]
+
+
+class MixedMultiPolygonStore:
+    """
+    Multipolygons with any part that a MultiPolygonStore cannot hold: a box or
+    curved shape, or a polygon with a hole that is one, or of another layout
+    than the rest. The parts are in stores of their own, as holes are (see
+    ShapeTable).
+
+    Args:
+        parts:
+            The parts of each multipolygon, which has at least one
+    """
+
+    __slots__ = ('_parts',)
+
+    # The class of the shapes held. (Their parts have layouts of their own)
+    shape_type = MultiGeoPolygon
+    layout = ''
+
+    def __init__(self, parts: ShapeTable):
+        self._parts = parts
+
+    def __len__(self) -> int:
+        return len(self._parts)
+
+    def __reduce__(self):
+        return MixedMultiPolygonStore, (self._parts,)
+
+    @property
+    def bounds_follow_algorithm(self) -> bool:
+        """Whether the bounds of any may depend on the geodesic algorithm"""
+        return self._parts.shapes.bounds_follow_algorithm
+
+    @property
+    def has_m(self) -> np.ndarray:
+        """Whether each multipolygon has M values: any of its parts does"""
+        with_m = np.concatenate([[0], np.cumsum(self._parts.shapes.has_m())])[self._parts.offsets]
+        return with_m[1:] > with_m[:-1]
+
+    @property
+    def parts(self) -> ShapeTable:
+        """The parts of each multipolygon"""
+        return self._parts
+
+    def bounds(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
+        """As _MultiStore.bounds. (Those of the parts are kept, where that saves work, by their stores)"""
+        return self._parts.bounds(positions)
+
+    def concat(self, other: 'MixedMultiPolygonStore') -> 'MixedMultiPolygonStore':
+        """This store's multipolygons followed by other's"""
+        return MixedMultiPolygonStore(self._parts.concat(other._parts))
+
+    def envelopes(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
+        """As _MultiStore.envelopes: those of the parts together, with their holes"""
+        return self._parts.envelopes(positions)
+
+    def geometries(self) -> np.ndarray:
+        """Every multipolygon as a Shapely MultiPolygon, each its to_shapely()"""
+        coords, (rings, polygons, offsets) = self.ragged()
+        parts = polygon_geometries(coords, (rings, polygons))
+        return _shapely().multipolygons(parts, indices=np.repeat(np.arange(len(self)), np.diff(offsets)))
+
+    def ragged(self) -> Tuple[np.ndarray, Tuple[np.ndarray, ...]]:
+        """As _MultiStore.ragged. Boxes and curved shapes are drawn, anew for each call"""
+        coords, offsets = self._parts.shapes.ragged()
+        return coords, (*offsets, self._parts.offsets)
+
+    def shape(
+        self, i: int, dt: Optional[GEOTIME_TYPE] = None, properties: Optional[Dict] = None
+    ) -> MultiGeoPolygon:
+        """Multipolygon i, made of its parts, each made first"""
+        return MultiGeoPolygon(self._parts.of_row(i), dt=dt, properties=properties)
+
+    def take(self, idx: np.ndarray) -> 'MixedMultiPolygonStore':
+        """
+        The multipolygons idx selects (positions, which may repeat or be
+        negative), in a store holding a copy of their parts alone
+        """
+        return MixedMultiPolygonStore(self._parts.take(np.arange(len(self))[idx]))

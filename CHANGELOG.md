@@ -634,7 +634,8 @@ to [Semantic Versioning](https://semver.org/).
   back for such a collection are read-only. Pickles, copies and exports of a
   filtered collection carry only its own lines. Invalid input (offsets that
   do not fit the coordinates, or a line of one vertex) always raises
-  `ValueError`. Lines with a NaN Z value are read through shapely as before.
+  `ValueError`. Lines with a NaN Z value are read as before, and created at
+  once.
   A subset does not see a later change made in place (deprecated) to a line of
   the collection it was taken from, nor that collection a change to the
   subset's, unless the line had been created before the subset was taken.
@@ -651,6 +652,12 @@ to [Semantic Versioning](https://semver.org/).
   gives. All that is said of lines and polygons above holds for these, whose
   parts are held in the same way. A multi-shape with an empty part now raises
   `ValueError` as the arrays are read.
+- **`from_ragged_array` no longer needs shapely for any input**: points, and
+  shapes of any type with a NaN Z value, are now read without it too.
+  `to_ragged_array` still does for points and for a collection with a NaN Z
+  value. A NaN or infinite longitude or latitude of a point is named in the
+  error, and a geometry type that is not one of the six always raises
+  `ValueError`.
 - **`FeatureCollection.from_polars(df, time_start_field, time_end_field,
   lon_field, lat_field)`**, and the same on `Track`, reads a Polars `DataFrame`
   or `LazyFrame` into a collection, the way back from `to_polars()`. Each row

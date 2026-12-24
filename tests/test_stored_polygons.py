@@ -15,17 +15,18 @@ import numpy as np
 import pytest
 
 from geostructures import (
-    Coordinate, FeatureCollection, GeoBox, GeoCircle, GeoLineString, GeoPoint, GeoPolygon, Track
+    Coordinate, FeatureCollection, GeoBox, GeoPoint, GeoPolygon, Track
 )
 from geostructures._columnar import ShapeColumns, shape_envelope
-from geostructures._ragged_io import _GeometryType, polygons_from_ragged
-from geostructures._shapely_io import LazyShapes
+from geostructures._ragged_io import _GeometryType
 from geostructures._stored_shapes import LazyStored
 from geostructures.time import TimeInterval, _TimeColumns
 from tests.test_line_store import LAYOUTS
 from tests.test_polygon_store import HOLES, assert_same_polygon, public_polygons, random_rings, ring_arrays
 from tests.test_ragged_io import _wkb
-from tests.test_stored_shapes import QUERIES, T0, _change, _created, _outputs, _same, _stored, _times
+from tests.test_stored_shapes import (
+    QUERIES, T0, _change, _created, _object, _outputs, _same, _stored, _times
+)
 
 POLYGON = 3
 
@@ -115,19 +116,15 @@ SQUARE = [Coordinate(0, 0), Coordinate(9, 0), Coordinate(9, 9), Coordinate(0, 9)
 SMALL = [Coordinate(1, 1), Coordinate(2, 1), Coordinate(2, 2), Coordinate(1, 1)]
 
 
-@pytest.mark.parametrize('shapes, match', [
-    ([GeoPolygon(SQUARE, holes=[GeoCircle(Coordinate(4, 4), 50)])], 'not a GeoPolygon'),
-    ([GeoPolygon(SQUARE, holes=[GeoPolygon(SMALL, dt=T0)])], 'a time or properties'),
-    ([GeoPolygon(SQUARE, holes=[GeoPolygon(SMALL, properties={'a': 1})])], 'a time or properties'),
-    ([GeoPolygon(SQUARE, holes=[GeoPolygon([Coordinate(x.longitude, x.latitude, 1.) for x in SMALL])])],
-     'where its outline does'),
-    ([GeoPolygon(SQUARE, holes=[GeoPolygon(SMALL[::-1], _is_hole=True)])], 'counter-clockwise'),
-    ([GeoPolygon([SMALL[0], SMALL[2], SMALL[0]])], 'four vertices or more'),
-    ([type('Mine', (GeoPolygon,), {})(SQUARE)], 'No store holds a Mine'),
-])
-def test_from_shapes_refuses(shapes, match):
-    with pytest.raises(ValueError, match=match):
-        LazyStored.from_shapes(shapes)
+@pytest.mark.parametrize('shape', [
+    GeoPolygon(SQUARE, holes=[GeoPolygon(SMALL, dt=T0)]),
+    GeoPolygon(SQUARE, holes=[GeoPolygon(SMALL, properties={'a': 1})]),
+    GeoPolygon(SQUARE, holes=[GeoPolygon(SMALL[::-1], _is_hole=True)]),
+    GeoPolygon([SMALL[0], SMALL[2], SMALL[0]]),
+    type('Mine', (GeoPolygon,), {})(SQUARE),
+], ids=['timed hole', 'hole with properties', 'clockwise hole', 'three vertices', 'subclass'])
+def test_from_shapes_holds_as_itself(shape):
+    assert _object(shape) is shape
 
 
 # --------------------------------------------- bounds, envelopes, filters and rows
@@ -382,16 +379,6 @@ def test_crs(layout):
     fc, before = _read(out[1], out[2], 'EPSG:3857'), _before(out[1], out[2], 'EPSG:3857')
     assert _vertices(fc) == _vertices(before)
     assert _wkb(fc.to_shapely('EPSG:3857')) == _wkb(before.to_shapely('EPSG:3857'))
-
-
-def test_nan_z_is_read_as_before():
-    pytest.importorskip('shapely')
-    coords = np.array([[0., 0., 1.], [1., 0., np.nan], [1., 1., 2.], [0., 0., 1.]])
-    offsets = np.array([0, 4]), np.array([0, 1])
-    assert polygons_from_ragged(coords, offsets) is None
-    fc = FeatureCollection.from_ragged_array(POLYGON, coords, offsets)
-    assert type(fc._shapes) is LazyShapes  # pylint: disable=unidiomatic-typecheck
-    assert np.isnan(fc[0].outline[1].z)
 
 
 def test_no_polygons():

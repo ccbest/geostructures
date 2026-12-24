@@ -3,8 +3,9 @@ Collections of shapes held as arrays: a sequence of shapes whose geometry
 part is one or more stores (see _point_store, _line_store, _polygon_store,
 _multi_stores and _parameter_stores), each holding shapes of one type and
 layout, with a store and a position in it for each row. One collection may
-hold shapes of every type. One made of points alone is a LazyPoints instead
-(see _shapely_io), unless only some of them have Z (or M).
+hold shapes of every type; those that no array holds exactly are kept as they
+are in one more store (see _object_store). One made of points alone is a
+LazyPoints instead (see _shapely_io), unless only some of them have Z (or M).
 
 from_ragged_array makes one of lines, polygons or multi-shapes (see _ragged_io).
 LazyStored.from_lines, from_polygons, from_parameters and from_shapes are for
@@ -13,8 +14,9 @@ geostructures' own use, given to a collection's _from_lazy.
 
 __all__ = ['LazyStored', 'StoredGeometry']
 
+import math
 from typing import (
-    Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Type, Union, cast
+    Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Type, Union, cast
 )
 
 import numpy as np
@@ -22,12 +24,16 @@ import numpy as np
 from geostructures._base import BaseShape, MultiShapeBase, in_place_changes
 from geostructures._light_table import LightTable
 from geostructures._line_store import LineStore
-from geostructures._multi_stores import MultiLineStore, MultiPointStore, MultiPolygonStore
+from geostructures._multi_stores import (
+    MixedMultiPolygonStore, MultiLineStore, MultiPointStore, MultiPolygonStore
+)
+from geostructures._object_store import ObjectStore
 from geostructures._parameter_stores import (
     BoxStore, CircleStore, EllipseStore, ParameterStore, RingStore
 )
 from geostructures._point_store import PointStore
 from geostructures._polygon_store import PolygonStore
+from geostructures._shape_table import ShapeTable
 from geostructures._shapely_io import LazyPoints, LazyShapes, _carried_shapes, _Source
 from geostructures._vertex_storage import layout_of, ring_is_counter_clockwise, value_rows
 from geostructures.coordinates import Coordinate
@@ -38,15 +44,31 @@ from geostructures.structures import (
 from geostructures.time import GEOTIME_TYPE, _TimeColumns
 
 _STORE = Union[
-    PointStore, LineStore, PolygonStore, MultiPointStore, MultiLineStore, MultiPolygonStore, ParameterStore
+    PointStore, LineStore, PolygonStore, MultiPointStore, MultiLineStore, MultiPolygonStore,
+    MixedMultiPolygonStore, ParameterStore, ObjectStore
 ]
 _MULTI_SHAPE = Union[MultiGeoPoint, MultiGeoLineString, MultiGeoPolygon]
 
-# A shape's layout, the rows of its coordinates (an array for each line, ring
-# or multipoint; one row of its values for a box or curved shape) and, for each
-# further level of its store's offsets, innermost first, how many of the level
-# below each thing in it has
-_ROWS = Tuple[str, List[np.ndarray], List[List[int]]]
+
+class _Rows(NamedTuple):
+    """
+    What a store is given of a shape: the store's type, the shape's layout, the
+    rows of its coordinates (an array for each line, ring or multipoint; one
+    row of its values for a box or curved shape; the shape itself for an
+    ObjectStore) and, for each further level of its store's offsets, innermost
+    first, how many of the level below each thing in it has. Then the holes,
+    or parts, that are in stores of their own.
+    """
+
+    store: Any
+    layout: str
+    arrays: List[Any]
+    counts: Sequence[List[int]] = ()
+    shapes: Sequence['_Rows'] = ()
+
+
+class _Inexact(Exception):
+    """No array gives back a shape as it is, so it is to be held as itself"""
 
 
 class StoredGeometry:
@@ -117,7 +139,7 @@ class StoredGeometry:
         Whether any row's bounds may depend on the geodesic algorithm (of a
         subset, any row of the collection it was taken from)
         """
-        return any(isinstance(x, ParameterStore) and x.bounds_follow_algorithm for x in self.stores)
+        return any(getattr(x, 'bounds_follow_algorithm', False) for x in self.stores)
 
     def bounds(self) -> np.ndarray:
         """Each row's bounds, as its shape.bounds gives, in an (n, 4) array"""
@@ -156,6 +178,40 @@ class StoredGeometry:
             return self
         return StoredGeometry(tuple(stores), which, positions)
 
+    def concat(self, other: 'StoredGeometry') -> 'StoredGeometry':
+        """
+        These rows followed by other's, in stores that hold them alone. Rows
+        of one type and layout are in one store.
+        """
+        held, added = self.compacted(), other.compacted()
+        stores, numbers, shifts = list(held.stores), [], []
+        for store in added.stores:
+            number = next(
+                (k for k, x in enumerate(stores) if type(x) is type(store) and x.layout == store.layout),
+                len(stores),
+            )
+            if number == len(stores):
+                shifts.append(0)
+                stores.append(store)
+            else:
+                shifts.append(len(stores[number]))
+                stores[number] = stores[number].concat(store)  # type: ignore[arg-type]
+            numbers.append(number)
+        if len(stores) == 1:
+            return StoredGeometry(tuple(stores))
+        (first, places), (second, new_places) = (
+            (
+                np.zeros(len(x), dtype=np.int8) if x._which is None else x._which,
+                np.arange(len(x)) if x._positions is None else x._positions,
+            )
+            for x in (held, added)
+        )
+        return StoredGeometry(
+            tuple(stores),
+            np.concatenate([first, np.array(numbers, dtype=np.int8)[second]]),
+            np.concatenate([places, new_places + np.array(shifts, dtype=np.intp)[second]]),
+        )
+
     def geometries(self) -> np.ndarray:
         """Each row as a Shapely geometry, as its shape.to_shapely() gives, in one call for each store"""
         held = self.compacted()
@@ -169,19 +225,33 @@ class StoredGeometry:
 
     def has_m(self) -> np.ndarray:
         """Whether each row's shape has M values"""
-        flags = np.array([store.has_m for store in self.stores])
-        return np.full(len(self), flags[0]) if self._which is None else flags[self._which]
+        out = np.empty(len(self), dtype=bool)
+        for store, rows, positions in self._groups():
+            # One value for all, but for stores of shapes that differ
+            flags = np.broadcast_to(store.has_m, len(store))
+            out[rows] = flags if positions is None else flags[positions]
+        return out
+
+    def objects(self) -> np.ndarray:
+        """Whether each row is a shape held as itself"""
+        out = np.zeros(len(self), dtype=bool)
+        if any(isinstance(store, ObjectStore) for store in self.stores):
+            for store, rows, _ in self._groups():
+                out[rows] = isinstance(store, ObjectStore)
+        return out
 
     def point_columns(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Whether each row is a point, and their longitudes and latitudes (NaN for other rows)"""
         is_point = np.zeros(len(self), dtype=bool)
         lons, lats = np.full(len(self), np.nan), np.full(len(self), np.nan)
-        if any(isinstance(store, PointStore) for store in self.stores):
+        if any(isinstance(store, (PointStore, ObjectStore)) for store in self.stores):
             for store, rows, positions in self._groups():
                 if isinstance(store, PointStore):
                     taken = slice(None) if positions is None else positions
                     is_point[rows] = True
                     lons[rows], lats[rows] = store.longitudes[taken], store.latitudes[taken]
+                elif isinstance(store, ObjectStore):
+                    is_point[rows], lons[rows], lats[rows] = store.point_columns(positions)
         return is_point, lons, lats
 
     def ragged(self, include_z: Optional[bool] = None) -> Tuple[np.ndarray, Tuple[np.ndarray, ...]]:
@@ -201,7 +271,8 @@ class StoredGeometry:
                 any row has it
         """
         held = self.compacted()
-        parts = [store.ragged() for store in held.stores]
+        # (One of objects has none, and is not asked: see stored_to_ragged)
+        parts = [cast(Any, store).ragged() for store in held.stores]
         if include_z is None:
             # (A curve is drawn without its centre's, but for one of radius 0 under Vincenty)
             include_z = any(coords.shape[1] == 3 for coords, _ in parts)
@@ -231,7 +302,7 @@ class StoredGeometry:
         return coords, tuple(reversed(joined))
 
     def shape(self, row: int, dt: Optional[GEOTIME_TYPE], properties: Optional[Dict]) -> BaseShape:
-        """The shape of row"""
+        """The shape of row, given the time and properties of one that is not held as itself"""
         position = row if self._positions is None else int(self._positions[row])
         return self._store(row).shape(position, dt, properties)
 
@@ -245,10 +316,15 @@ class StoredGeometry:
 
     def type_names(self) -> List[str]:
         """The class name of each row's shape"""
-        names = [store.shape_type.__name__ for store in self.stores]
-        if self._which is None:
-            return names[:1] * len(self)
-        return [names[k] for k in self._which.tolist()]
+        # (Those of objects, one each, are put in after)
+        names = [
+            '' if isinstance(store, ObjectStore) else store.shape_type.__name__ for store in self.stores
+        ]
+        out = names[:1] * len(self) if self._which is None else [names[k] for k in self._which.tolist()]
+        if '' in names:
+            for i in np.flatnonzero(self.objects()).tolist():
+                out[i] = type(self.shape(i, None, None)).__name__
+        return out
 
     def types(self) -> List[type]:
         """The class of each store that holds any of the rows"""
@@ -261,8 +337,9 @@ class StoredGeometry:
 class LazyStored(LazyShapes):
     """
     A sequence of shapes, of one type or several, created on demand from
-    stores of their coordinates. Behaves as LazyShapes does, but its bounds and envelopes come from the
-    arrays, and Shapely is needed only to export.
+    stores of their coordinates. Behaves as LazyShapes does, but its bounds and
+    envelopes come from the arrays, and Shapely is needed only to export. A
+    shape that no array holds exactly is there from the start instead.
 
     Its three parts (properties, geometry and times) are matched by position,
     as LazyPoints' are: row i of each belongs to shape i, and a subset (take)
@@ -342,20 +419,26 @@ class LazyStored(LazyShapes):
 
     def _differs(self, row: int, shape: BaseShape) -> bool:
         """Whether shape, created for row, has been given other coordinates since"""
+        store = self.geometry._store(row)  # pylint: disable=protected-access
+        if isinstance(store, ObjectStore):
+            # The store holds the shape itself
+            return False
         if isinstance(shape, MultiShapeBase):
             # Its parts can be replaced by others that hold arrays, and points
             # hold none, so the coordinates themselves are compared
             stored = cast(MultiShapeBase, self.geometry.shape(row, None, None))
             return not _same_parts(stored.geoshapes, shape.geoshapes)
-        if isinstance(shape, GeoPoint):
-            # Nor does a point
+        if isinstance(shape, (GeoPoint, *_PARAMETERS)):
+            # Nor do a point, a box and a curved shape
             return not _same_parts([self.geometry.shape(row, None, None)], [shape])
-        if isinstance(shape, tuple(_PARAMETERS)):
-            # These hold no array either
-            return bool(getattr(shape, 'holes')) or _values(shape) != _values(self.geometry.shape(row, None, None))
         # A shape drops the array it was created with when that is replaced,
         # and a polygon also when its holes are
-        return any('_coords' not in x.__dict__ for x in (shape, *getattr(shape, 'holes', ())))
+        holes = getattr(shape, 'holes', ())
+        if any('_coords' not in x.__dict__ for x in (shape, *holes) if not isinstance(x, tuple(_PARAMETERS))):
+            return True
+        return getattr(store, 'holes', None) is not None and not _same_parts(
+            getattr(self.geometry.shape(row, None, None), 'holes'), holes
+        )
 
     def compacted(self) -> 'LazyStored':
         """
@@ -373,6 +456,10 @@ class LazyStored(LazyShapes):
         # that were unpickled, which hold no array, for changed ones)
         new._changed, new._looked = self._changed, self._looked
         return new
+
+    def created(self) -> np.ndarray:
+        """Whether each shape has been created yet, as those held as themselves are from the start"""
+        return super().created() | self.geometry.objects()
 
     @classmethod
     def from_lines(  # pylint: disable=too-many-arguments
@@ -427,49 +514,22 @@ class LazyStored(LazyShapes):
         """
         The same shapes, of any mix of types, with their coordinates copied
         into stores (one for each type and layout), their times and their
-        properties. The shapes themselves are not kept. Points alone, all of
-        one layout, are a LazyPoints, as every reader holds them.
-
-        Raises:
-            ValueError: for a shape no store holds yet (any but a GeoPoint, a
-                GeoLineString, a GeoPolygon whose holes are GeoPolygons, a
-                multi-shape of such parts, or a GeoBox, GeoCircle, GeoEllipse
-                or GeoRing without holes), or one its store could not hold
-                exactly: with no vertices or no parts, a NaN Z or M, an
-                infinite radius or angle, or Z (or M) on only some of its
-                vertices; or a polygon or part with the like (see
-                _polygon_rows, _multi_rows and _parameter_rows)
+        properties. The shapes themselves are not kept, but for any that no
+        array gives back exactly, which are held as they are: those of another
+        type than geostructures' own (a subclass), with a NaN Z or M, with no
+        vertices or no parts, an infinite radius or angle, Z (or M) on only
+        some of its vertices, or a hole or part that is one of these or has a
+        time or properties; or a polygon whose rings its store would change
+        (see _polygon_rows). Points alone, all of one layout, are a
+        LazyPoints, as every reader holds them.
         """
-        # The rows of the shapes of each type and layout, in the order first
-        # seen, and each shape's place: the number of its group, and its
-        # position there
-        groups: Dict[Tuple[type, str], Tuple[int, List[_ROWS]]] = {}
-        which, positions = [], []
-        for shape in shapes:
-            kind = type(shape)
-            if kind not in _KINDS:
-                raise ValueError(f'No store holds a {kind.__name__}')
-            rows = _KINDS[kind][0](shape)
-            number, group = groups.setdefault((kind, rows[0]), (len(groups), []))
-            which.append(number)
-            positions.append(len(group))
-            group.append(rows)
-
-        stores: Tuple[_STORE, ...] = tuple(
-            _store_of(group, _KINDS[kind][1]) for (kind, _), (_, group) in groups.items()
-        ) or (LineStore(np.empty((0, 2)), np.zeros(1, dtype=np.int64)),)
+        geometry = _geometry_of([_shape_rows(x) for x in shapes])
         times = _TimeColumns.from_intervals([x.dt for x in shapes]) if shapes else _TimeColumns.untimed(0)
         properties = LightTable.from_rows([x._properties for x in shapes])  # pylint: disable=protected-access
-        if len(stores) > 1:
-            geometry = StoredGeometry(
-                stores, np.array(which, dtype=np.int8), np.array(positions, dtype=np.intp)
-            )
-        elif isinstance(stores[0], PointStore):
+        if len(geometry.stores) == 1 and isinstance(geometry.stores[0], PointStore):
             return LazyPoints._from_stores(  # pylint: disable=protected-access
-                stores[0], times, properties, None, None
+                geometry.stores[0], times, properties, None, None
             )
-        else:
-            geometry = StoredGeometry(stores)
         return cls(geometry, times, properties)
 
     def point_columns(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -524,8 +584,9 @@ def _vertex_values(vertices: Iterable[Coordinate]) -> List[Tuple]:
 def _same_parts(stored: Sequence[BaseShape], parts: Sequence[BaseShape]) -> bool:
     """
     Whether parts are of the same types, with the same coordinates in the same
-    order, as those a store gives (stored). Times and properties are not
-    compared, and no array is made into Coordinates to be kept.
+    order (and for a box or a curved shape, the same sizes), as those a store
+    gives (stored). Times and properties are not compared, and no array is
+    made into Coordinates to be kept.
     """
     # pylint: disable=protected-access
     if [type(x) for x in stored] != [type(x) for x in parts]:
@@ -538,6 +599,10 @@ def _same_parts(stored: Sequence[BaseShape], parts: Sequence[BaseShape]) -> bool
             continue
         if not _same_parts(getattr(mine, 'holes', ()), getattr(theirs, 'holes', ())):
             return False
+        if type(mine) in _PARAMETERS:
+            if _values(mine) != _values(theirs):
+                return False
+            continue
         line = cast(Union[GeoLineString, GeoPolygon], theirs)
         array, layout = cast(Tuple[np.ndarray, str], cast(GeoLineString, mine)._stored_array())
         held = line._stored_array()
@@ -554,88 +619,110 @@ def _coordinate_rows(vertices: Sequence[Coordinate]) -> Tuple[str, np.ndarray]:
     """The layout of some Coordinates, and an array of them"""
     kinds = {(x.z is not None, x.m is not None) for x in vertices}
     if len(kinds) != 1:
-        raise ValueError('A stored line must have a vertex, and Z (or M) on every vertex or none')
-    return layout_of(*kinds.pop()), np.array([x.to_float() for x in vertices], dtype=np.float64)
+        # No vertex, or Z (or M) on only some
+        raise _Inexact
+    layout, array = layout_of(*kinds.pop()), np.array([x.to_float() for x in vertices], dtype=np.float64)
+    if layout != 'xy' and math.isnan(array.min()):
+        raise _Inexact
+    return layout, array
 
 
-def _line_rows(shape: BaseShape) -> _ROWS:
-    """The rows of a line, or of a polygon's outline"""
+def _line_rows(shape: BaseShape) -> _Rows:
+    """The rows of a line"""
+    layout, array = _vertex_rows(shape)
+    return _Rows(LineStore, layout, [array])
+
+
+def _vertex_rows(shape: BaseShape) -> Tuple[str, np.ndarray]:
+    """The layout and vertices of a line, or of a polygon's outline"""
     # pylint: disable=protected-access
     line = cast(Union[GeoLineString, GeoPolygon], shape)
     stored = line._stored_array()
     if stored is not None:
-        return stored[1], [stored[0]], []
-    layout, array = _coordinate_rows(getattr(line, line._coordinate_attr))
-    return layout, [array], []
+        # (Which has no NaN)
+        return stored[1], stored[0]
+    return _coordinate_rows(getattr(line, line._coordinate_attr))
 
 
-def _polygon_rows(shape: BaseShape) -> _ROWS:
+def _polygon_rows(shape: BaseShape) -> _Rows:
     """
-    The rows of a polygon, its rings, outline first. Raises ValueError for one
-    its store would not give back as it is: with a hole that is not a
-    GeoPolygon, has a time or properties, or another layout; or a ring that is
-    clockwise, or has fewer than four vertices.
+    The rows of a polygon, its rings, outline first. Holes that are
+    GeoPolygons of its layout are among them, up to the first that is not one;
+    that and any after it are in stores of their own, so the holes keep their
+    order. Raises _Inexact for one its store would not give back as it is:
+    with a ring that is clockwise, open, or of fewer than four vertices, or a
+    hole that is the like (see _part_rows).
     """
-    # pylint: disable=protected-access,unidiomatic-typecheck
     polygon = cast(GeoPolygon, shape)
-    layout, rings, _ = _line_rows(polygon)
-    for hole in polygon.holes:
-        if type(hole) is not GeoPolygon or hole.dt is not None or hole._properties:
-            raise ValueError('No store holds a hole that is not a GeoPolygon, or has a time or properties')
-        hole_layout, ring, _ = _line_rows(hole)
-        if hole_layout != layout:
-            raise ValueError("A stored polygon's holes must have Z (or M) where its outline does")
-        rings += ring
-    if any(len(ring) < 4 or not ring_is_counter_clockwise(ring) for ring in rings):
-        raise ValueError("A stored polygon's rings must be counter-clockwise, of four vertices or more")
-    return layout, rings, [[len(rings)]]
+    layout, ring = _vertex_rows(polygon)
+    if len(ring) < 4 or ring[0].tolist() != ring[-1].tolist() or not ring_is_counter_clockwise(ring):
+        raise _Inexact
+    rings, others = [ring], cast(List[_Rows], [])
+    for rows in _hole_rows(polygon):
+        if rows.store is PolygonStore and rows.layout == layout and not others:
+            rings += rows.arrays
+        else:
+            others.append(rows)
+    return _Rows(PolygonStore, layout, rings, [[len(rings)]], others)
 
 
-def _together(rows: List[_ROWS]) -> Tuple[List[np.ndarray], List[List[int]]]:
+def _point_rows(shape: BaseShape) -> _Rows:
+    """The one row of a point"""
+    layout, array = _coordinate_rows([cast(GeoPoint, shape).coordinate])
+    return _Rows(PointStore, layout, [array])
+
+
+def _part_rows(part: BaseShape, types: Tuple[type, ...]) -> _Rows:
+    """
+    The rows of a hole or a part. Raises _Inexact where its store would not
+    give it back as it is: for one not of these types (a subclass of them,
+    say), with a time or properties, or that its own rows raise it for.
+    """
+    if type(part) not in types or part.dt is not None or part._properties:  # pylint: disable=protected-access
+        raise _Inexact
+    return _KINDS[type(part)](part)
+
+
+def _hole_rows(shape: BaseShape) -> List[_Rows]:
+    """The rows of each hole of a polygon, box or curved shape. Raises _Inexact as _part_rows, or for holes in one"""
+    holes = getattr(shape, 'holes')
+    if any(getattr(x, 'holes', ()) for x in holes):
+        raise _Inexact
+    return [_part_rows(x, _POLYGON_LIKE) for x in holes]
+
+
+def _together(rows: Sequence[_Rows]) -> Tuple[List[Any], List[List[int]]]:
     """The arrays, and the counts of each level, of several shapes, one shape's after another's"""
     return (
-        [array for x in rows for array in x[1]],
-        [[n for counts in level for n in counts] for level in zip(*(x[2] for x in rows))],
+        [array for x in rows for array in x.arrays],
+        [[n for counts in level for n in counts] for level in zip(*(x.counts for x in rows))],
     )
 
 
-def _point_rows(shape: BaseShape) -> _ROWS:
-    """The one row of a point"""
-    layout, array = _coordinate_rows([cast(GeoPoint, shape).coordinate])
-    return layout, [array], []
-
-
-# The type of a multi-shape's parts where a store holds it, and their rows
-_PARTS: Dict[type, Tuple[type, Callable[[BaseShape], _ROWS]]] = {
-    MultiGeoPoint: (GeoPoint, _point_rows),
-    MultiGeoLineString: (GeoLineString, _line_rows),
-    MultiGeoPolygon: (GeoPolygon, _polygon_rows),
-}
-
-
-def _multi_rows(shape: BaseShape) -> _ROWS:
+def _multi_rows(shape: BaseShape) -> _Rows:
     """
-    The rows of a multi-shape: its parts', one after another. Raises
-    ValueError for one its store would not give back as it is: with no parts,
-    parts of another type (a circle in a multipolygon), with a time or
-    properties, or of more than one layout, or a part no store holds.
+    The rows of a multi-shape: its parts', one after another. A multipolygon
+    with a part that a MultiPolygonStore does not hold beside the others (a
+    circle, one of another layout, or with a hole that is not among its rings)
+    has every part in stores of their own. Raises _Inexact for one its store
+    would not give back as it is: with no parts, lines or points of more than
+    one layout, or a part that is the like (see _part_rows).
     """
-    # pylint: disable=protected-access,unidiomatic-typecheck
     parts = cast(_MULTI_SHAPE, shape).geoshapes
-    part_type, rows_of = _PARTS[type(shape)]
-    if any(type(x) is not part_type or x.dt is not None or x._properties for x in parts):
-        raise ValueError(
-            f'No store holds a {type(shape).__name__} with a part that is not a {part_type.__name__}, '
-            'or has a time or properties'
-        )
-    rows = [rows_of(x) for x in parts]
-    if len({x[0] for x in rows}) != 1:
-        raise ValueError('A stored multi-shape must have a part, and Z (or M) on every part or none')
+    store, types = _MULTI_STORES[type(shape)]
+    rows = [_part_rows(x, types) for x in parts]
+    if not rows:
+        raise _Inexact
+    # (Lines and points have no shapes in stores of their own)
+    if any(x[:2] != rows[0][:2] or x.shapes for x in rows) or type(parts[0]) in _PARAMETERS:
+        if store is not MultiPolygonStore:
+            raise _Inexact
+        return _Rows(MixedMultiPolygonStore, '', [], (), rows)
     arrays, counts = _together(rows)
-    if isinstance(shape, MultiGeoPoint):
+    if store is MultiPointStore:
         # Held as one line of points is
-        return rows[0][0], [np.concatenate(arrays)], []
-    return rows[0][0], arrays, [*counts, [len(parts)]]
+        return _Rows(store, rows[0].layout, [np.concatenate(arrays)])
+    return _Rows(store, rows[0].layout, arrays, [*counts, [len(parts)]])
 
 
 # What defines each shape a ParameterStore holds: its coordinates, and then its sizes
@@ -645,6 +732,19 @@ _PARAMETERS: Dict[type, Tuple[str, ...]] = {
     GeoEllipse: ('center', 'semi_major', 'semi_minor', 'rotation'),
     GeoRing: ('center', 'inner_radius', 'outer_radius', 'angle_min', 'angle_max'),
 }
+_PARAMETER_STORES: Dict[type, Type[ParameterStore]] = {
+    GeoBox: BoxStore, GeoCircle: CircleStore, GeoEllipse: EllipseStore, GeoRing: RingStore,
+}
+
+# The types of hole and part (of a multipolygon) that stores hold
+_POLYGON_LIKE = (GeoPolygon, *_PARAMETERS)
+
+# The store of each multi-shape, and the types of its parts
+_MULTI_STORES: Dict[type, Tuple[type, Tuple[type, ...]]] = {
+    MultiGeoPoint: (MultiPointStore, (GeoPoint,)),
+    MultiGeoLineString: (MultiLineStore, (GeoLineString,)),
+    MultiGeoPolygon: (MultiPolygonStore, _POLYGON_LIKE),
+}
 
 
 def _values(shape: BaseShape) -> Tuple[Any, ...]:
@@ -652,13 +752,12 @@ def _values(shape: BaseShape) -> Tuple[Any, ...]:
     return tuple(getattr(shape, name) for name in _PARAMETERS[type(shape)])
 
 
-def _parameter_rows(shape: BaseShape) -> _ROWS:
+def _parameter_rows(shape: BaseShape) -> _Rows:
     """
-    The one row of a box or a curved shape: its values, in its store's order. Raises
-    ValueError for one with holes, or a box with Z (or M) on one corner only.
+    The one row of a box or a curved shape: its values, in its store's order.
+    Raises _Inexact for a box with Z (or M) on one corner only, or given
+    corners in place that GeoBox refuses, a value that is NaN or infinite, or a hole that is the like (see _part_rows).
     """
-    if getattr(shape, 'holes'):
-        raise ValueError(f'No store holds a {type(shape).__name__} with holes')
     values: List[float] = []
     kinds = set()
     for value in _values(shape):
@@ -667,37 +766,86 @@ def _parameter_rows(shape: BaseShape) -> _ROWS:
             values += value.to_float()
         else:
             values.append(value)
-    if len(kinds) != 1:
-        raise ValueError("A stored box must have Z (or M) on both corners or neither")
-    return layout_of(*kinds.pop()), [np.array([values], dtype=np.float64)], []
+    if len(kinds) != 1 or not all(map(math.isfinite, values)):
+        raise _Inexact
+    if isinstance(shape, GeoBox) and (
+        shape.nw_bound.longitude > shape.se_bound.longitude or shape.nw_bound.latitude < shape.se_bound.latitude
+    ):
+        raise _Inexact
+    return _Rows(
+        _PARAMETER_STORES[type(shape)], layout_of(*kinds.pop()), [np.array([values], dtype=np.float64)], (),
+        _hole_rows(shape),
+    )
 
 
-# The shapes stores hold: a shape's rows, and its store
-_KINDS: Dict[type, Tuple[Callable[[BaseShape], _ROWS], Any]] = {
-    GeoPoint: (_point_rows, PointStore),
-    GeoLineString: (_line_rows, LineStore),
-    GeoPolygon: (_polygon_rows, PolygonStore),
-    MultiGeoPoint: (_multi_rows, MultiPointStore),
-    MultiGeoLineString: (_multi_rows, MultiLineStore),
-    MultiGeoPolygon: (_multi_rows, MultiPolygonStore),
-    GeoBox: (_parameter_rows, BoxStore),
-    GeoCircle: (_parameter_rows, CircleStore),
-    GeoEllipse: (_parameter_rows, EllipseStore),
-    GeoRing: (_parameter_rows, RingStore),
+# The rows of each type of shape that arrays hold
+_KINDS: Dict[type, Callable[[BaseShape], _Rows]] = {
+    GeoPoint: _point_rows,
+    GeoLineString: _line_rows,
+    GeoPolygon: _polygon_rows,
+    **dict.fromkeys(_MULTI_STORES, _multi_rows),
+    **dict.fromkeys(_PARAMETERS, _parameter_rows),
 }
 
 
-def _store_of(group: List[_ROWS], store_type: Any) -> _STORE:
-    """A store of the shapes, all of one layout, whose rows are given"""
+def _shape_rows(shape: BaseShape) -> _Rows:
+    """The rows of any shape, itself where no array gives it back as it is"""
+    rows_of = _KINDS.get(type(shape))
+    if rows_of is not None:
+        try:
+            return rows_of(shape)
+        except _Inexact:
+            pass
+    return _Rows(ObjectStore, '', [shape])
+
+
+def _geometry_of(rows: Sequence[_Rows]) -> StoredGeometry:
+    """
+    Stores, one for each type and layout in the order first seen, of the
+    shapes whose rows are given; one of no lines where there are none
+    """
+    groups: Dict[Tuple[Any, str], Tuple[int, List[_Rows]]] = {}
+    which, positions = [], []
+    for x in rows:
+        number, group = groups.setdefault(x[:2], (len(groups), []))
+        which.append(number)
+        positions.append(len(group))
+        group.append(x)
+    if not groups:
+        return StoredGeometry((LineStore(np.empty((0, 2)), np.zeros(1, dtype=np.int64)),))
+    stores = tuple(_store_of(group) for _, group in groups.values())
+    if len(stores) == 1:
+        return StoredGeometry(stores)
+    return StoredGeometry(stores, np.array(which, dtype=np.int8), np.array(positions, dtype=np.intp))
+
+
+def _table_of(group: List[_Rows]) -> Optional[ShapeTable]:
+    """The holes, or parts, in stores of their own of the shapes whose rows are given; None where they have none"""
+    offsets = np.cumsum([0, *(len(x.shapes) for x in group)], dtype=np.int64)
+    if offsets[-1] == 0:
+        return None
+    return ShapeTable(offsets, _geometry_of([part for x in group for part in x.shapes]))
+
+
+def _store_of(group: List[_Rows]) -> _STORE:
+    """A store of the shapes, all of one type and layout, whose rows are given"""
+    store_type, layout = group[0][:2]
     arrays, counts = _together(group)
+    if store_type is ObjectStore:
+        return ObjectStore(arrays)
     if store_type is PointStore:
-        return PointStore.from_arrays(np.concatenate(arrays), group[0][0])
+        return PointStore.from_arrays(np.concatenate(arrays), layout)
+    table = _table_of(group)
+    if store_type is MixedMultiPolygonStore:
+        return MixedMultiPolygonStore(cast(ShapeTable, table))
+    holes = {} if table is None else {'holes': table}
     if issubclass(store_type, ParameterStore):
         columns = np.concatenate(arrays).T.copy()
         columns.flags.writeable = False
-        return store_type.from_arrays(*columns, layout=group[0][0])
+        return store_type.from_arrays(*columns, layout=layout, **holes)
     return store_type.from_arrays(
         np.concatenate(arrays),
         *(np.cumsum([0, *x]) for x in (map(len, arrays), *counts)),
-        layout=group[0][0],
+        layout=layout,
+        **holes,
     )
