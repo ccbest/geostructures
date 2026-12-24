@@ -10,7 +10,7 @@ __all__ = ['BoxStore', 'CircleStore', 'CurvedStore', 'EllipseStore', 'ParameterS
 
 from functools import lru_cache
 import math
-from typing import Any, Callable, Dict, Iterator, Optional, Tuple, Type, TypeVar, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Type, TypeVar, Union
 
 import numpy as np
 
@@ -21,7 +21,7 @@ from geostructures._bounds import (
 from geostructures._const import EARTH_RADIUS_METERS
 from geostructures._line_store import _FEW
 from geostructures._point_store import _read_only
-from geostructures._shapely_io import _shapely
+from geostructures._shape_table import ShapeTable, joined_holes, polygon_geometries, taken_holes
 from geostructures.coordinates import Coordinate
 from geostructures.geodesic import _active_algorithm, _active_is_haversine
 from geostructures.structures import (
@@ -317,11 +317,13 @@ def _one_ring_each(n: int, size: int) -> _OFFSETS:
     return shapes * size, shapes
 
 
-def _unpickled(cls: Type[_STORE], columns: Tuple[np.ndarray, ...], layout: str) -> _STORE:
+def _unpickled(
+    cls: Type[_STORE], columns: Tuple[np.ndarray, ...], layout: str, holes: Optional[ShapeTable] = None
+) -> _STORE:
     """A store made again from its pickled arrays, which nothing else holds"""
     for column in columns:
         column.flags.writeable = False
-    return cls(*columns, layout=layout)
+    return cls(*columns, layout=layout, holes=holes)
 
 
 class ParameterStore:
@@ -341,9 +343,12 @@ class ParameterStore:
 
         layout:
             'xy', 'xyz', 'xym' or 'xyzm'
+
+        holes: (Optional)
+            The holes of each shape; None where no shape has any
     """
 
-    __slots__ = ('_columns', '_layout')
+    __slots__ = ('_columns', '_layout', '_table')
 
     # The class of the shapes held, how many coordinates and sizes define one,
     # and whether its bounds depend on the geodesic algorithm
@@ -356,13 +361,14 @@ class ParameterStore:
     # As the shapes say: what is drawn from a coordinate has no M
     has_m = False
 
-    def __init__(self, *columns: np.ndarray, layout: str = 'xy'):
+    def __init__(self, *columns: np.ndarray, layout: str = 'xy', holes: Optional[ShapeTable] = None):
         if len(columns) != self._coordinates * len(layout) + self._sizes:
             raise ValueError(f'Not the number of arrays that define a {self.shape_type.__name__} ({layout})')
         if len({len(x) for x in columns}) != 1:
             raise ValueError('Every array of a store must have one value per shape')
         self._columns = tuple(_read_only(x) for x in columns)
         self._layout = layout
+        self._table = holes
 
     def __len__(self) -> int:
         return len(self._columns[0])
@@ -370,12 +376,18 @@ class ParameterStore:
     def __reduce__(self):
         # Made again from its arrays, so they are read-only once more, and
         # without the values worked out from them
-        return _unpickled, (type(self), self._columns, self._layout)
+        arrays = type(self), self._columns, self._layout
+        return _unpickled, arrays if self._table is None else (*arrays, self._table)
 
     @property
     def columns(self) -> Tuple[np.ndarray, ...]:
         """The arrays (read-only)"""
         return self._columns
+
+    @property
+    def holes(self) -> Optional[ShapeTable]:
+        """The holes of each shape; None where no shape has any"""
+        return self._table
 
     @property
     def layout(self) -> str:
@@ -388,9 +400,20 @@ class ParameterStore:
         values = [float(x[i]) for x in self._columns[first:first + len(self._layout)]]
         return Coordinate(**dict(zip(('longitude', 'latitude', *self._layout[2:]), values)))  # type: ignore[arg-type]
 
+    def _holes_of(self, i: int) -> Optional[List[Any]]:
+        """The holes of shape i, as its constructor takes them"""
+        return None if self._table is None else self._table.of_row(i)
+
     def _outlines(self) -> Tuple[np.ndarray, _OFFSETS]:
-        """Every shape's closed rings, one after another, and the offsets of the rings and of the shapes"""
+        """
+        Every shape's closed rings but for its holes', one after another, and
+        the offsets of the rings and of the shapes
+        """
         raise NotImplementedError  # pragma: no cover
+
+    def _widened(self, envelopes: np.ndarray, positions: Optional[np.ndarray] = None) -> np.ndarray:
+        """The envelopes of the shapes (or of those at positions) with their holes, given those without"""
+        return envelopes if self._table is None else self._table.widened(envelopes, positions)
 
     def bounds(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
         """The bounds of each shape, or of those at positions, as an (n, 4) array equal to each one's bounds"""
@@ -401,7 +424,8 @@ class ParameterStore:
         if self._layout != other._layout:
             raise ValueError('Only stores with the same layout can be joined')
         columns = [np.concatenate(pair) for pair in zip(self._columns, other._columns)]
-        return type(self)(*columns, layout=self._layout)
+        holes = joined_holes(self._table, len(self), other._table, len(other))
+        return type(self)(*columns, layout=self._layout, holes=holes)
 
     def envelopes(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
         """
@@ -412,7 +436,9 @@ class ParameterStore:
         raise NotImplementedError  # pragma: no cover
 
     @classmethod
-    def from_arrays(cls: Type[_STORE], *columns: Any, layout: str = 'xy') -> _STORE:
+    def from_arrays(
+        cls: Type[_STORE], *columns: Any, layout: str = 'xy', holes: Optional[ShapeTable] = None
+    ) -> _STORE:
         """
         A store of the shapes held in arrays that have not been checked.
         Longitudes and latitudes out of range are wrapped as Coordinate wraps
@@ -420,7 +446,7 @@ class ParameterStore:
         arrays given are not changed.
 
         Args:
-            columns, layout:
+            columns, layout, holes:
                 As for this class
 
         Raises:
@@ -432,7 +458,7 @@ class ParameterStore:
         arrays = [np.asarray(x, dtype=np.float64) for x in columns]
         if any(x.ndim != 1 for x in arrays):
             raise ValueError('The arrays of a store must be one-dimensional')
-        store = cls(*arrays, layout=layout)
+        store = cls(*arrays, layout=layout, holes=holes)
         if not all(np.isfinite(x).all() for x in arrays):
             raise ValueError(f'The values that define a stored {cls.shape_type.__name__} must be finite')
         wrapped = False
@@ -444,7 +470,7 @@ class ParameterStore:
                 arrays[first:first + 2] = _coordinate_arrays(lons, lats)[:2]
                 wrapped = True
         if wrapped:
-            store = cls(*arrays, layout=layout)
+            store = cls(*arrays, layout=layout, holes=holes)
         store._check()
         return store
 
@@ -453,15 +479,17 @@ class ParameterStore:
 
     def geometries(self) -> np.ndarray:
         """Every shape as a Shapely Polygon, each its to_shapely()"""
-        shapely = _shapely()
-        return shapely.from_ragged_array(shapely.GeometryType.POLYGON, *self.ragged())
+        return polygon_geometries(*self.ragged())
 
     def ragged(self) -> Tuple[np.ndarray, Tuple[np.ndarray, ...]]:
         """
-        The shapes' outlines (never with M) and offsets (the rings', then the
-        polygons'), as ragged arrays have them. Drawn anew for each call.
+        The shapes' outlines and holes (never with M) and offsets (the
+        rings', then the polygons'), as ragged arrays have them. Drawn anew
+        for each call.
         """
         coords, offsets = self._outlines()
+        if self._table is not None:
+            coords, offsets = self._table.with_outlines(coords, offsets)
         # Made for this call, so given as it is rather than copied
         coords.flags.writeable = False
         return coords, offsets
@@ -481,12 +509,12 @@ class ParameterStore:
         for column in columns:
             # Not only the store's views of them, so no view can be made writable
             column.flags.writeable = False
-        return type(self)(*columns, layout=self._layout)
+        return type(self)(*columns, layout=self._layout, holes=taken_holes(self._table, idx))
 
 
 class BoxStore(ParameterStore):
     """
-    Boxes without holes, as GeoBox holds them: the longitude and latitude (and
+    Boxes, as GeoBox holds them: the longitude and latitude (and
     Z and M, where the layout has them) of the north-west corner, then those
     of the south-east one. Four floats a box.
     """
@@ -537,17 +565,20 @@ class BoxStore(ParameterStore):
         # An edge this long is taken to cross the antimeridian (see ensure_edge_bounds)
         wide = envelopes[:, 2] - envelopes[:, 0] > 180
         envelopes[wide, 0], envelopes[wide, 2] = -np.inf, np.inf
-        return envelopes
+        return self._widened(envelopes, positions)
 
     def shape(
         self, i: int, dt: Optional[GEOTIME_TYPE] = None, properties: Optional[Dict] = None
     ) -> GeoBox:
-        return GeoBox(self._coordinate(i), self._coordinate(i, 1), dt=dt, properties=properties)
+        return GeoBox(
+            self._coordinate(i), self._coordinate(i, 1),
+            holes=self._holes_of(i), dt=dt, properties=properties,
+        )
 
 
 class CurvedStore(ParameterStore):
     """
-    Curved shapes without holes: the longitude and latitude (and Z and M, where
+    Curved shapes: the longitude and latitude (and Z and M, where
     the layout has them) of each one's centre, then its sizes. What follows
     from those (envelopes, and bounds with the geodesic algorithm they are for)
     is kept once worked out.
@@ -561,8 +592,8 @@ class CurvedStore(ParameterStore):
     # Whether _new_bounds works out many shapes at once under Haversine
     _together = False
 
-    def __init__(self, *columns: np.ndarray, layout: str = 'xy'):
-        super().__init__(*columns, layout=layout)
+    def __init__(self, *columns: np.ndarray, layout: str = 'xy', holes: Optional[ShapeTable] = None):
+        super().__init__(*columns, layout=layout, holes=holes)
         # The bounds worked out so far, the geodesic algorithm they are for,
         # and which shapes have them
         self._bounds: Optional[Tuple[object, np.ndarray, np.ndarray]] = None
@@ -676,48 +707,21 @@ class CurvedStore(ParameterStore):
         if self._envelopes is None:
             circles = self._columns[0], self._columns[1], self._reach()
             if self._few(positions):
-                return _circle_envelopes(*(x[positions] for x in circles))
-            self._envelopes = _read_only(_circle_envelopes(*circles))
+                return self._widened(_circle_envelopes(*(x[positions] for x in circles)), positions)
+            self._envelopes = _read_only(self._widened(_circle_envelopes(*circles)))
         return self._envelopes if positions is None else self._envelopes[positions]
-
-    def geometries(self) -> np.ndarray:
-        shapely = _shapely()
-        coords, (rings, polygons) = self.ragged()
-        if coords.shape[1] == 2:
-            return shapely.from_ragged_array(shapely.GeometryType.POLYGON, coords, (rings, polygons))
-        # Only some may be drawn with Z, and the others' polygons are 2D
-        with_z = np.logical_or.reduceat(~np.isnan(coords[:, 2]), rings[polygons[:-1]])
-        out = np.empty(len(self), dtype=object)
-        for rows, width in ((with_z, 3), (~with_z, 2)):
-            of_rings = np.repeat(rows, np.diff(polygons))
-            of_positions = np.repeat(of_rings, np.diff(rings))
-            out[rows] = shapely.from_ragged_array(
-                shapely.GeometryType.POLYGON,
-                np.ascontiguousarray(coords[of_positions, :width]),
-                (_starts(np.diff(rings)[of_rings]), _starts(np.diff(polygons)[rows])),
-            )
-        # A ring of a polygon with Z may have none itself. NaN in its place
-        # would have Shapely take that ring for an open one
-        flat = np.isnan(coords[rings[:-1], 2])
-        for row in np.flatnonzero(with_z & np.logical_or.reduceat(flat, polygons[:-1])).tolist():
-            shell, *holes = [
-                shapely.linearrings(coords[rings[i]:rings[i + 1], :2 if flat[i] else 3])
-                for i in range(polygons[row], polygons[row + 1])
-            ]
-            out[row] = shapely.polygons(shell, holes=holes)
-        return out
 
     def shape(
         self, i: int, dt: Optional[GEOTIME_TYPE] = None, properties: Optional[Dict] = None
     ) -> BaseShape:
         make: Any = self.shape_type
         sizes = [float(x[i]) for x in self._columns[len(self._layout):]]
-        return make(self._coordinate(i), *sizes, dt=dt, properties=properties)
+        return make(self._coordinate(i), *sizes, holes=self._holes_of(i), dt=dt, properties=properties)
 
 
 class CircleStore(CurvedStore):
     """
-    Circles without holes, as GeoCircle holds them: the longitude and latitude
+    Circles, as GeoCircle holds them: the longitude and latitude
     (and Z and M, where the layout has them) of the centre, then the radius in
     meters. Three floats a circle.
     """
@@ -763,7 +767,7 @@ def _whole(counts: np.ndarray, fewest: int, store: CurvedStore) -> np.ndarray:
 
 class EllipseStore(CurvedStore):
     """
-    Ellipses without holes, as GeoEllipse holds them: the longitude and
+    Ellipses, as GeoEllipse holds them: the longitude and
     latitude (and Z and M, where the layout has them) of the centre, then the
     semi-major and semi-minor axes in meters, and the rotation in degrees.
     Five floats an ellipse.
@@ -821,7 +825,7 @@ class EllipseStore(CurvedStore):
 
 class RingStore(CurvedStore):
     """
-    Rings and wedges without holes, as GeoRing holds them: the longitude and
+    Rings and wedges, as GeoRing holds them: the longitude and
     latitude (and Z and M, where the layout has them) of the centre, then the
     inner and outer radius in meters, and the minimum and maximum angle in
     degrees. Six floats a ring.

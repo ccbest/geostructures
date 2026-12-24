@@ -30,7 +30,9 @@ from tests import (
 )
 from tests.test_line_store import LAYOUTS
 from tests.test_ragged_io import _wkb
-from tests.test_stored_shapes import QUERIES, T0, _change, _created, _outputs, _same, _stored, _times
+from tests.test_stored_shapes import (
+    QUERIES, T0, _change, _created, _object, _outputs, _same, _stored, _times
+)
 
 WINDOW = TimeInterval(T0 + timedelta(hours=5), T0 + timedelta(hours=30))
 CURVED = (GeoCircle, GeoEllipse, GeoRing)
@@ -164,19 +166,17 @@ def test_one_type_keeps_the_plain_form():
     assert [type(x) for x in alone.stores] == [LineStore]
 
 
-@pytest.mark.parametrize('shape, match', [
-    (GeoPoint(Coordinate(0, 0, float('nan'))), 'NaN Z or M'),
-    (GeoPoint(Coordinate(0, 0, m=float('nan'))), 'NaN Z or M'),
-    (GeoLineString([Coordinate(0, 0, float('nan')), Coordinate(1, 1, 1)]), 'NaN Z or M'),
-    (GeoPolygon([Coordinate(0, 0), Coordinate(9, 0), Coordinate(9, 9)], holes=[GeoCircle(Coordinate(6, 3), 5)]),
-     'a hole that is not a GeoPolygon'),
-    (GeoBox(Coordinate(0, 9), Coordinate(9, 0), holes=[GeoCircle(Coordinate(6, 3), 5)]), 'GeoBox with holes'),
-    (MultiGeoPolygon([GeoCircle(Coordinate(6, 3), 5)]), 'part that is not a GeoPolygon'),
-    (type('Mine', (GeoPoint,), {})(Coordinate(0, 0)), 'No store holds a Mine'),
-])
-def test_from_shapes_refuses(shape, match):
-    with pytest.raises(ValueError, match=match):
-        LazyStored.from_shapes([*_mix(20), shape])
+@pytest.mark.parametrize('shape', [
+    GeoPoint(Coordinate(0, 0, float('nan'))),
+    GeoPoint(Coordinate(0, 0, m=float('nan'))),
+    type('Mine', (GeoPoint,), {})(Coordinate(0, 0)),
+], ids=['NaN Z', 'NaN M', 'subclass'])
+def test_from_shapes_holds_as_itself(shape):
+    assert _object(shape) is shape
+    # Beside points of stores
+    points = _mix(20, [GeoPoint], ['xy'])
+    held = LazyStored.from_shapes([*points, shape])
+    assert type(held) is LazyStored and held[20] is shape
 
 
 # --------------------------------------------------------- bounds and envelopes

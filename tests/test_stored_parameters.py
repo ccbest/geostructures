@@ -25,7 +25,9 @@ from geostructures.time import TimeInterval, _TimeColumns
 from tests.test_line_store import LAYOUTS
 from tests.test_parameter_stores import KINDS, STORES, drawable, public_shapes
 from tests.test_ragged_io import _wkb
-from tests.test_stored_shapes import QUERIES, T0, _change, _created, _outputs, _same, _stored, _times
+from tests.test_stored_shapes import (
+    QUERIES, T0, _change, _created, _object, _outputs, _same, _stored, _times
+)
 
 def _same_ragged(mine, theirs):
     assert mine[0] == theirs[0] == 3
@@ -96,21 +98,22 @@ def test_from_parameters(kind):
 NW, SE, HERE = Coordinate(0, 9), Coordinate(9, 0), Coordinate(4, 4)
 
 
-@pytest.mark.parametrize('shapes, match', [
-    ([GeoBox(NW, SE, holes=[GeoCircle(HERE, 50)])], 'No store holds a GeoBox with holes'),
-    ([GeoCircle(HERE, 5e5, holes=[GeoBox(NW, SE)])], 'No store holds a GeoCircle with holes'),
-    ([GeoEllipse(HERE, 5e5, 4e5, 0, holes=[GeoBox(NW, SE)])], 'No store holds a GeoEllipse with holes'),
-    ([GeoRing(HERE, 5e4, 4e5, holes=[GeoBox(NW, SE)])], 'No store holds a GeoRing with holes'),
-    ([GeoEllipse(HERE, 50, 40, float('inf'))], 'must be finite'),
-    ([GeoRing(HERE, 50, 60, 0, float('nan'))], 'must be finite'),
-    ([GeoBox(Coordinate(0, 9, 1.), SE)], 'on both corners or neither'),
-    ([GeoCircle(Coordinate(4, 4, float('nan')), 50)], 'must be finite'),
-    ([GeoCircle(HERE, float('nan'))], 'must be finite'),
-    ([type('Mine', (GeoCircle,), {})(HERE, 50)], 'No store holds a Mine'),
-])
-def test_from_shapes_refuses(shapes, match):
-    with pytest.raises(ValueError, match=match):
-        LazyStored.from_shapes(shapes)
+@pytest.mark.parametrize('shape', [
+    GeoEllipse(HERE, 50, 40, float('inf')),
+    GeoRing(HERE, 50, 60, 0, float('nan')),
+    GeoBox(Coordinate(0, 9, 1.), SE),
+    GeoCircle(Coordinate(4, 4, float('nan')), 50),
+    GeoCircle(HERE, float('nan')),
+    type('Mine', (GeoCircle,), {})(HERE, 50),
+], ids=['infinite angle', 'NaN angle', 'Z on one corner', 'NaN Z', 'NaN radius', 'subclass'])
+def test_from_shapes_holds_as_itself(shape):
+    assert _object(shape) is shape
+
+
+def test_a_box_given_corners_its_constructor_refuses():
+    box = GeoBox(NW, SE)
+    box.nw_bound = Coordinate(20, 9)
+    assert _object(box) is box
 
 
 # --------------------------------------------- bounds, envelopes, filters and rows

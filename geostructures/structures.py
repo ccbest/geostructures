@@ -709,13 +709,15 @@ class GeoPolygon(ArrayStorageMixin, PolygonBase, SimpleShapeMixin):
         layout: str,
         dt: Optional[GEOTIME_TYPE] = None,
         properties: Optional[Dict] = None,
+        others: Sequence[PolygonLikeMixin] = (),
     ) -> 'GeoPolygon':
         """
         A polygon of the rings of a PolygonStore, its outline first, kept as
         they are and not checked: the store has already put every one in the
-        form _from_array would. For its use only.
+        form _from_array would. others are the holes that are not among the
+        rings, which come after those that are. For its use only.
         """
-        holes = [cls._new_with_array(ring, layout) for ring in rings[1:]]
+        holes = [*(cls._new_with_array(ring, layout) for ring in rings[1:]), *others]
         return cls._new_with_array(rings[0], layout, holes=holes, dt=dt, properties=properties)
 
     @classmethod

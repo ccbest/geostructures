@@ -15,18 +15,19 @@ import numpy as np
 import pytest
 
 from geostructures import (
-    Coordinate, FeatureCollection, GeoBox, GeoCircle, GeoLineString, GeoPoint, GeoPolygon,
+    Coordinate, FeatureCollection, GeoBox, GeoLineString, GeoPoint, GeoPolygon,
     MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon, Track
 )
 from geostructures._columnar import ShapeColumns, shape_envelope
 from geostructures._ragged_io import _GeometryType
-from geostructures._shapely_io import LazyShapes
 from geostructures._stored_shapes import LazyStored
 from geostructures.time import TimeInterval
 from tests.test_line_store import LAYOUTS
 from tests.test_multi_stores import KINDS, STORES, part_arrays, public_multis, random_multis
 from tests.test_ragged_io import _wkb
-from tests.test_stored_shapes import QUERIES, T0, _change, _created, _outputs, _same, _stored, _times
+from tests.test_stored_shapes import (
+    QUERIES, T0, _change, _created, _object, _outputs, _same, _stored, _times
+)
 
 LAYOUT_OR_MIX = pytest.mark.parametrize('mix', [False, True], ids=['one layout', 'every layout'])
 
@@ -112,21 +113,17 @@ def test_from_shapes(kind):
 SQUARE = GeoPolygon([Coordinate(0, 0), Coordinate(9, 0), Coordinate(9, 9), Coordinate(0, 9), Coordinate(0, 0)])
 LINE = GeoLineString([Coordinate(0, 0), Coordinate(9, 0)])
 ZLINE = GeoLineString([Coordinate(0, 0, 1.), Coordinate(9, 0, 1.)])
-CIRCLE = GeoCircle(Coordinate(4, 4), 50)
 
 
-@pytest.mark.parametrize('shapes, match', [
-    ([MultiGeoPolygon([SQUARE, CIRCLE])], 'part that is not a GeoPolygon'),
-    ([MultiGeoPolygon([GeoPolygon(SQUARE.outline, holes=[CIRCLE])])], 'a hole that is not a GeoPolygon'),
-    ([MultiGeoPolygon([type('Mine', (GeoPolygon,), {})(SQUARE.outline)])], 'part that is not a GeoPolygon'),
-    ([MultiGeoLineString([LINE, GeoLineString(LINE.vertices, dt=T0)])], 'a time or properties'),
-    ([MultiGeoPoint([GeoPoint(Coordinate(0, 0), properties={'a': 1})])], 'a time or properties'),
-    ([MultiGeoLineString([LINE, ZLINE])], 'on every part or none'),
-    ([MultiGeoLineString([])], 'must have a part'),
-])
-def test_from_shapes_refuses(shapes, match):
-    with pytest.raises(ValueError, match=match):
-        LazyStored.from_shapes(shapes)
+@pytest.mark.parametrize('shape', [
+    MultiGeoPolygon([type('Mine', (GeoPolygon,), {})(SQUARE.outline)]),
+    MultiGeoLineString([LINE, GeoLineString(LINE.vertices, dt=T0)]),
+    MultiGeoPoint([GeoPoint(Coordinate(0, 0), properties={'a': 1})]),
+    MultiGeoLineString([LINE, ZLINE]),
+    MultiGeoLineString([]),
+], ids=['part of a subclass', 'timed part', 'part with properties', 'Z on some parts', 'no part'])
+def test_from_shapes_holds_as_itself(shape):
+    assert _object(shape) is shape
 
 
 # --------------------------------------------- bounds, envelopes, filters and rows
@@ -410,16 +407,6 @@ def test_crs(kind, layout):
     fc, before = _read(kind, out[1], out[2], 'EPSG:3857'), _before(kind, out[1], out[2], 'EPSG:3857')
     assert _vertices(fc) == _vertices(before)
     assert _wkb(fc.to_shapely('EPSG:3857')) == _wkb(before.to_shapely('EPSG:3857'))
-
-
-@KINDS
-def test_nan_z_is_read_as_before(kind):
-    pytest.importorskip('shapely')
-    coords = np.array([[0., 0., 1.], [1., 0., np.nan], [1., 1., 2.], [0., 0., 1.]])
-    offsets = ([0, 4], [0, 1], [0, 1])[:kind - 3]
-    fc = FeatureCollection.from_ragged_array(kind, coords, offsets)
-    assert type(fc._shapes) is LazyShapes  # pylint: disable=unidiomatic-typecheck
-    assert len(fc) == 1 and fc.bounds == (0., 0., 1., 1.)
 
 
 @KINDS

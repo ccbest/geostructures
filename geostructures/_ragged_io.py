@@ -1,23 +1,37 @@
 """
-Ragged arrays of lines, polygons and multi-shapes straight into their stores,
-and out of them, without Shapely (see CollectionBase.from_ragged_array and
-to_ragged_array). Points go through Shapely.
+Ragged arrays of points, lines, polygons and multi-shapes straight into their
+stores, and out of them, without Shapely (see
+CollectionBase.from_ragged_array and to_ragged_array). Points go out through
+Shapely.
 """
 
-__all__ = ['lines_from_ragged', 'polygons_from_ragged', 'stored_from_ragged', 'stored_to_ragged']
+__all__ = [
+    'lines_from_ragged', 'points_from_ragged', 'polygons_from_ragged', 'stored_from_ragged',
+    'stored_to_ragged',
+]
 
 from enum import IntEnum
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Type
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Type, Union
 
 import numpy as np
 
+from geostructures._base import BaseShape
 from geostructures._crs import WGS84, is_wgs84, project_xy
+from geostructures._light_table import LightTable
 from geostructures._line_store import LineStore
-from geostructures._multi_stores import MultiLineStore, MultiPointStore, MultiPolygonStore
+from geostructures._multi_stores import (
+    MixedMultiPolygonStore, MultiLineStore, MultiPointStore, MultiPolygonStore
+)
+from geostructures._object_store import ObjectStore
 from geostructures._parameter_stores import BoxStore, CircleStore, EllipseStore, RingStore
 from geostructures._point_store import PointStore, _read_only
 from geostructures._polygon_store import PolygonStore
+from geostructures._shapely_io import LazyPoints
 from geostructures._stored_shapes import LazyStored, StoredGeometry
+from geostructures._vertex_storage import coords_from_array
+from geostructures.coordinates import Coordinate
+from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
+from geostructures.structures import GeoLineString, GeoPoint, GeoPolygon
 from geostructures.utils.conditional_imports import import_optional
 
 
@@ -35,7 +49,7 @@ class _GeometryType(IntEnum):
     MULTIPOLYGON = 6
 
 
-# What each store's shapes are as ragged arrays
+# What each store's shapes are as ragged arrays (an ObjectStore's may be anything)
 _TYPES: Dict[type, _GeometryType] = {
     PointStore: _GeometryType.POINT,
     LineStore: _GeometryType.LINESTRING,
@@ -43,6 +57,7 @@ _TYPES: Dict[type, _GeometryType] = {
     MultiPointStore: _GeometryType.MULTIPOINT,
     MultiLineStore: _GeometryType.MULTILINESTRING,
     MultiPolygonStore: _GeometryType.MULTIPOLYGON,
+    MixedMultiPolygonStore: _GeometryType.MULTIPOLYGON,
     BoxStore: _GeometryType.POLYGON,
     CircleStore: _GeometryType.POLYGON,
     EllipseStore: _GeometryType.POLYGON,
@@ -50,7 +65,7 @@ _TYPES: Dict[type, _GeometryType] = {
 }
 
 # The type that shapes of a type and its multi-shapes are together
-_TOGETHER: Dict[FrozenSet[_GeometryType], _GeometryType] = {
+_TOGETHER: Dict[FrozenSet[Optional[_GeometryType]], _GeometryType] = {
     frozenset(pair): pair[1] for pair in (
         (_GeometryType.POINT, _GeometryType.MULTIPOINT),
         (_GeometryType.LINESTRING, _GeometryType.MULTILINESTRING),
@@ -84,11 +99,6 @@ def _coordinates(coords: Any) -> np.ndarray:
     if coords.ndim != 2 or coords.shape[1] not in (2, 3):
         raise ValueError('Coordinates must be an (N, 2) or (N, 3) array')
     return coords
-
-
-def _has_nan_z(coords: np.ndarray) -> bool:
-    """Whether a Z value is NaN, which a store cannot hold exactly"""
-    return coords.shape[1] == 3 and len(coords) > 0 and bool(np.isnan(coords[:, 2].min()))
 
 
 def _to_wgs84(coords: np.ndarray, crs: Optional[str]) -> np.ndarray:
@@ -197,12 +207,85 @@ def _not_finite(coords: np.ndarray, first: int) -> str:
     )
 
 
+def _vertices(coords: np.ndarray, offsets: np.ndarray, i: int) -> List[Coordinate]:
+    """The Coordinates of line (or ring) i of a ragged array with Z"""
+    return list(coords_from_array(coords[offsets[i]:offsets[i + 1]], 'xyz'))
+
+
+def _ring(coords: np.ndarray, offsets: np.ndarray, i: int) -> List[Coordinate]:
+    """The Coordinates of ring i, closed as Shapely closes it"""
+    ring = coords[offsets[i]:offsets[i + 1]]
+    if len(ring) == 3 or ring[0].tolist() != ring[-1].tolist():
+        # One whose ends have a NaN Z is open to Shapely (NaN equals nothing),
+        # and again to GeoPolygon, which adds another
+        ring = np.concatenate([ring, ring[:1]])
+    return list(coords_from_array(ring, 'xyz'))
+
+
+def _shape_of(store_type: type, coords: np.ndarray, levels: Sequence[np.ndarray], i: int) -> BaseShape:
+    """Shape i of a ragged array with Z, made of its values as they are, for one a store cannot hold"""
+    if store_type is LineStore:
+        return GeoLineString(_vertices(coords, levels[0], i))
+    if store_type is MultiPointStore:
+        return MultiGeoPoint([GeoPoint(x) for x in _vertices(coords, levels[0], i)])
+    parts = range(int(levels[-1][i]), int(levels[-1][i + 1]))
+    if store_type is MultiLineStore:
+        return MultiGeoLineString([GeoLineString(_vertices(coords, levels[0], k)) for k in parts])
+    if store_type is MultiPolygonStore:
+        return MultiGeoPolygon([
+            _shape_of(PolygonStore, coords, levels[:2], k) for k in parts  # type: ignore[misc]
+        ])
+    outline, *holes = [_ring(coords, levels[0], k) for k in parts]
+    return GeoPolygon(outline, holes=[GeoPolygon(x) for x in holes] or None)
+
+
+def _stored(
+    store_type: Any, coords: np.ndarray, levels: Sequence[np.ndarray], first: int
+) -> LazyStored:
+    """
+    The shapes of a checked ragged array (offsets innermost first) held in a
+    store, but for those with a NaN Z, which it cannot hold exactly: they are
+    made now, and held as they are. first is the caller's number for row 0 of
+    coords, for the error if a longitude or latitude is NaN or infinite.
+    """
+    given, nan_z = coords, None
+    if coords.shape[1] == 3 and len(coords) and np.isnan(coords[:, 2].min()):
+        nan_z = np.isnan(coords[:, 2])
+        # The store is first made of every shape, for what it checks
+        coords = coords.copy()
+        coords[nan_z, 2] = 0
+        coords.flags.writeable = False
+    try:
+        store = store_type.from_arrays(coords, *levels, layout=_layout(coords))
+    except ValueError:
+        # Everything else a store refuses is ruled out before. The value is
+        # looked for only now, so good input is not read twice
+        raise ValueError(_not_finite(coords, first)) from None
+    if nan_z is None:
+        return LazyStored(StoredGeometry((store,)))
+
+    # The shape of each vertex with a NaN Z: the line or ring it is in, then
+    # what that is in, level by level
+    rows = np.flatnonzero(nan_z)
+    for offsets in levels:
+        rows = np.unique(np.searchsorted(offsets, rows, side='right') - 1)
+    objects = ObjectStore([_shape_of(store_type, given, levels, i) for i in rows.tolist()])
+    if len(rows) == len(store):
+        return LazyStored(StoredGeometry((objects,)))
+    which = np.zeros(len(store), dtype=np.int8)
+    which[rows] = 1
+    others = np.flatnonzero(which == 0)
+    positions = np.empty(len(store), dtype=np.intp)
+    positions[rows], positions[others] = np.arange(len(rows)), np.arange(len(others))
+    return LazyStored(StoredGeometry((store.take(others), objects), which, positions))
+
+
 def lines_from_ragged(
     coords: Any, offsets: Any, crs: Optional[str] = None, store_type: Type[LineStore] = LineStore
-) -> Optional[LazyStored]:
+) -> LazyStored:
     """
-    The lines of a ragged array, held in a line store. None for lines with a
-    NaN Z, which a store cannot hold exactly.
+    The lines of a ragged array, held in a line store, and any with a NaN Z,
+    which that cannot hold exactly, as themselves.
 
     The arrays given are not changed, and are copied unless they are
     read-only (float64 and int64), when they are shared.
@@ -235,21 +318,50 @@ def lines_from_ragged(
     if first:
         offsets = offsets - first
 
-    if _has_nan_z(coords):
-        return None
     coords = _held(coords) if wgs84 else _to_wgs84(coords, crs)
+    return _stored(store_type, coords, [_held(offsets)], first)
+
+
+def points_from_ragged(coords: Any, offsets: Any = None, crs: Optional[str] = None) -> Union[LazyPoints, LazyStored]:
+    """
+    The points of a ragged array, held as from_shapely holds points: in a
+    point store (which may have a NaN Z), beside a light table with no
+    columns. The array given is not changed, and always copied.
+
+    Args:
+        coords:
+            An (n, 2) or (n, 3) array of the points
+
+        offsets: (Optional)
+            None, or an empty sequence: points have none
+
+        crs: (Optional)
+            As for lines_from_ragged
+
+    Raises:
+        ValueError: for coordinates that are not such an array, or with a NaN
+            or infinite longitude or latitude, or offsets
+    """
+    wgs84 = is_wgs84(crs)
+    coords = _coordinates(coords)
+    if offsets is not None and len(offsets):
+        raise ValueError("'offsets' should not be provided for geometry type Point")
+    if len(coords) == 0:
+        # As any collection of nothing
+        return LazyStored.from_shapes([])
+    if not wgs84:
+        coords = _to_wgs84(coords, crs)
+    lons, lats, *z = (np.array(x) for x in coords.T)
     try:
-        store = store_type.from_arrays(coords, _held(offsets), _layout(coords))
+        return LazyPoints(lons, lats, properties=LightTable({}, {}, len(lons)), z=z[0] if z else None)
     except ValueError:
-        # Everything else a store refuses is ruled out above. The value is
-        # looked for only now, so good input is not read twice
-        raise ValueError(_not_finite(coords, first)) from None
-    return LazyStored(StoredGeometry((store,)))
+        # As for the other shapes
+        raise ValueError(_not_finite(coords, 0)) from None
 
 
 def polygons_from_ragged(
     coords: Any, offsets: Any, crs: Optional[str] = None, store_type: Any = PolygonStore
-) -> Optional[LazyStored]:
+) -> LazyStored:
     """
     The polygons of a ragged array, held in a polygon store, as
     lines_from_ragged holds lines. Open rings are closed and clockwise ones,
@@ -285,15 +397,14 @@ def polygons_from_ragged(
     innermost, *outer = _nested_offsets(store_type, offsets, len(coords))
     first = int(innermost[0])
     coords, innermost = coords[first:int(innermost[-1])], innermost - first if first else innermost
-    if _has_nan_z(coords):
-        return None
     if not wgs84:
         coords = _to_wgs84(coords, crs)
-    try:
-        store = store_type.from_arrays(coords, innermost, *outer, layout=_layout(coords))
-    except ValueError:
-        # As for lines
-        raise ValueError(_not_finite(coords, first)) from None
+    shapes = _stored(store_type, coords, [innermost, *outer], first)
+    geometry = shapes.geometry
+    store: Any = geometry.stores[0]
+    if len(geometry.stores) > 1 or isinstance(store, ObjectStore):
+        # (Holding a copy of the caller's already)
+        return shapes
     # Copied only now, where it is still the caller's: a store that had to
     # close, reverse or wrap has arrays of its own
     store = store_type(_held(store.coords), *map(_held, store.levels), layout=store.layout)
@@ -302,11 +413,13 @@ def polygons_from_ragged(
 
 def stored_from_ragged(
     geometry_type: Any, coords: Any, offsets: Any, crs: Optional[str] = None
-) -> Optional[LazyStored]:
+) -> Union[LazyPoints, LazyStored]:
     """
-    The shapes of a ragged array held in a store; None for a geometry type
-    that has none, or values it cannot hold exactly
+    The shapes of a ragged array, held as arrays. Raises ValueError for a
+    geometry type that is not one of _GeometryType's.
     """
+    if geometry_type == _GeometryType.POINT:
+        return points_from_ragged(coords, offsets, crs)
     if geometry_type == _GeometryType.LINESTRING:
         return lines_from_ragged(coords, offsets, crs)
     if geometry_type == _GeometryType.POLYGON:
@@ -317,7 +430,7 @@ def stored_from_ragged(
         return polygons_from_ragged(coords, offsets, crs, MultiLineStore)
     if geometry_type == _GeometryType.MULTIPOLYGON:
         return polygons_from_ragged(coords, offsets, crs, MultiPolygonStore)
-    return None
+    raise ValueError(f'Geometry type {getattr(geometry_type, "name", geometry_type)} is not supported')
 
 
 def stored_to_ragged(
@@ -328,8 +441,8 @@ def stored_to_ragged(
     _shapes), read from their stores: only the collection's own, in order.
     Boxes and curved shapes are polygons, and shapes of a type among its
     multi-shapes are multi-shapes too. None where they cannot be read from
-    there: shapes not held in stores, no shapes, one changed in place, or
-    types that no one ragged array holds.
+    there: shapes not held in stores, no shapes, one changed in place or held
+    as itself, or types that no one ragged array holds.
 
     The coordinates are read-only, and cannot be made writable: those of a
     collection holding exactly its store's shapes are the store's own, unless
@@ -348,7 +461,7 @@ def stored_to_ragged(
     """
     if not isinstance(shapes, LazyStored) or len(shapes) == 0 or shapes.changed():
         return None
-    kinds = frozenset(_TYPES[x] for x in shapes.geometry.types())
+    kinds = frozenset(_TYPES.get(x) for x in shapes.geometry.types())
     kind = next(iter(kinds)) if len(kinds) == 1 else _TOGETHER.get(kinds)
     if kind is None:
         return None

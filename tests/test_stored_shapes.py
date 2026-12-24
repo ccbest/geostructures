@@ -16,6 +16,7 @@ from geostructures import (
     GeoRing, Track
 )
 from geostructures._columnar import ShapeColumns, shape_envelope
+from geostructures._object_store import ObjectStore
 from geostructures._stored_shapes import LazyStored, StoredGeometry
 from geostructures.time import TimeInterval, _TimeColumns
 from tests.test_line_store import LAYOUTS, public_lines, random_lines
@@ -56,6 +57,14 @@ def _mixed_layouts(n, seed=0):
 
 def _stored(shapes, cls=FeatureCollection):
     return cls._from_lazy(LazyStored.from_shapes(shapes))
+
+
+def _object(shape):
+    """What a collection gives for shape, which no array is to hold"""
+    held = LazyStored.from_shapes([shape])
+    assert [type(x) for x in held.geometry.stores] == [ObjectStore]
+    assert held.type_names() == [type(shape).__name__]
+    return held[0]
 
 
 def _created(fc):
@@ -132,15 +141,14 @@ def test_from_shapes_reads_lines_held_as_arrays():
     assert all('vertices' not in x.__dict__ for x in lines)
 
 
-@pytest.mark.parametrize('shape, match', [
-    (type('Mine', (GeoLineString,), {})([Coordinate(0, 0), Coordinate(1, 1)]), 'No store holds a Mine'),
-    (GeoLineString([Coordinate(0, 0, 1), Coordinate(1, 1)]), 'every vertex or none'),
-    (GeoLineString([]), 'must have a vertex'),
-    (GeoLineString([Coordinate(0, 0, float('nan')), Coordinate(1, 1, 1)]), 'NaN Z or M'),
-])
-def test_from_shapes_refuses(shape, match):
-    with pytest.raises(ValueError, match=match):
-        LazyStored.from_shapes([shape])
+@pytest.mark.parametrize('shape', [
+    type('Mine', (GeoLineString,), {})([Coordinate(0, 0), Coordinate(1, 1)]),
+    GeoLineString([Coordinate(0, 0, 1), Coordinate(1, 1)]),
+    GeoLineString([]),
+    GeoLineString([Coordinate(0, 0, float('nan')), Coordinate(1, 1, 1)]),
+], ids=['subclass', 'Z on some vertices', 'no vertex', 'NaN Z'])
+def test_from_shapes_holds_as_itself(shape):
+    assert _object(shape) is shape
 
 
 def test_empty():

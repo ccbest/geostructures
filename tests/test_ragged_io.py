@@ -14,8 +14,9 @@ import numpy as np
 import pytest
 
 from geostructures import Coordinate, FeatureCollection, GeoBox, GeoLineString, GeoPoint, Track
-from geostructures._ragged_io import _GeometryType, _held, lines_from_ragged
-from geostructures._shapely_io import LazyShapes
+from geostructures._object_store import ObjectStore
+from geostructures._ragged_io import _GeometryType, _held
+from geostructures._shapely_io import LazyPoints, LazyShapes
 from geostructures._stored_shapes import LazyStored
 from tests.test_line_store import random_lines
 from tests.test_stored_shapes import QUERIES, _created, _lines, _mixed_layouts, _same, _stored
@@ -190,13 +191,146 @@ def test_crs(layout):
     assert _wkb(fc.to_shapely('EPSG:3857')) == _wkb(before.to_shapely('EPSG:3857'))
 
 
-def test_nan_z_is_read_as_before():
-    pytest.importorskip('shapely')
-    coords = np.array([[0., 0., 1.], [1., 1., np.nan], [2., 2., 2.], [3., 3., 3.]])
-    assert lines_from_ragged(coords, (np.array([0, 2, 4]),)) is None
-    fc = FeatureCollection.from_ragged_array(LINESTRING, coords, (np.array([0, 2, 4]),))
-    assert type(fc._shapes) is LazyShapes  # pylint: disable=unidiomatic-typecheck
-    assert np.isnan(fc[0].vertices[1].z) and fc[1].vertices[1].z == 3.
+def _with_nan_z(kind):
+    """
+    A ragged array of the kind whose shapes have no NaN Z, or one on a vertex
+    in the middle, at the ends of a ring, or everywhere, in the outline or a
+    hole; its offsets, and which shapes have one
+    """
+    rng, nan = np.random.default_rng(3), np.nan
+    square = np.array([[0, 0], [9, 0], [9, 9], [0, 9], [0, 0]], dtype=float)
+    heights = [[1, 2, 3, 4, 1], [1, nan, 3, 4, 1], [nan, 2, 3, 4, nan], [nan] * 5, [1, 2, 3, 4, nan]]
+    # Two lines (or rings) to a shape, or part, of which there are 25
+    pairs = [(a, b) for a in range(5) for b in range(5)]
+    rows, lengths = [], []
+    for i, pair in enumerate(pairs):
+        for k, number in enumerate(pair):
+            ring = np.column_stack([square * (1 - k / 2) / 9 + [i, k / 9], heights[number]])
+            # Some clockwise, some left open, some triangles
+            ring = ring[::-1] if rng.random() < .3 else ring
+            ring = ring[:rng.choice([3, 4, 5, 5])]
+            rows.append(ring)
+            lengths.append(len(ring))
+    has = [any(np.isnan(rows[2 * i + k][:, 2]).any() for k in (0, 1)) for i in range(25)]
+    vertices = np.cumsum([0, *lengths])
+    twos, fives = np.arange(0, 51, 2), np.arange(0, 26, 5)
+    if kind in (1, 4):
+        offsets, has = (vertices,), [np.isnan(x[:, 2]).any() for x in rows]
+    elif kind in (3, 5):
+        offsets = vertices, twos
+    else:
+        offsets, has = (vertices, twos, fives), [any(has[i:i + 5]) for i in range(0, 25, 5)]
+    return np.concatenate(rows), offsets, np.array(has)
+
+
+def _values(shape):
+    """What defines a shape, as text, since NaN equals nothing"""
+    parts = getattr(shape, 'geoshapes', ())
+    line = getattr(shape, 'outline', getattr(shape, 'vertices', ()))
+    return repr((
+        type(shape), [_values(x) for x in (*parts, *getattr(shape, 'holes', ()))],
+        [x.to_float() for x in (*line, *([shape.coordinate] if isinstance(shape, GeoPoint) else ()))],
+    ))
+
+
+@pytest.mark.parametrize('kind', [1, 3, 4, 5, 6])
+@pytest.mark.parametrize('crs', [None, 'EPSG:3857'])
+def test_nan_z_is_read_as_before(kind, crs):
+    shapely = pytest.importorskip('shapely')
+    if crs:
+        pytest.importorskip('pyproj')
+    coords, offsets, has_nan = _with_nan_z(kind)
+    given = coords.copy()
+    fc = FeatureCollection.from_ragged_array(kind, coords, offsets, crs)
+    before = FeatureCollection.from_shapely(
+        shapely.from_ragged_array(shapely.GeometryType(kind), coords, offsets), crs=crs
+    )
+    np.testing.assert_array_equal(coords, given)
+    assert type(before._shapes) is LazyShapes  # pylint: disable=unidiomatic-typecheck
+    # Those with one are made at once, and only those
+    assert fc._shapes.created().tolist() == has_nan.tolist()
+    # (Every multipolygon has one)
+    assert has_nan.any() and (kind == 6 or not has_nan.all())
+    assert fc.bounds == before.bounds
+    np.testing.assert_array_equal(fc._columns.envelopes, before._columns.envelopes)
+    assert _wkb(fc.to_shapely()) == _wkb(before.to_shapely())
+    mine, theirs = fc.to_ragged_array(), before.to_ragged_array()
+    assert mine[0] == theirs[0] and all(map(np.array_equal, mine[2], theirs[2]))
+    np.testing.assert_array_equal(mine[1], theirs[1])
+    assert [_values(x) for x in fc] == [_values(x) for x in before]
+    # A later change to the caller's array reaches no shape
+    coords[:] = 0
+    assert [_values(x) for x in fc] == [_values(x) for x in before]
+
+
+@pytest.mark.parametrize('kind', [1, 3, 4, 5, 6])
+def test_nan_z_on_every_shape_and_with_a_bad_longitude(kind):
+    coords, offsets, _ = _with_nan_z(kind)
+    coords[:, 2] = np.nan
+    fc = FeatureCollection.from_ragged_array(kind, coords, offsets)
+    assert [type(x) for x in fc._shapes.geometry.stores] == [ObjectStore]
+    coords[4, 0] = np.inf
+    with pytest.raises(ValueError, match=r'row 4 \(counting from 0\) of the coordinates has longitude inf'):
+        FeatureCollection.from_ragged_array(kind, coords, offsets)
+
+
+@pytest.mark.parametrize('coords', [
+    np.array([[0., 1.], [200., 95.], [-180., -90.]]), np.array([[0., 1., 2.], [3., 4., np.nan]]),
+], ids=['xy', 'NaN Z'])
+@pytest.mark.parametrize('crs', [None, 'EPSG:4326'])
+def test_points(coords, crs):
+    shapely = pytest.importorskip('shapely')
+    if crs:
+        pytest.importorskip('pyproj')
+    given = coords.copy()
+    before = FeatureCollection.from_shapely(shapely.from_ragged_array(shapely.GeometryType.POINT, coords), crs=crs)
+    for offsets in (None, ()):
+        fc = FeatureCollection.from_ragged_array(0, given, offsets, crs)
+        assert type(fc._shapes) is LazyPoints  # pylint: disable=unidiomatic-typecheck
+        given_back, given = given, coords.copy()
+        given_back[:] = 7
+        assert [_values(x) for x in fc] == [_values(x) for x in before]
+        assert fc.bounds == before.bounds
+        assert _wkb(fc.to_shapely()) == _wkb(before.to_shapely())
+        for mine, theirs in zip(fc.to_ragged_array()[1:], before.to_ragged_array()[1:]):
+            np.testing.assert_array_equal(mine, theirs)
+
+
+@pytest.mark.parametrize('coords', [np.empty((0, 2)), np.empty((0, 3))])
+def test_no_points(coords):
+    fc = FeatureCollection.from_ragged_array(0, coords)
+    assert len(fc) == len(fc.copy()) == 0 and list(fc) == []
+
+
+@pytest.mark.parametrize('kind, coords, offsets, match', [
+    (0, np.zeros((2, 2)), (np.array([0, 2]),), "'offsets' should not be provided"),
+    (0, np.zeros((2, 4)), None, 'Coordinates must be'),
+    (0, np.array([[0., 1.], [0., np.nan]]), None, r'row 1 \(counting from 0\) of the coordinates has latitude nan'),
+    (2, np.zeros((4, 2)), (np.array([0, 4]),), 'Geometry type 2 is not supported'),
+    (7, np.zeros((4, 2)), (np.array([0, 4]),), 'Geometry type 7 is not supported'),
+    ('POINT', np.zeros((4, 2)), None, 'Geometry type POINT is not supported'),
+])
+def test_points_and_types_refused(kind, coords, offsets, match):
+    with pytest.raises(ValueError, match=match):
+        FeatureCollection.from_ragged_array(kind, coords, offsets)
+
+
+def test_no_type_needs_shapely():
+    script = '''
+import sys
+sys.modules['shapely'] = None
+import numpy as np
+from geostructures import FeatureCollection
+nan = float('nan')
+ring = np.array([[0., 0., 1.], [1., 0., nan], [1., 1., 3.], [0., 0., 1.]])
+offsets = np.array([0, 4]), np.array([0, 1]), np.array([0, 1])
+for kind, count in ((0, 0), (1, 1), (3, 2), (4, 1), (5, 2), (6, 3)):
+    for z in (nan, 2.):
+        ring[1, 2] = z
+        fc = FeatureCollection.from_ragged_array(kind, ring, offsets[:count])
+        assert fc.bounds == (0., 0., 1., 1.) and len(fc) == len(list(fc)) == (1 if kind else 4)
+'''
+    subprocess.run([sys.executable, '-c', script], check=True)
 
 
 def test_no_lines():
