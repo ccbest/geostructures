@@ -29,8 +29,7 @@ from geostructures._as_frame import as_frame as frame_holder
 from geostructures._crs import WGS84, is_wgs84, project_geometries
 from geostructures._columnar import ShapeColumns, points_in_shape, shape_envelope
 from geostructures._frame_calls import (
-    frame_attribute, frame_column, frame_kind, frame_pipe, holds_frame, key_error,
-    refuse_in_place,
+    frame_attribute, frame_kind, holds_frame, key_error, refuse_in_place,
 )
 from geostructures._frame_in_place import (
     frame_added, frame_clear, frame_delete, frame_extend, frame_insert, frame_pop, frame_set,
@@ -39,6 +38,7 @@ from geostructures._geojson_io import points_to_geojson, read_geojson
 from geostructures._geometry import convex_hull
 from geostructures._geopandas_io import data_to_geopandas, points_from_geopandas, points_from_shapely
 from geostructures._pandas_io import shapes_from_pandas, table_to_pandas
+from geostructures._pipe import frame_column, frame_pipe
 from geostructures._polars_io import collection_to_html, shapes_from_polars, table_to_polars
 from geostructures._ragged_io import stored_from_ragged, stored_to_ragged
 from geostructures._shapely_io import LazyPoints, LazyShapes, as_geometry_array, shapes_to_shapely
@@ -1168,11 +1168,11 @@ class CollectionBase:
         """
         return frame_kind(self, 'lazy')
 
-    def pipe(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    def pipe(self: _COL_TYPE, function: Callable[..., Any], *args: Any, **kwargs: Any) -> _COL_TYPE:
         """
-        Run function on the frame the collection holds, and match the points
-        and times back to the rows it returns. This is how Polars or pandas
-        code runs on a collection's rows:
+        Run function on the frame the collection holds, and read the frame it
+        returns as the new collection. This is how Polars or pandas code runs
+        on a collection's rows:
 
             fc.pipe(lambda d: d.filter(pl.col('speed') > 5).sort('t'))
             fc.pipe(lambda d: d.query('speed > 5').sort_values('t'))
@@ -1180,40 +1180,45 @@ class CollectionBase:
         A collection that holds no frame needs as_frame('polars') or
         as_frame('pandas') first, and raises AttributeError.
 
-        The frame is the held one (a Polars DataFrame or LazyFrame, or a
-        pandas DataFrame) with each row's longitude, latitude and times added
-        under the names the source gave them (a source read with a crs lends
-        'longitude' and 'latitude', in WGS84), and a last column, '__row',
-        each row's position, by which the rows are followed. A data column
-        that has a lent name keeps it, and the lent one is named gs_<name>.
-        The collection and the frame it was read from are never changed.
+        The function is given a frame of the held kind (a Polars DataFrame or
+        LazyFrame, or a pandas DataFrame) with the data columns, then the
+        times, then each point's longitude and latitude, and Z and M where the
+        points have them, under the names the source gave them (WGS84 degrees
+        named 'longitude' and 'latitude' for a source read with a crs). A data
+        column that has one of these names keeps it, and the other is named
+        gs_<name>. Polars has geometry_type too, as to_polars writes it. The
+        collection and the frame it was read from are never changed.
 
-        What function returns decides the result:
+        Every row returned is a spatial observation: its point and its times
+        are what these columns hold, in any order, whatever the function did
+        to them. Every other column is data. So:
 
-        - The collection's rows, filtered, sorted, repeated or with other
-          data columns: a collection of the same class, without the lent
-          columns. A Track whose rows are no longer in time order becomes a
-          FeatureCollection, with a TrackOrderWarning.
-        - A frame without '__row' as it was lent (a summary, a select that
-          leaves it out, pl.all().cast(...)): that frame, with a
-          NotACollectionWarning.
-        - Rows with no point or time (a full join, a shift): refused with a
-          RowsRefusedWarning, and the collection is returned unchanged.
-        - Anything else (a Series, a number): returned as it is.
+        - The rows and values may change freely, and geostructures cannot tell
+          a point the function made from one that was observed. An aggregation
+          that combines the geometry columns independently, such as
+          group_by('vessel').max(), can create artificial observations.
+        - The longitude and latitude, and the times if the collection had any,
+          must still be there: a summary, or a selection of other columns,
+          raises ValueError. Use to_polars() or to_pandas() for those.
+        - Every row needs a finite longitude and latitude, with no latitude
+          past 90 degrees, and no end before its start (ValueError). A
+          longitude past 180 is wrapped, as a reader wraps it. A row may have
+          no time, except in a Track.
+        - Z or M dropped gives points without it.
+        - Anything but a frame of the kind given (None, a Series, a number, a
+          DataFrame for a LazyFrame) raises TypeError.
 
-        A changed point or time raises ValueError: put the new values in a
-        column of another name. Returning None raises TypeError, and so does
-        returning a frame of another kind than the one given that still holds
-        '__row' (a DataFrame for a LazyFrame, say).
+        A Track gives a Track, whose rows are put in order of their start
+        times: a sort inside the function has no effect on that order.
 
-        On a LazyFrame nothing is run: the rows are worked out (the plan run
-        for them alone) the first time something needs them, such as len(), a
-        shape or geostructures' own methods. A changed point or time, or a row
-        without one, then raises ValueError. A lazy Track is worked out at once.
+        On a LazyFrame nothing is run: the points and times are read from the
+        plan, and checked, the first time something needs them, such as len(),
+        a shape or geostructures' own methods. Pipes that follow each other
+        before that are one plan. Missing columns raise at once.
 
         Args:
             function:
-                A function given the frame, which returns the result. For
+                A function given the frame, which returns the changed one. For
                 pandas, also a tuple of a function and the name of the
                 keyword that takes the frame, as pandas' own pipe
 
@@ -1221,7 +1226,7 @@ class CollectionBase:
                 Passed to function after the frame
 
         Returns:
-            A collection, or function's own result, as above
+            A collection of this one's class
         """
         return frame_pipe(self, function, args, kwargs)
 
@@ -1406,7 +1411,9 @@ class CollectionBase:
 
             lazy: (Default False)
                 Return a polars.LazyFrame instead of a polars.DataFrame. For
-                a collection holding a LazyFrame nothing is run. Where the
+                a collection holding a LazyFrame nothing is run (except, on
+                what pipe gave, for the points, where geometry_as,
+                include_properties, return_geometry or crs is set). Where the
                 plan is not the source's own, the stored points are added
                 inside it after a check that its rows are the collection's,
                 in order: a plan that gives its rows back in another order

@@ -370,6 +370,19 @@ class TimeInterval:
 GEOTIME_TYPE = Union[datetime, TimeInterval]
 
 
+def _zone_key(zone: Optional[tzinfo]) -> object:
+    """
+    What two zones share where they are the same zone: the name of one that has
+    one (pytz gives a zone's rows an object for each offset it has had), the
+    offset of a fixed one, else the object itself
+    """
+    name = getattr(zone, 'key', None) or getattr(zone, 'zone', None)
+    if name is not None or zone is None:
+        return name
+    offset = zone.utcoffset(None)
+    return id(zone) if offset is None else offset
+
+
 class _Zones:
     """
     One endpoint's timezone for each row of a time store: held once when every
@@ -616,6 +629,19 @@ class _TimeColumns:
             self._start_zones.concat(other._start_zones, n, k, timed),
             self._end_zones.concat(other._end_zones, n, k, timed),
         )
+
+    def zone(self, end: bool) -> Optional[tzinfo]:
+        """
+        The zone every row with a time has for its start (or end), told apart
+        by what they are and not as objects (see _zone_key); None where they
+        have several, or no row has a time
+        """
+        zones = self._end_zones if end else self._start_zones
+        if zones.codes is None:
+            return zones.zone
+        codes = zones.codes if self._has is None else zones.codes[self._has]
+        used = [zones.zones[i] for i in np.flatnonzero(np.bincount(codes)).tolist()]
+        return used[0] if len({_zone_key(x) for x in used}) == 1 else None
 
     def take(self, idx: np.ndarray) -> _TimeColumns:
         starts = self.starts[idx]

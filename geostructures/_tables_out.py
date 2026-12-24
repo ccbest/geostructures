@@ -84,24 +84,22 @@ class TableColumn(NamedTuple):
 class Table(NamedTuple):
     """
     What a table output holds. source is the collection's _Source where it
-    holds a frame (pipe's state: pending where a lazy chain's rows are
-    not yet known); light the light table holding the data of one built from
+    holds a frame; light the light table holding the data of one built from
     a list of shapes (its table) or held in one; rows the properties of each
     row otherwise. data names
     the data columns in order, missing those the data lacks (written as
     missing values), and columns follow them. role maps each column of
     columns to the role its values fill ('longitude', 'datetime_start', 'z',
-    'geometry_type'...), and n is the number of rows (None while pending).
+    'geometry_type'...), and n is the number of rows.
     """
 
     source: Optional[_Source]
-    pending: bool
     rows: Optional[List[Dict]]
     data: List[str]
     missing: List[str]
     columns: List[TableColumn]
     role: Dict[str, str]
-    n: Optional[int]
+    n: int
     light: Optional[LightTable] = None
     # For a list's table: its columns already converted, by tool (ListTable.converted)
     converted: Optional[Dict[str, Dict[str, Any]]] = None
@@ -169,7 +167,7 @@ def _projected_wkt(texts: List[str], crs: str) -> List[str]:
 
 
 def _gs_name(name: str, taken: set) -> str:
-    """name with 'gs_' in front (and '_1', '_2'... where that is taken too), as pipe lends"""
+    """name with 'gs_' in front (and '_1', '_2'... where that is taken too)"""
     free = 'gs_' + name.strip('_')
     k = 0
     while free in taken:
@@ -252,12 +250,12 @@ def _time_columns(times: _TimeColumns, roles: Dict[str, str]) -> List[Tuple[str,
     start, end = roles.get(_START, _START), roles.get(_END, _END)
     out = [(_START, TableColumn(
         start, 'time', times.starts, has,
-        _zone_name(times._start_zones, _START + _NAIVE in roles),  # pylint: disable=protected-access
+        _zone_name(times.zone(False), _START + _NAIVE in roles),
     ))]
     if end != start:
         out.append((_END, TableColumn(
             end, 'time', times.ends, has,
-            _zone_name(times._end_zones, _END + _NAIVE in roles),  # pylint: disable=protected-access
+            _zone_name(times.zone(True), _END + _NAIVE in roles),
         )))
     return out
 
@@ -367,7 +365,6 @@ def table(  # pylint: disable=too-many-arguments,too-many-locals
     """
     wgs84 = is_wgs84(crs)
     source = _state(fc)
-    pending = source is not None and '_pending' in fc.__dict__
     rows: Optional[List[Dict]] = None
     light: Optional[LightTable] = None
     converted: Optional[Dict[str, Dict[str, Any]]] = None
@@ -380,7 +377,7 @@ def table(  # pylint: disable=too-many-arguments,too-many-locals
         times = source.times
         store = source.geometries
         points = _Points(store.longitudes, store.latitudes, store.z, None, store.m, None)
-        n = None if pending else len(store)
+        n = len(store)
     else:
         shapes = fc._shapes  # pylint: disable=protected-access
         if isinstance(shapes, LazyPoints):
@@ -444,7 +441,7 @@ def table(  # pylint: disable=too-many-arguments,too-many-locals
     data, missing = _chosen(names, include_properties, ours)
     named = _named([column for _, column in columns], data, stacklevel + 1)
     return Table(
-        source, pending, rows, data, missing, named,
+        source, rows, data, missing, named,
         {column.name: role for (role, _), column in zip(columns, named)}, n,
         None if light is None else light.select([x for x in data if x not in missing]),
         converted,
