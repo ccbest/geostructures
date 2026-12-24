@@ -1278,6 +1278,12 @@ def test_the_row_check_inside_the_plan():
     for expected, wrap in wrong:
         with pytest.raises(ValueError, match='different points'):
             _row_checked(batch, '__row', expected, wrap)
+    # The same points, but another row's time
+    timed = pl.DataFrame({'__row': rows, 'x': [1.0, 1.0], 'y': [3.0, 3.0], 't': [5, 6]}).to_struct('b')
+    same = np.array([1.0, 1.0]), np.array([3.0, 3.0])
+    assert _row_checked(timed, '__row', (*same, np.array([6, 5])), False).equals(rows)
+    with pytest.raises(ValueError, match='different points or times'):
+        _row_checked(timed, '__row', (*same, np.array([5, 6])), False)
 
 
 # ---------------------------------------------------------------- every lend is checked (QA follow-up, from step 2)

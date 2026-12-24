@@ -43,6 +43,11 @@ _TIME_KEYS = ('datetime_start', 'datetime_end')
 # never in anything handed to the user
 _GUARD = ('__gs_lon', '__gs_lat')
 
+# And of the other columns read from it into the stores: each role's name
+_GUARD_OTHERS = {
+    'z': '__gs_z', 'm': '__gs_m', 'datetime_start': '__gs_start', 'datetime_end': '__gs_end',
+}
+
 # The one field of the struct '__row' is lent as
 _FIELD = '__row'
 
@@ -593,13 +598,15 @@ class _LazyFrameRows(Sequence[Dict]):  # pylint: disable=too-many-instance-attri
     until a row is asked for; a subset adds its rows to the plan (as a
     gather) rather than collecting.
 
-    The plan also yields the source's longitude and latitude columns (under
-    hidden names from _GUARD, for a plan from_polars made). When it is
-    collected they are read as from_polars read them and compared with the
-    stored points (see match_points): a plan that gives its rows back in
-    another order on a later run (unique, group_by or a join without
-    maintain_order, for instance) would otherwise attach each row's data to
-    another row's point, silently. A plan made from a DataFrame (lazy() on a
+    The plan also yields the source's longitude and latitude columns, and its
+    Z, M and time columns where it has them (under hidden names from _GUARD
+    and _GUARD_OTHERS, for a plan from_polars made). When it is collected they
+    are read as from_polars read them and compared with the stored points (see
+    match_points) and the values first read (others): a plan that gives its
+    rows back in another order on a later run (unique, group_by or a join
+    without maintain_order, for instance) would otherwise attach each row's
+    data to another row's point or time, silently. The coordinates alone would
+    not show it where points repeat (a device that does not move). A plan made from a DataFrame (lazy() on a
     collection holding one) has no such columns and is not checked.
     """
 
@@ -612,17 +619,21 @@ class _LazyFrameRows(Sequence[Dict]):  # pylint: disable=too-many-instance-attri
         lat_field: Optional[str],
         crs: Optional[str],
         given: Optional[Tuple[Any, Dict[str, str]]] = None,
-        source: Optional[Tuple[Any, Tuple[Any, Any]]] = None,
+        source: Optional[Tuple[Any, Tuple[Any, ...]]] = None,
         raw: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+        others: Optional[Dict[str, np.ndarray]] = None,
     ):
         self._plan = plan
+        # The plan's other checked columns (Z, M and times), each with its
+        # values as first read (see _other_values)
+        self._others = others or {}
         # For a source in another crs, its x and y as the check reads them
         # (before projection), so the check in a lazy output compares them
         # with numpy alone (see raw)
         self._raw = raw
         # The plan the data columns are read from (by their own names) and
-        # the expressions giving the checked longitude and latitude on it, for
-        # an output that checks its rows without the hidden names (see source)
+        # the expressions giving the checked columns on it (as guard), for an
+        # output that checks its rows without the hidden names (see source)
         self._source = source
         self._n = n
         self._columns = columns
@@ -667,19 +678,20 @@ class _LazyFrameRows(Sequence[Dict]):  # pylint: disable=too-many-instance-attri
         return _LazyPolarsFrameCalls(self.guard, self.expected)
 
     @property
-    def expected(self) -> Optional[Tuple[bool, Tuple[np.ndarray, np.ndarray]]]:
+    def expected(self) -> Optional[Tuple[bool, Tuple[np.ndarray, ...]]]:
         """
         What the row-order check compares the plan's checked columns with,
-        worked out on this thread: whether they are wrapped first (a WGS84
-        source), and the stored points, or a source's own x and y in another
-        crs. None where the plan is not checked
+        worked out on this thread: whether the coordinates are wrapped first
+        (a WGS84 source), and the values of each column of guard: the stored
+        points, or a source's own x and y in another crs, then the others.
+        None where the plan is not checked
         """
         if not self.guard:
             return None
         wrap = is_wgs84(self.crs)
         pair = self._points if wrap else self._raw
         assert pair is not None
-        return wrap, pair
+        return wrap, (*pair, *self._others.values())
 
     @property
     def given(self) -> Optional[Tuple[Any, Dict[str, str]]]:
@@ -692,11 +704,16 @@ class _LazyFrameRows(Sequence[Dict]):  # pylint: disable=too-many-instance-attri
         return self._given
 
     @property
-    def source(self) -> Tuple[Any, Optional[Tuple[Any, Any]]]:
+    def others(self) -> Dict[str, np.ndarray]:
+        """The plan's checked columns after the coordinates, each with its values as first read"""
+        return self._others
+
+    @property
+    def source(self) -> Tuple[Any, Optional[Tuple[Any, ...]]]:
         """
         A plan holding the data columns, by their names, and the expressions
-        on it giving the source's longitude and latitude as the row-order
-        check reads them (None where the plan is not checked)
+        on it giving the source's columns of guard as the row-order check
+        reads them (None where the plan is not checked)
         """
         if self._source is not None:
             return self._source
@@ -706,13 +723,13 @@ class _LazyFrameRows(Sequence[Dict]):  # pylint: disable=too-many-instance-attri
 
         import polars as pl  # pylint: disable=import-outside-toplevel
 
-        return self._plan, (pl.col(guard[0]), pl.col(guard[1]))
+        return self._plan, tuple(pl.col(x) for x in guard)
 
     @property
     def guard(self) -> Tuple[str, ...]:
         """The plan's columns the row-order check reads (none if it is not checked)"""
         lon_field, lat_field, _ = self._read
-        return () if lon_field is None or lat_field is None else (lon_field, lat_field)
+        return () if lon_field is None or lat_field is None else (lon_field, lat_field, *self._others)
 
     @property
     def plan(self) -> Any:
@@ -722,13 +739,14 @@ class _LazyFrameRows(Sequence[Dict]):  # pylint: disable=too-many-instance-attri
     def collect(self) -> Any:
         """
         The data as a polars.DataFrame, collected the first time it's asked
-        for. Raises ValueError if the plan's points are not the stored ones.
+        for. Raises ValueError if the plan's points or times are not the
+        stored ones.
         """
         if self._collected is None:
             frame = _collect(self._plan)
             stored = self._points
             if stored is not None:
-                check_guard(frame, self.guard, self.crs, *stored)
+                check_guard(frame, self.guard, self.crs, *stored, self._others)
             self._collected = frame.select(self._columns)
         return self._collected
 
@@ -752,7 +770,8 @@ class _LazyFrameRows(Sequence[Dict]):  # pylint: disable=too-many-instance-attri
         # which a later run need not keep, so its output is checked (no given)
         raw = None if self._raw is None else (self._raw[0][idx], self._raw[1][idx])
         return _LazyFrameRows(
-            self._plan.select(rows), len(idx), self._columns, *self._read, source=source, raw=raw
+            self._plan.select(rows), len(idx), self._columns, *self._read, source=source, raw=raw,
+            others={x: values[idx] for x, values in self._others.items()},
         )
 
 
@@ -771,13 +790,17 @@ class _PendingRows:  # pylint: disable=too-few-public-methods
         columns: List[str],
         guard: Tuple[str, ...],
         crs: Optional[str],
+        others: Dict[str, np.ndarray],
     ):
         self.plan = plan
         self.row = row
         self.columns = columns
         self.guard = guard
         self.crs = crs
-        # The checked columns as resolve read them, before projection (see
+        # The other checked columns' values (see _LazyFrameRows.others), of the
+        # points the chain started from: '__row' says which is each row's
+        self.others = others
+        # The checked coordinates as resolve read them, before projection (see
         # _LazyFrameRows.raw)
         self.raw: Optional[Tuple[np.ndarray, np.ndarray]] = None
 
@@ -827,7 +850,7 @@ class _LazyPolarsFrameCalls:
     def __init__(
         self,
         guard: Tuple[str, ...],
-        expected: Optional[Tuple[bool, Tuple[np.ndarray, np.ndarray]]] = None,
+        expected: Optional[Tuple[bool, Tuple[np.ndarray, ...]]] = None,
     ):
         # The row-order check's columns the plan keeps, under hidden names
         # (see check_guard)
@@ -866,10 +889,14 @@ class _LazyPolarsFrameCalls:
 
     @staticmethod
     def check_guard(
-        rows: Any, frame: Any, lons: np.ndarray, lats: np.ndarray
+        rows: Any, frame: Any, lons: np.ndarray, lats: np.ndarray, idx: Optional[np.ndarray]
     ) -> None:
-        """Raise ValueError unless frame's checked columns are the points lons, lats"""
-        check_guard(frame, rows.guard, rows.crs, lons, lats)
+        """
+        Raise ValueError unless frame's checked columns are the points lons,
+        lats, and the other values at idx (None for all, in order)
+        """
+        others = rows.others if idx is None else {x: y[idx] for x, y in rows.others.items()}
+        check_guard(frame, rows.guard, rows.crs, lons, lats, others)
 
     @staticmethod
     def collected(plan: Any, kwargs: Dict[str, Any]) -> Any:
@@ -1052,7 +1079,8 @@ class _LazyPolarsFrameCalls:
         guard = rows.guard if all(x in names for x in rows.guard) else ()
         hidden = {row, *drop, *self.hidden}
         return _PendingRows(
-            result.drop(drop), row, [x for x in names if x not in hidden], guard, rows.crs
+            result.drop(drop), row, [x for x in names if x not in hidden], guard, rows.crs,
+            rows.others if guard else {},
         )
 
     def row_places(self, frame: Any, lent: Any, row: str) -> List[int]:
@@ -1078,16 +1106,21 @@ class _LazyPolarsFrameCalls:
 
         frame = _collect(rows.plan.select(rows.row, *rows.guard))
         if rows.guard and rows.crs is not None:
-            x, y = (_coordinates(pl, frame.get_column(x))[0] for x in rows.guard)
+            x, y = (_coordinates(pl, frame.get_column(x))[0] for x in rows.guard[:2])
             rows.raw = x, y
         return frame
 
     @staticmethod
-    def resolved(rows: _PendingRows, n: int) -> _LazyFrameRows:
-        """The data of the collection rows becomes once it has n known rows"""
-        lon_field, lat_field = rows.guard or (None, None)
+    def resolved(rows: _PendingRows, n: int, idx: Optional[np.ndarray]) -> _LazyFrameRows:
+        """
+        The data of the collection rows becomes once it has n known rows, at
+        idx in the points the chain started from (None for all, in order)
+        """
+        lon_field, lat_field = rows.guard[:2] or (None, None)
+        others = rows.others if idx is None else {x: y[idx] for x, y in rows.others.items()}
         return _LazyFrameRows(
-            rows.plan.drop(rows.row), n, rows.columns, lon_field, lat_field, rows.crs, raw=rows.raw
+            rows.plan.drop(rows.row), n, rows.columns, lon_field, lat_field, rows.crs, raw=rows.raw,
+            others=others,
         )
 
     @staticmethod
@@ -1100,14 +1133,18 @@ class _LazyPolarsFrameCalls:
         return name == 'serialize' or (name == 'explain' and kwargs.get('optimized') is False)
 
 
-def check_guard(
-    frame: Any, guard: Tuple[str, ...], crs: Optional[str], lons: np.ndarray, lats: np.ndarray
+def check_guard(  # pylint: disable=too-many-arguments
+    frame: Any, guard: Tuple[str, ...], crs: Optional[str], lons: np.ndarray, lats: np.ndarray,
+    others: Dict[str, np.ndarray],
 ) -> None:
     """
     Raise ValueError unless frame's columns guard (the source's own longitude
-    and latitude, in crs), read as from_polars read them, are lons and lats
+    and latitude, in crs, then the others), read as from_polars read them,
+    are lons and lats and the values others gives each
     """
     if guard:
+        if not all(_same_values(_other_values(frame.get_column(x)), y) for x, y in others.items()):
+            raise _order_error()
         check_points(frame.get_column(guard[0]), frame.get_column(guard[1]), crs, lons, lats)
 
 
@@ -1135,13 +1172,28 @@ def check_points(
 def _order_error() -> ValueError:
     """The error for a plan whose rows are not the stored points, in order"""
     return ValueError(
-        'The LazyFrame gave back different points, or the same points in '
+        'The LazyFrame gave back different points or times, or the same ones in '
         'another order, from when the collection was read, so its rows '
         'can no longer be matched to the points. A plan can return rows '
         'in a different order on each run (unique, group_by or a join '
         'without maintain_order, for instance) or its source may have '
         'changed. Collect the frame, or keep its order, before reading it.'
     )
+
+
+def _other_values(column: Any) -> np.ndarray:
+    """
+    A checked column other than the coordinates (a float64 Z or M, or a time's
+    microseconds) as an array, a missing value as one no row's own can be
+    """
+    if column.null_count():
+        column = column.fill_null(np.nan if column.dtype.is_float() else np.iinfo(np.int64).min)
+    return column.to_numpy()
+
+
+def _same_values(values: np.ndarray, expected: np.ndarray) -> bool:
+    """Whether two columns' values (see _other_values) are the same, NaN equal to NaN"""
+    return np.array_equal(values, expected, equal_nan=values.dtype.kind == 'f')
 
 
 def _same_points(lons: np.ndarray, lats: np.ndarray, *stored: np.ndarray) -> bool:
@@ -1461,10 +1513,23 @@ def shapes_from_polars(
             guards = [parts.field(x).cast(pl.Float64, strict=False) for x in ('a', 'b')]
         else:
             guards = [pl.col(lon_field), pl.col(lat_field)]
-        plan = original.select(*data_columns, guards[0].alias(guard_lon), guards[1].alias(guard_lat))
+        # And the other columns the stores were read from, with their values
+        checked = _guard_others(pl, stores, dict(extra), time_start_field, time_end_field)
+        if wkt and (z_m['z'] is not None or z_m['m'] is not None):
+            # A WKT point's third and fourth numbers (Z or M, by its tag)
+            checked.update(
+                (role, parts.field(x).cast(pl.Float64, strict=False)) for role, x in (('z', 'c'), ('m', 'd'))
+            )
+        names_of = {role: _free(_GUARD_OTHERS[role], data_columns) for role in checked}
+        others = stores.select(expr.alias(names_of[role]) for role, expr in checked.items())
+        guards.extend(checked.values())
+        plan = original.select(*data_columns, *[
+            x.alias(name) for x, name in zip(guards, (guard_lon, guard_lat, *names_of.values()))
+        ])
         rows = _LazyFrameRows(
             plan, n, data_columns, guard_lon, guard_lat, crs,
-            source=(original, (guards[0], guards[1])), raw=raw,
+            source=(original, tuple(guards)), raw=raw,
+            others={x: _other_values(others.get_column(x)) for x in others.columns},
         )
     else:
         rows = _FrameRows(df.drop(store_fields), n)
@@ -1487,6 +1552,21 @@ def shapes_from_polars(
             role: column for role, column in roles.items() if held.get(column) is not None
         })
     return points
+
+
+def _guard_others(pl: Any, frame: Any, extra: Dict[str, str], start: str, end: str) -> Dict[str, Any]:
+    """
+    The expressions the row-order check reads frame's columns other than the
+    coordinates with, by role: Z and M (extra's columns) as float64, and the
+    time columns as microseconds (one column for both endpoints once). A time
+    column whose dtype is not pl.Datetime is not checked: one of strings or
+    dates gives no times, but one held as pl.Object is still read as times
+    """
+    checked = {role: pl.col(name).cast(pl.Float64) for role, name in extra.items()}
+    for role, name in {'datetime_start': start, 'datetime_end': end}.items():
+        if isinstance(frame.schema.get(name), pl.Datetime) and not (role == 'datetime_end' and start == end):
+            checked[role] = pl.col(name).dt.cast_time_unit('us').to_physical()
+    return checked
 
 
 def frame_has(name: str) -> bool:
@@ -1825,20 +1905,23 @@ def _plan_columns(pl: Any, table: Table, given: Optional[Dict[str, str]] = None)
 
 
 def _checked(  # pylint: disable=unused-argument
-    parts: List[Any], expected: Tuple[np.ndarray, np.ndarray], wrap: bool, stored: Any,
+    parts: List[Any], expected: Tuple[np.ndarray, ...], wrap: bool, stored: Any,
     return_dtype: Any = None,
 ) -> Any:
     """
-    stored (the stores, as one struct Series), once the plan's longitude and
-    latitude parts are checked to be expected: the stored points, after
-    wrapping the parts as from_polars does (wrap), or a source's own x and y
-    in another crs, as they are. Polars runs this on its own threads, so it
+    stored (the stores, as one struct Series), once the plan's checked columns
+    parts are checked to be expected: the stored points, after wrapping the
+    parts as from_polars does (wrap), or a source's own x and y in another
+    crs, as they are, then the others (Z, M and times). Polars runs this on its own threads, so it
     uses numpy alone (no pyproj); return_dtype is the keyword Polars passes
     """
     import polars as pl  # pylint: disable=import-outside-toplevel
 
-    x, y = (_coordinates(pl, part)[0] for part in parts)
-    if not (len(x) == len(expected[0]) and _matching(x, y, *expected, wrap)):
+    x, y = (_coordinates(pl, part)[0] for part in parts[:2])
+    if not (
+        len(x) == len(expected[0]) and _matching(x, y, expected[0], expected[1], wrap)
+        and all(_same_values(_other_values(part), y) for part, y in zip(parts[2:], expected[2:]))
+    ):
         raise _order_error()
     return stored
 
@@ -1862,15 +1945,15 @@ def _matching(x: np.ndarray, y: np.ndarray, ex: np.ndarray, ey: np.ndarray, wrap
 
 
 def _row_checked(  # pylint: disable=unused-argument
-    batch: Any, row: str, expected: Tuple[np.ndarray, np.ndarray], wrap: bool,
+    batch: Any, row: str, expected: Tuple[np.ndarray, ...], wrap: bool,
     return_dtype: Any = None,
 ) -> Any:
     """
     A batch's '__row' (of a struct of '__row' and the plan's checked
-    longitude and latitude), once each row's coordinates are checked to be
-    expected's at its '__row': the stored points, after wrapping as
-    from_polars does (wrap), or a source's own x and y in another crs, as
-    they are. Elementwise, and numpy alone (Polars runs it on its own
+    columns), once each row's coordinates are checked to be expected's at its
+    '__row': the stored points, after wrapping as from_polars does (wrap), or
+    a source's own x and y in another crs, as they are, then the others (Z, M
+    and times). Elementwise, and numpy alone (Polars runs it on its own
     threads; see _checked)
     """
     import polars as pl  # pylint: disable=import-outside-toplevel
@@ -1883,6 +1966,9 @@ def _row_checked(  # pylint: disable=unused-argument
         raise _order_error()
     if not _matching(x, y, expected[0][idx], expected[1][idx], wrap):
         raise _order_error()
+    for i, values in enumerate(expected[2:], 3):
+        if not _same_values(_other_values(parts.to_series(i)), values[idx]):
+            raise _order_error()
     return rows
 
 
@@ -1915,7 +2001,7 @@ def _lent_checked(  # pylint: disable=unused-argument
 
 
 def _row_check(
-    pl: Any, row: str, guard: Tuple[str, ...], expected: Tuple[bool, Tuple[np.ndarray, np.ndarray]]
+    pl: Any, row: str, guard: Tuple[str, ...], expected: Tuple[bool, Tuple[np.ndarray, ...]]
 ) -> Any:
     """
     '__row', checked against the plan's checked columns guard inside the

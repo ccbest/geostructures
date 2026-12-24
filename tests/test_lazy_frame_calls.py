@@ -84,7 +84,7 @@ def _matched(col, source=None):
 def _hidden(frame):
     """Nothing geostructures adds to a plan is in frame"""
     names = frame.collect_schema().names() if isinstance(frame, pl.LazyFrame) else frame.columns
-    assert not {'__row', '__gs_lon', '__gs_lat'} & set(names)
+    assert not {'__row', '__gs_lon', '__gs_lat', '__gs_start', '__gs_end'} & set(names)
 
 
 def _pending(col):
@@ -304,7 +304,7 @@ def test_hidden_names_the_source_has(strict):
     """F6: a source column named like a hidden one is the user's data, and the plan works"""
     frame = _frame().with_columns(__gs_lon=pl.lit(1.0), __gs_lon_1=pl.lit(2.0), __gs_lat=pl.lit(3.0))
     col = _read(frame.lazy())
-    assert col._shapes._source.properties.guard == ('__gs_lon_2', '__gs_lat_1')
+    assert col._shapes._source.properties.guard == ('__gs_lon_2', '__gs_lat_1', '__gs_start')
     out = col.filter(pl.col('speed') > 10).sort('speed')
     assert len(out) == int((frame['speed'] > 10).sum())
     _matched(out)
@@ -423,7 +423,7 @@ def test_select_keeps_the_rows(lazy, strict):
     _matched(lazy.select(pl.all()))
     _matched(lazy.select_seq('id', 'name'))
     # The row-order check's columns are kept too
-    assert out._shapes._source.properties.guard == ('__gs_lon', '__gs_lat')
+    assert out._shapes._source.properties.guard == ('__gs_lon', '__gs_lat', '__gs_start')
 
 
 def test_unique_ignores_the_row_numbers(strict):
