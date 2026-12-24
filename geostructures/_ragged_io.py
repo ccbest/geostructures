@@ -7,7 +7,7 @@ to_ragged_array). Points go through Shapely.
 __all__ = ['lines_from_ragged', 'polygons_from_ragged', 'stored_from_ragged', 'stored_to_ragged']
 
 from enum import IntEnum
-from typing import Any, Dict, List, Optional, Tuple, Type
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Type
 
 import numpy as np
 
@@ -15,7 +15,7 @@ from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._line_store import LineStore
 from geostructures._multi_stores import MultiLineStore, MultiPointStore, MultiPolygonStore
 from geostructures._parameter_stores import BoxStore, CircleStore, EllipseStore, RingStore
-from geostructures._point_store import _read_only
+from geostructures._point_store import PointStore, _read_only
 from geostructures._polygon_store import PolygonStore
 from geostructures._stored_shapes import LazyStored, StoredGeometry
 from geostructures.utils.conditional_imports import import_optional
@@ -27,6 +27,7 @@ class _GeometryType(IntEnum):
     installed; each equals shapely.GeometryType's
     """
 
+    POINT = 0
     LINESTRING = 1
     POLYGON = 3
     MULTIPOINT = 4
@@ -36,6 +37,7 @@ class _GeometryType(IntEnum):
 
 # What each store's shapes are as ragged arrays
 _TYPES: Dict[type, _GeometryType] = {
+    PointStore: _GeometryType.POINT,
     LineStore: _GeometryType.LINESTRING,
     PolygonStore: _GeometryType.POLYGON,
     MultiPointStore: _GeometryType.MULTIPOINT,
@@ -45,6 +47,15 @@ _TYPES: Dict[type, _GeometryType] = {
     CircleStore: _GeometryType.POLYGON,
     EllipseStore: _GeometryType.POLYGON,
     RingStore: _GeometryType.POLYGON,
+}
+
+# The type that shapes of a type and its multi-shapes are together
+_TOGETHER: Dict[FrozenSet[_GeometryType], _GeometryType] = {
+    frozenset(pair): pair[1] for pair in (
+        (_GeometryType.POINT, _GeometryType.MULTIPOINT),
+        (_GeometryType.LINESTRING, _GeometryType.MULTILINESTRING),
+        (_GeometryType.POLYGON, _GeometryType.MULTIPOLYGON),
+    )
 }
 
 # What each array of offsets marks in a store of more than one, outermost
@@ -313,14 +324,16 @@ def stored_to_ragged(
     shapes: Any, include_z: Optional[bool] = None, crs: Optional[str] = None
 ) -> Optional[Tuple[Any, np.ndarray, Tuple[np.ndarray, ...]]]:
     """
-    What shapely.to_ragged_array gives for the lines, polygons, multi-shapes,
-    boxes or circles of a collection (its _shapes), read from their stores: only the
-    collection's own, in order. None where they cannot be read from there:
-    shapes not held in stores, no shapes, or one changed in place.
+    What shapely.to_ragged_array gives for the shapes of a collection (its
+    _shapes), read from their stores: only the collection's own, in order.
+    Boxes and curved shapes are polygons, and shapes of a type among its
+    multi-shapes are multi-shapes too. None where they cannot be read from
+    there: shapes not held in stores, no shapes, one changed in place, or
+    types that no one ragged array holds.
 
     The coordinates are read-only, and cannot be made writable: those of a
     collection holding exactly its store's shapes are the store's own, unless
-    they are (multi)polygons with holes, or drawn (boxes and circles).
+    they are (multi)polygons with holes, or drawn (boxes and curved shapes).
 
     Args:
         shapes:
@@ -335,6 +348,10 @@ def stored_to_ragged(
     """
     if not isinstance(shapes, LazyStored) or len(shapes) == 0 or shapes.changed():
         return None
+    kinds = frozenset(_TYPES[x] for x in shapes.geometry.types())
+    kind = next(iter(kinds)) if len(kinds) == 1 else _TOGETHER.get(kinds)
+    if kind is None:
+        return None
     wgs84 = is_wgs84(crs)
     coords, offsets = shapes.geometry.ragged(include_z)
     if not wgs84:
@@ -347,7 +364,7 @@ def stored_to_ragged(
     # The type shapely.to_ragged_array gives each of its offsets
     limit = np.iinfo(np.int32).max
     return (
-        _geometry_type(_TYPES[type(shapes.geometry.stores[0])]),
+        _geometry_type(kind),
         _read_only(_held(coords)),
         tuple(x.astype(np.int64 if x[-1] > limit else np.int32) for x in offsets),
     )

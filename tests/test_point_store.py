@@ -4,6 +4,7 @@ and M arrays matched by position, and the collections holding one, whose
 points carry Z and M wherever they are built or taken.
 """
 # pylint: disable=protected-access
+import pickle
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -341,3 +342,46 @@ def test_track_z_and_m():
     track = _held(Track.from_polars(_frame()))
     _check_ids(track, list(range(N)))
     _check_ids(track[T0 + timedelta(hours=1):T0 + timedelta(hours=3)], [1, 2])
+
+
+# ----------------------------------- a point store beside other stores (phase 4.5a)
+
+@pytest.mark.parametrize('layout', ['xy', 'xyz', 'xym', 'xyzm'])
+def test_from_arrays(layout):
+    rng = np.random.default_rng(0)
+    rows = np.column_stack([rng.uniform(-500, 500, 50), rng.uniform(-200, 200, 50), *rng.random((2, 50))])
+    rows = rows[:, [0, 1, *(['x', 'y', 'z', 'm'].index(x) for x in layout[2:])]]
+    given, names = rows.copy(), ['longitude', 'latitude', *layout[2:]]
+    store = PointStore.from_arrays(rows, layout)
+    points = [GeoPoint(Coordinate(**dict(zip(names, row)))) for row in rows.tolist()]
+    assert store.layout == layout and store.shape_type is GeoPoint
+    assert [store.shape(i) for i in range(50)] == points
+    assert [repr(store.shape(i)) for i in range(50)] == [repr(x) for x in points]
+    some = np.array([7, 7, -1])
+    for work_out in (store.bounds, store.envelopes):
+        np.testing.assert_array_equal(work_out(), [x.bounds for x in points])
+        np.testing.assert_array_equal(work_out(some), [points[i].bounds for i in some])
+    # The array given is left as it was, and nothing of it kept
+    np.testing.assert_array_equal(rows, given)
+    assert rows.flags.writeable and not np.shares_memory(store.longitudes, rows)
+
+    shapely = pytest.importorskip('shapely')
+    assert shapely.to_wkb(store.geometries()).tolist() == [shapely.to_wkb(x.to_shapely()) for x in points]
+    kind, coords, offsets = shapely.to_ragged_array([x.to_shapely() for x in points])
+    assert kind == 0 and store.ragged()[1] == tuple(offsets) == ()
+    np.testing.assert_array_equal(store.ragged()[0], coords)
+
+
+def test_from_arrays_refuses():
+    for row, layout in (((np.nan, 1.), 'xy'), ((1., np.inf), 'xy'), ((1., 1., np.nan), 'xyz')):
+        with pytest.raises(ValueError, match='Vertex arrays must have'):
+            PointStore.from_arrays([row], layout)
+    assert len(PointStore.from_arrays(np.empty((0, 3)), 'xym')) == 0
+
+
+def test_taken_and_unpickled_stores_are_read_only():
+    for store in (_store().take(np.array([1, 2])), pickle.loads(pickle.dumps(_store(m=False)))):
+        for array in (store.longitudes, store.latitudes, store.z, store.m):
+            assert array is None or not array.flags.writeable
+            assert array is None or array.base is None or not array.base.flags.writeable
+    assert pickle.loads(pickle.dumps(_store())).coordinate(3) == _store().coordinate(3)

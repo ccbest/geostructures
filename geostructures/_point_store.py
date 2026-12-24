@@ -5,11 +5,16 @@ value per point in each, matched by position.
 
 __all__ = ['PointStore']
 
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple, Type
 
 import numpy as np
 
+from geostructures._base import BaseShape
+from geostructures._vertex_storage import checked_array, layout_of
 from geostructures.coordinates import Coordinate
+from geostructures.structures import GeoPoint
+from geostructures.time import GEOTIME_TYPE
+from geostructures.utils.conditional_imports import import_optional
 
 
 def _read_only(array: np.ndarray) -> np.ndarray:
@@ -27,7 +32,13 @@ class PointStore:
     of a source column stays one; a store without Z or M holds nothing for them.
 
     The arrays are expected to be already checked and stored as Coordinate
-    stores them (see stored_coordinates in _shapely_io).
+    stores them (see stored_coordinates in _shapely_io); from_arrays makes a
+    store from an array that may not be.
+
+    A collection of points alone (LazyPoints) reads the arrays. In one that
+    also holds other shapes this is one more of its stores (see
+    _stored_shapes), and answers what each of those does: bounds, envelopes,
+    geometries, ragged and shape.
 
     Args:
         longitudes:
@@ -44,6 +55,9 @@ class PointStore:
     """
 
     __slots__ = ('_lons', '_lats', '_z', '_m')
+
+    # The class of the shapes held
+    shape_type: Type[BaseShape] = GeoPoint
 
     def __init__(
         self,
@@ -63,6 +77,13 @@ class PointStore:
     def __len__(self) -> int:
         return len(self._lons)
 
+    def __setstate__(self, state: Tuple[None, Dict[str, Optional[np.ndarray]]]) -> None:
+        # Read-only once more (numpy does not pickle that)
+        for name, array in state[1].items():
+            if array is not None:
+                array.flags.writeable = False
+            setattr(self, name, array)
+
     @property
     def has_m(self) -> bool:
         """Whether the points have M values"""
@@ -79,6 +100,11 @@ class PointStore:
         return self._lats
 
     @property
+    def layout(self) -> str:
+        """The values of each point: 'xy', 'xyz', 'xym' or 'xyzm'"""
+        return layout_of(self.has_z, self.has_m)
+
+    @property
     def longitudes(self) -> np.ndarray:
         """The longitude of each point (read-only)"""
         return self._lons
@@ -92,6 +118,16 @@ class PointStore:
     def z(self) -> Optional[np.ndarray]:
         """The Z value of each point (read-only), or None where the points have none"""
         return self._z
+
+    def bounds(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
+        """
+        The bounds of each point, or of the points at positions, as an (n, 4)
+        array equal to each GeoPoint.bounds: its own longitude and latitude
+        """
+        lons, lats = self._lons, self._lats
+        if positions is not None:
+            lons, lats = lons[positions], lats[positions]
+        return np.column_stack([lons, lats, lons, lats])
 
     def concat(self, other: 'PointStore') -> 'PointStore':
         """
@@ -117,12 +153,57 @@ class PointStore:
             None if m is None else float(m[i]),
         )
 
+    def envelopes(self, positions: Optional[np.ndarray] = None) -> np.ndarray:
+        """
+        The envelope of each point, or of the points at positions, equal to
+        each one's shape_envelope(point, pad=False): its bounds
+        """
+        return self.bounds(positions)
+
+    @classmethod
+    def from_arrays(cls, coords: Any, layout: str = 'xy') -> 'PointStore':
+        """
+        A store of the points in an (n, d) array that has not been checked,
+        one row each, copied. Longitudes and latitudes out of range are
+        wrapped as Coordinate wraps them.
+
+        Args:
+            coords:
+                Every point's values, the columns in the layout's order
+
+            layout:
+                'xy', 'xyz', 'xym' or 'xyzm'
+
+        Raises:
+            ValueError: for a longitude or latitude that is not finite, or a
+                NaN Z or M, which the point could not be held exactly with
+        """
+        # (A view, since checked_array marks the array it is given read-only)
+        held = np.asarray(coords, dtype=np.float64).view()
+        columns = (checked_array(held, layout) if len(held) else held).T.copy()
+        columns.flags.writeable = False
+        return cls(*columns[:2], **dict(zip(layout[2:], columns[2:])))
+
+    def geometries(self) -> np.ndarray:
+        """Every point as a Shapely Point, each its GeoPoint.to_shapely() (which has no M)"""
+        shapely = import_optional('shapely')
+        return shapely.points(self._lons, self._lats, self._z)
+
+    def ragged(self) -> Tuple[np.ndarray, Tuple[np.ndarray, ...]]:
+        """The points' positions (never M), as ragged arrays have them: with no offsets"""
+        return np.column_stack([x for x in (self._lons, self._lats, self._z) if x is not None]), ()
+
+    def shape(
+        self, i: int, dt: Optional[GEOTIME_TYPE] = None, properties: Optional[Dict] = None
+    ) -> GeoPoint:
+        """Point i as a GeoPoint"""
+        return GeoPoint(self.coordinate(i), dt=dt, properties=properties)
+
     def take(self, idx: np.ndarray) -> 'PointStore':
         """The points idx selects (positions, which may repeat or be negative), from every array"""
-        z, m = self._z, self._m
-        return PointStore(
-            self._lons[idx],
-            self._lats[idx],
-            None if z is None else z[idx],
-            None if m is None else m[idx],
-        )
+        taken = [None if x is None else x[idx] for x in (self._lons, self._lats, self._z, self._m)]
+        for array in taken:
+            if array is not None:
+                # Not only the store's views of them, so no view can be made writable
+                array.flags.writeable = False
+        return PointStore(*taken)  # type: ignore[arg-type]

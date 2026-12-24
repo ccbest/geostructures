@@ -116,7 +116,6 @@ SMALL = [Coordinate(1, 1), Coordinate(2, 1), Coordinate(2, 2), Coordinate(1, 1)]
 
 
 @pytest.mark.parametrize('shapes, match', [
-    ([GeoPolygon(SQUARE), GeoLineString(SMALL)], 'both lines and polygons'),
     ([GeoPolygon(SQUARE, holes=[GeoCircle(Coordinate(4, 4), 50)])], 'not a GeoPolygon'),
     ([GeoPolygon(SQUARE, holes=[GeoPolygon(SMALL, dt=T0)])], 'a time or properties'),
     ([GeoPolygon(SQUARE, holes=[GeoPolygon(SMALL, properties={'a': 1})])], 'a time or properties'),

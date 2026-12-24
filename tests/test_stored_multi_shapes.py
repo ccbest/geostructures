@@ -123,7 +123,6 @@ CIRCLE = GeoCircle(Coordinate(4, 4), 50)
     ([MultiGeoPoint([GeoPoint(Coordinate(0, 0), properties={'a': 1})])], 'a time or properties'),
     ([MultiGeoLineString([LINE, ZLINE])], 'on every part or none'),
     ([MultiGeoLineString([])], 'must have a part'),
-    ([MultiGeoLineString([LINE]), LINE], 'both lines and multilinestrings'),
 ])
 def test_from_shapes_refuses(shapes, match):
     with pytest.raises(ValueError, match=match):
