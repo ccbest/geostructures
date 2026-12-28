@@ -5,7 +5,7 @@ value per point in each, matched by position.
 
 __all__ = ['PointStore']
 
-from typing import Any, Dict, Optional, Tuple, Type
+from typing import Any, Dict, Optional, Tuple, Type, Union
 
 import numpy as np
 
@@ -22,6 +22,13 @@ def _read_only(array: np.ndarray) -> np.ndarray:
     view = array.view()
     view.flags.writeable = False
     return view
+
+
+def _joined(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """Two arrays as one, read-only: not only a store's view of it, so no view can be made writable"""
+    out = np.concatenate([first, second])
+    out.flags.writeable = False
+    return out
 
 
 class PointStore:
@@ -137,10 +144,10 @@ class PointStore:
         if (self.has_z, self.has_m) != (other.has_z, other.has_m):
             raise ValueError('Only point stores with the same Z and M can be joined')
         return PointStore(
-            np.concatenate([self._lons, other._lons]),
-            np.concatenate([self._lats, other._lats]),
-            None if self._z is None else np.concatenate([self._z, other._z]),  # type: ignore[list-item]
-            None if self._m is None else np.concatenate([self._m, other._m]),  # type: ignore[list-item]
+            _joined(self._lons, other._lons),
+            _joined(self._lats, other._lats),
+            None if self._z is None else _joined(self._z, other._z),  # type: ignore[arg-type]
+            None if self._m is None else _joined(self._m, other._m),  # type: ignore[arg-type]
         )
 
     def coordinate(self, i: int) -> Coordinate:
@@ -199,8 +206,11 @@ class PointStore:
         """Point i as a GeoPoint"""
         return GeoPoint(self.coordinate(i), dt=dt, properties=properties)
 
-    def take(self, idx: np.ndarray) -> 'PointStore':
-        """The points idx selects (positions, which may repeat or be negative), from every array"""
+    def take(self, idx: Union[np.ndarray, slice]) -> 'PointStore':
+        """
+        The points idx selects (positions, which may repeat or be negative, or
+        a slice, whose points are a view of these), from every array
+        """
         taken = [None if x is None else x[idx] for x in (self._lons, self._lats, self._z, self._m)]
         for array in taken:
             if array is not None:

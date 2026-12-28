@@ -172,7 +172,7 @@ def _nested_offsets(store_type: type, offsets: Any, n: int) -> List[np.ndarray]:
     arrays = [x.astype(np.int64, copy=False) for x in arrays]
     out: List[np.ndarray] = []
     lengths = np.empty(0, dtype=np.int64)
-    empty = False
+    empty = ''
     for k, name in enumerate(names):
         array = arrays[k]
         below, limit = (names[k + 1], len(arrays[k + 1]) - 1) if k + 1 < len(names) else ('coordinates', n)
@@ -181,13 +181,16 @@ def _nested_offsets(store_type: type, offsets: Any, n: int) -> List[np.ndarray]:
         lengths = np.diff(array)
         if (lengths < 0).any():
             raise ValueError('Offsets must not decrease')
-        empty = empty or bool((lengths == 0).any())
+        if not empty and (lengths == 0).any():
+            empty = name
         if k + 1 < len(names):
             first = int(array[0])
             arrays[k + 1] = arrays[k + 1][first:int(array[-1]) + 1]
             array = array - first if first else array
         out.insert(0, array)
     if empty:
+        if empty != names[0]:
+            raise ValueError(f'Empty {empty} cannot be part of {names[0]}')
         raise ValueError('Empty geometries cannot be converted to shapes')
     if (lengths < fewest).any():
         raise ValueError(too_few)

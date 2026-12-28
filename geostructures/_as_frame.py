@@ -32,6 +32,7 @@ from geostructures._frame_calls import _calls, _state, collected
 from geostructures._light_table import LightTable
 from geostructures._list_table import list_table, table_of
 from geostructures._shapely_io import LazyPoints, LazyShapes, _Source
+from geostructures._stored_in_place import followed
 from geostructures.structures import GeoPoint
 from geostructures.utils.conditional_imports import import_optional
 
@@ -132,7 +133,7 @@ def _no_frame_parts(fc: Any, tool: str) -> Tuple[LightTable, _Source, Optional[D
     collection taken out of a frame into the light table), and for a list,
     its table's converted columns (ListTable.converted)
     """
-    shapes = fc._shapes  # pylint: disable=protected-access
+    shapes = followed(fc)
     if isinstance(shapes, LazyPoints):
         source = shapes._source  # pylint: disable=protected-access
         data = source.properties

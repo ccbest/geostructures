@@ -406,7 +406,7 @@ XY = np.arange(16.).reshape(8, 2)
     (XY, ([0, 5, 4, 8], [0, 3]), 'not decrease'),
     (XY, ([0, 4, 8], [0, 2, 1]), 'not decrease'),
     (XY, ([0, 4, 8], [0, 1, 1, 2]), 'Empty geometries'),
-    (XY, ([0, 4, 4, 8], [0, 3]), 'Empty geometries'),
+    (XY, ([0, 4, 4, 8], [0, 3]), 'Empty rings cannot be part of polygons'),
     (XY, ([0, 2, 8], [0, 2]), 'at least three vertices'),
     (np.zeros((8, 4)), ([0, 8], [0, 1]), 'Coordinates must be'),
     # The row is the caller's, where the offsets start later

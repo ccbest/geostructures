@@ -42,6 +42,7 @@ from geostructures._pipe import frame_column, frame_pipe
 from geostructures._polars_io import collection_to_html, shapes_from_polars, table_to_polars
 from geostructures._ragged_io import stored_from_ragged, stored_to_ragged
 from geostructures._shapely_io import LazyPoints, LazyShapes, as_geometry_array, shapes_to_shapely
+from geostructures._stored_in_place import followed, stored_shapes
 from geostructures._stored_shapes import LazyStored
 from geostructures.geodesic import distance_meters
 from geostructures.structures import GeoPoint, GeoPolygon
@@ -130,7 +131,9 @@ class CollectionBase:
 
     as_frame moves the data between the light table, Polars and pandas.
     Indexing, iterating, filtering and exporting create only the shapes they
-    need; accessing `geoshapes`, or modifying the collection, creates them all.
+    need, and so does modifying the collection, unless it holds geometries of
+    from_shapely or from_geopandas that are not all points, when it creates
+    them all, as accessing `geoshapes` does.
 
     A collection built from a list of shapes keeps that list, and builds a
     table of their properties, times and points the first time to_polars,
@@ -202,7 +205,9 @@ class CollectionBase:
     def _modify(self) -> List[BaseShape]:
         """
         The shapes as a list to modify in place, discarding values cached from
-        the current contents. Creates any shapes not yet created. Refused
+        the current contents. For a collection holding no frame and no stores,
+        which are changed as they are (see _frame_in_place): of a list, or of
+        shapes read from shapely, any of which not yet created are. Refused
         (TypeError) on a collection holding a lazy frame.
         """
         refuse_in_place(self)
@@ -329,7 +334,7 @@ class CollectionBase:
     @cached_property
     def _columns(self) -> ShapeColumns:
         """Arrays derived from the shapes, used to filter the whole collection at once"""
-        return ShapeColumns(self._shapes)
+        return ShapeColumns(followed(self))
 
     @cached_property
     def _list_table(self) -> ListTable:
@@ -363,14 +368,14 @@ class CollectionBase:
 
     def _rows_with_m(self) -> List[int]:
         """Rows whose shapes carry M values"""
-        shapes = self._shapes
+        shapes = followed(self)
         if not isinstance(shapes, LazyShapes):
             return [i for i, x in enumerate(shapes) if x.has_m]
         if isinstance(shapes, LazyPoints):
             # Shapely points built from the store carry no M; the store says
             return list(range(len(shapes))) if shapes.points.has_m else []
         if isinstance(shapes, LazyStored):
-            return np.flatnonzero(shapes.geometry.has_m()).tolist()
+            return np.flatnonzero(shapes.has_m()).tolist()
 
         import_optional('shapely')
         import shapely
@@ -1272,7 +1277,7 @@ class CollectionBase:
         Returns:
             dict
         """
-        shapes = self._shapes
+        shapes = followed(self)
         if isinstance(shapes, LazyPoints):
             # Points held in the stores write from them, building no shape
             return points_to_geojson(shapes, properties, kwargs)
@@ -1465,7 +1470,7 @@ class CollectionBase:
         Returns:
             A tuple of (shapely.GeometryType, coordinates, offsets)
         """
-        stored = stored_to_ragged(self._shapes, include_z, crs)
+        stored = stored_to_ragged(followed(self), include_z, crs)
         if stored is not None:
             return stored
 
@@ -1518,8 +1523,8 @@ class CollectionBase:
             A numpy object array of shapely geometries
         """
         if is_wgs84(crs):
-            return shapes_to_shapely(self._shapes)
-        return project_geometries(shapes_to_shapely(self._shapes), WGS84, crs)
+            return shapes_to_shapely(followed(self))
+        return project_geometries(shapes_to_shapely(followed(self)), WGS84, crs)
 
 
 class FeatureCollection(CollectionBase):
@@ -1646,8 +1651,9 @@ class Track(CollectionBase):
         super().__init__(sorted(geoshapes, key=_start_micros), as_frame)
 
     @staticmethod
-    def _check_timed(shapes: Sequence[Any]) -> None:
-        if not all(x.dt for x in shapes):
+    def _check_timed(shapes: Iterable[Any]) -> None:
+        held = stored_shapes(shapes)
+        if not (all(x.dt for x in shapes) if held is None else held.time_columns().has_dt.all()):
             raise ValueError('All track geoshapes must have an associated time value.')
 
     @classmethod
@@ -1712,6 +1718,10 @@ class Track(CollectionBase):
 
     def extend(self, shapes: Iterable[BaseShape]):
         """Add shapes, keeping the track ordered by start time"""
+        if stored_shapes(shapes) is not None:
+            self._check_timed(shapes)
+            if frame_extend(self, shapes):
+                return
         shapes = list(shapes)
         _check_shapes(shapes)
         self._check_timed(shapes)

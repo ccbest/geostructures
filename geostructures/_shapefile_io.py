@@ -33,6 +33,7 @@ from geostructures._base import BaseShape, LineLikeMixin, PolygonLikeMixin
 from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._light_table import _MISSING, LightTable, _fast_column
 from geostructures._shapely_io import LazyPoints
+from geostructures._stored_in_place import followed
 from geostructures.coordinates import Coordinate
 from geostructures.multistructures import (
     MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon,
@@ -889,7 +890,7 @@ def write_shapefile(
     _shapefile()
     crs = None if is_wgs84(crs) else crs
     prj_text = _prj_text(crs)
-    shapes = fc._shapes  # pylint: disable=protected-access
+    shapes = followed(fc)
     if isinstance(shapes, LazyPoints) and len(shapes):
         points = _stored_points(shapes, crs)
         if points is not None:

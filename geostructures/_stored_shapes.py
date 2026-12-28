@@ -14,14 +14,15 @@ geostructures' own use, given to a collection's _from_lazy.
 
 __all__ = ['LazyStored', 'StoredGeometry']
 
+from functools import reduce
 import math
 from typing import (
-    Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Type, Union, cast
+    Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Type, Union, cast
 )
 
 import numpy as np
 
-from geostructures._base import BaseShape, MultiShapeBase, in_place_changes
+from geostructures._base import BaseShape, in_place_changes
 from geostructures._light_table import LightTable
 from geostructures._line_store import LineStore
 from geostructures._multi_stores import (
@@ -29,12 +30,14 @@ from geostructures._multi_stores import (
 )
 from geostructures._object_store import ObjectStore
 from geostructures._parameter_stores import (
-    BoxStore, CircleStore, EllipseStore, ParameterStore, RingStore
+    BoxStore, CircleStore, CurvedStore, EllipseStore, ParameterStore, RingStore
 )
 from geostructures._point_store import PointStore
 from geostructures._polygon_store import PolygonStore
 from geostructures._shape_table import ShapeTable
-from geostructures._shapely_io import LazyPoints, LazyShapes, _carried_shapes, _Source
+from geostructures._shapely_io import (
+    LazyPoints, LazyShapes, _carried_shapes, _Source, index_among, times_followed
+)
 from geostructures._vertex_storage import layout_of, ring_is_counter_clockwise, value_rows
 from geostructures.coordinates import Coordinate
 from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
@@ -48,6 +51,15 @@ _STORE = Union[
     MixedMultiPolygonStore, ParameterStore, ObjectStore
 ]
 _MULTI_SHAPE = Union[MultiGeoPoint, MultiGeoLineString, MultiGeoPolygon]
+
+
+# A store of no more rows than this takes the rows added to a collection;
+# a larger one is left as it is (see StoredGeometry.joined)
+_SMALL = 1024
+
+# More stores than this are made into one for each type and layout. (There
+# are fewer than 45 of those, and a row's store is numbered by an int8)
+_MANY = 80
 
 
 class _Rows(NamedTuple):
@@ -129,6 +141,13 @@ class StoredGeometry:
             if len(rows):
                 yield store, rows, self._positions[rows]
 
+    def _places(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The number of each row's store, and its position there"""
+        return (
+            np.zeros(len(self), dtype=np.int8) if self._which is None else self._which,
+            np.arange(len(self)) if self._positions is None else self._positions,
+        )
+
     def _store(self, row: int) -> _STORE:
         """The store row is in"""
         return self.stores[0 if self._which is None else self._which[row]]
@@ -178,6 +197,19 @@ class StoredGeometry:
             return self
         return StoredGeometry(tuple(stores), which, positions)
 
+    def candidates(self, shape: BaseShape) -> np.ndarray:
+        """
+        Which rows may equal shape (one that arrays hold): those of its type
+        at its place, and every one held as itself, to be compared as they are
+        """
+        out = np.zeros(len(self), dtype=bool)
+        for store, rows, positions in self._groups():
+            if isinstance(store, ObjectStore):
+                out[rows] = True
+            elif type(shape) is store.shape_type:  # pylint: disable=unidiomatic-typecheck
+                out[rows] = _at_place(store, positions, shape)
+        return out
+
     def concat(self, other: 'StoredGeometry') -> 'StoredGeometry':
         """
         These rows followed by other's, in stores that hold them alone. Rows
@@ -199,13 +231,7 @@ class StoredGeometry:
             numbers.append(number)
         if len(stores) == 1:
             return StoredGeometry(tuple(stores))
-        (first, places), (second, new_places) = (
-            (
-                np.zeros(len(x), dtype=np.int8) if x._which is None else x._which,
-                np.arange(len(x)) if x._positions is None else x._positions,
-            )
-            for x in (held, added)
-        )
+        (first, places), (second, new_places) = held._places(), added._places()
         return StoredGeometry(
             tuple(stores),
             np.concatenate([first, np.array(numbers, dtype=np.int8)[second]]),
@@ -231,6 +257,43 @@ class StoredGeometry:
             flags = np.broadcast_to(store.has_m, len(store))
             out[rows] = flags if positions is None else flags[positions]
         return out
+
+    def holds(self, row: int, shape: BaseShape) -> bool:
+        """
+        Whether row holds shape as it is now: its type, coordinates, sizes,
+        holes and parts, compared with the arrays where they are. (Of a shape
+        held as itself, always)
+        """
+        return _holds(self._store(row), row if self._positions is None else int(self._positions[row]), shape)
+
+    def joined(self, other: 'StoredGeometry') -> 'StoredGeometry':
+        """
+        These rows followed by other's, as concat gives them, but without
+        copying this one's stores: other's rows go into the last store of
+        their type and layout while that is small, and otherwise stay in one
+        of their own. So adding a few rows costs little more than the two
+        arrays a row, however many vertices are held (see tidied).
+        """
+        if not len(self) or not len(other):  # pylint: disable=use-implicit-booleaness-not-len
+            return self if len(self) else other
+        added, stores, numbers, shifts = other.compacted(), list(self.stores), [], []
+        small = max(_SMALL, len(self) // 8)
+        for store in added.stores:
+            number = max((k for k, x in enumerate(self.stores) if _kind(x) == _kind(store)), default=None)
+            if number is None or len(stores[number]) > small:
+                number = len(stores)
+                stores.append(store)
+                shifts.append(0)
+            else:
+                shifts.append(len(stores[number]))
+                stores[number] = stores[number].concat(store)  # type: ignore[arg-type]
+            numbers.append(number)
+        (first, places), (second, new_places) = self._places(), added._places()
+        return StoredGeometry(
+            tuple(stores),
+            np.concatenate([first, np.array(numbers, dtype=np.int8)[second]]),
+            np.concatenate([places, new_places + np.array(shifts, dtype=np.intp)[second]]),
+        )
 
     def objects(self) -> np.ndarray:
         """Whether each row is a shape held as itself"""
@@ -306,13 +369,42 @@ class StoredGeometry:
         position = row if self._positions is None else int(self._positions[row])
         return self._store(row).shape(position, dt, properties)
 
-    def take(self, idx: np.ndarray) -> 'StoredGeometry':
-        """The rows idx selects (positions, which may repeat), sharing the stores"""
+    def take(self, idx: Union[np.ndarray, slice]) -> 'StoredGeometry':
+        """The rows idx selects (positions, which may repeat, or a slice), sharing the stores"""
+        if self._positions is None and isinstance(idx, slice):
+            idx = np.arange(len(self))[idx]
         return StoredGeometry(
             self.stores,
             None if self._which is None else self._which[idx],
-            idx if self._positions is None else self._positions[idx],
+            idx if self._positions is None else self._positions[idx],  # type: ignore[arg-type]
         )
+
+    def tidied(self) -> 'StoredGeometry':
+        """
+        The same rows in one store for each type and layout, holding them
+        alone, where the stores have come to hold more than twice as many or
+        to be many (as rows are added and removed); otherwise itself. So
+        changing a collection over and over does not keep what it lost, and
+        costs little a time.
+        """
+        if len(self.stores) <= _MANY and sum(map(len, self.stores)) <= 2 * len(self):
+            return self
+        held = self.compacted()
+        which, positions = held._places()
+        kinds = list(dict.fromkeys(map(_kind, held.stores)))
+        if len(kinds) == len(held.stores):
+            return held
+        stores: List[Any] = [None] * len(kinds)
+        numbers = np.array([kinds.index(_kind(x)) for x in held.stores], dtype=np.int8)
+        shifts = np.zeros(len(held.stores), dtype=np.intp)
+        for number in range(len(kinds)):
+            own = np.flatnonzero(numbers == number).tolist()
+            shifts[own] = np.cumsum([0, *(len(held.stores[k]) for k in own[:-1])])
+            # (From the last, as the later ones are the small ones)
+            stores[number] = reduce(
+                lambda after, before: before.concat(after), [cast(Any, held.stores[k]) for k in reversed(own)]
+            )
+        return StoredGeometry(tuple(stores), numbers[which], positions + shifts[which])
 
     def type_names(self) -> List[str]:
         """The class name of each row's shape"""
@@ -377,9 +469,9 @@ class LazyStored(LazyShapes):
         self._looked: Optional[int] = in_place_changes()
 
     def __getstate__(self) -> Dict[str, Any]:
+        changed = self.changed()
         # Only this collection's rows, not the whole of stores it shares
-        held = self.compacted()
-        return {'source': held._source, 'changed': self.changed()}
+        return {'source': self.compacted()._source, 'changed': changed}
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         self._source, self._rows = state['source'], None
@@ -409,36 +501,34 @@ class LazyStored(LazyShapes):
     def changed(self) -> List[int]:
         """
         The rows whose shape has been given other coordinates in place (which
-        is deprecated), so the stores no longer say what it holds
+        is deprecated), so the stores no longer say what it holds. The times
+        held are made those of the shapes, where one was given another.
         """
         count = in_place_changes()
         if self._looked != count:
             self._changed = [row for row, shape in self._source.shapes.items() if self._differs(row, shape)]
+            self._follow_times()
             self._looked = count
         return self._changed
 
     def _differs(self, row: int, shape: BaseShape) -> bool:
         """Whether shape, created for row, has been given other coordinates since"""
         store = self.geometry._store(row)  # pylint: disable=protected-access
-        if isinstance(store, ObjectStore):
-            # The store holds the shape itself
+        if type(store) in (LineStore, PolygonStore) and getattr(store, 'holes', None) is None and all(
+            '_coords' in x.__dict__ for x in (shape, *getattr(shape, 'holes', ()))
+        ):
+            # A line drops its array when that is replaced, and a polygon
+            # also when its holes are, so one that has it is as it was
             return False
-        if isinstance(shape, MultiShapeBase):
-            # Its parts can be replaced by others that hold arrays, and points
-            # hold none, so the coordinates themselves are compared
-            stored = cast(MultiShapeBase, self.geometry.shape(row, None, None))
-            return not _same_parts(stored.geoshapes, shape.geoshapes)
-        if isinstance(shape, (GeoPoint, *_PARAMETERS)):
-            # Nor do a point, a box and a curved shape
-            return not _same_parts([self.geometry.shape(row, None, None)], [shape])
-        # A shape drops the array it was created with when that is replaced,
-        # and a polygon also when its holes are
-        holes = getattr(shape, 'holes', ())
-        if any('_coords' not in x.__dict__ for x in (shape, *holes) if not isinstance(x, tuple(_PARAMETERS))):
-            return True
-        return getattr(store, 'holes', None) is not None and not _same_parts(
-            getattr(self.geometry.shape(row, None, None), 'holes'), holes
-        )
+        return not self.geometry.holds(row, shape)
+
+    def _follow_times(self) -> None:
+        """
+        Make the times held those of the shapes created, and of those held as
+        themselves, where one was given another in place
+        """
+        held = {row: self.geometry.shape(row, None, None) for row in np.flatnonzero(self.geometry.objects()).tolist()}
+        self._source.times = times_followed(self._source.times, {**self._source.shapes, **held})
 
     def compacted(self) -> 'LazyStored':
         """
@@ -532,6 +622,21 @@ class LazyStored(LazyShapes):
             )
         return cls(geometry, times, properties)
 
+    def has_m(self) -> np.ndarray:
+        """Whether each shape has M values"""
+        out = self.geometry.has_m()
+        for row in self.changed():
+            out[row] = self[row].has_m
+        return out
+
+    def index(self, value: Any, start: int = 0, stop: Optional[int] = None) -> int:
+        """As a list's index, creating only the shapes of value's type at its place"""
+        if _shape_rows(value).store is ObjectStore:
+            return super().index(value, start, stop)  # type: ignore[arg-type]
+        maybe = self.geometry.candidates(value)
+        maybe[self.changed()] = True
+        return index_among(self, value, maybe, start, stop)
+
     def point_columns(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         is_point, lons, lats = self.geometry.point_columns()
         for row in self.changed():
@@ -547,7 +652,7 @@ class LazyStored(LazyShapes):
         created for those rows are carried over.
         """
         idx = np.arange(self._n)[np.asarray(idx)]
-        source = self._source
+        changed, source = self.changed(), self._source
         take = getattr(source.properties, 'take', None)
         new = type(self)(
             source.geometries.take(idx),
@@ -555,9 +660,13 @@ class LazyStored(LazyShapes):
             take(idx) if take is not None else [source.properties[i] for i in idx.tolist()],
         )
         new._source.shapes = _carried_shapes(source.shapes, idx)
-        if self.changed():
-            new._looked = None
+        if changed:
+            new._changed, new._looked = np.flatnonzero(np.isin(idx, changed)).tolist(), self._looked
         return new
+
+    def time_columns(self) -> _TimeColumns:
+        self.changed()
+        return self._source.times
 
     def type_names(self) -> List[str]:
         return self.geometry.type_names()
@@ -581,38 +690,111 @@ def _vertex_values(vertices: Iterable[Coordinate]) -> List[Tuple]:
     return [(x.longitude, x.latitude, x.z, x.m) for x in vertices]
 
 
-def _same_parts(stored: Sequence[BaseShape], parts: Sequence[BaseShape]) -> bool:
+def _kind(store: _STORE) -> Tuple[type, str]:
+    """What the shapes of one store have in common: its type and their layout"""
+    return type(store), store.layout
+
+
+def _at_place(store: Any, positions: Optional[np.ndarray], shape: BaseShape) -> Any:
     """
-    Whether parts are of the same types, with the same coordinates in the same
-    order (and for a box or a curved shape, the same sizes), as those a store
-    gives (stored). Times and properties are not compared, and no array is
-    made into Coordinates to be kept.
+    Which of a store's rows (or of those at positions) may equal shape, of
+    its type: those with its bounds, or its centre where the bounds depend on
+    the geodesic algorithm (every one, for multipolygons with such parts)
     """
-    # pylint: disable=protected-access
-    if [type(x) for x in stored] != [type(x) for x in parts]:
-        return False
-    for mine, theirs in zip(stored, parts):
-        if isinstance(mine, GeoPoint):
-            points = mine.coordinate, cast(GeoPoint, theirs).coordinate
-            if _vertex_values(points[:1]) != _vertex_values(points[1:]):
-                return False
-            continue
-        if not _same_parts(getattr(mine, 'holes', ()), getattr(theirs, 'holes', ())):
-            return False
-        if type(mine) in _PARAMETERS:
-            if _values(mine) != _values(theirs):
-                return False
-            continue
-        line = cast(Union[GeoLineString, GeoPolygon], theirs)
-        array, layout = cast(Tuple[np.ndarray, str], cast(GeoLineString, mine)._stored_array())
-        held = line._stored_array()
-        if held is not None:
-            same = held[1] == layout and np.array_equal(held[0], array)
-        else:
-            same = _vertex_values(getattr(line, line._coordinate_attr)) == value_rows(array, layout)
-        if not same:
-            return False
-    return True
+    if isinstance(store, CurvedStore):
+        center = cast(GeoCircle, shape).center
+        given, values = store.columns[:2], (center.longitude, center.latitude)
+    elif getattr(store, 'bounds_follow_algorithm', False):
+        return True
+    else:
+        return (store.bounds(positions) == np.array(shape.bounds)).all(axis=1)
+    lons, lats = given if positions is None else (x[positions] for x in given)
+    return (lons == values[0]) & (lats == values[1])
+
+
+def _same_vertices(line: Any, rows: np.ndarray, layout: str) -> bool:
+    """Whether a line, or a polygon's outline, has these vertices. No array is made into Coordinates to be kept"""
+    held = line._stored_array()  # pylint: disable=protected-access
+    if held is not None:
+        # (Bytes are quicker to compare for few vertices; a zero of the other sign has others)
+        return held[1] == layout and (held[0].tobytes() == rows.tobytes() or np.array_equal(held[0], rows))
+    return _vertex_values(getattr(line, line._coordinate_attr)) == value_rows(rows, layout)
+
+
+def _table_holds(table: Optional[ShapeTable], i: int, shapes: Sequence[BaseShape]) -> bool:
+    """Whether the shapes of row i of a table (None where no row has any) are these"""
+    if table is None:
+        return not shapes
+    start, end = table.offsets[i:i + 2].tolist()
+    return end - start == len(shapes) and all(table.shapes.holds(start + k, x) for k, x in enumerate(shapes))
+
+
+def _line_holds(store: Any, i: int, shape: Any) -> bool:
+    """_holds for a line, a multipoint, and a multi-shape whose parts are in one store"""
+    start, end = store.offsets[i:i + 2].tolist()
+    if isinstance(store, MultiPointStore):
+        points = shape.geoshapes
+        return all(type(x) is GeoPoint for x in points) and (  # pylint: disable=unidiomatic-typecheck
+            _vertex_values(x.coordinate for x in points) == value_rows(store.coords[start:end], store.layout)
+        )
+    if isinstance(store, LineStore):
+        return _same_vertices(shape, store.coords[start:end], store.layout)
+    return len(shape.geoshapes) == end - start and all(
+        _holds(store._parts, start + k, x)  # pylint: disable=protected-access
+        for k, x in enumerate(shape.geoshapes)
+    )
+
+
+def _parameters_hold(store: ParameterStore, i: int, shape: Any) -> bool:
+    """_holds for a box or a curved shape: its coordinates, sizes and holes"""
+    values = [
+        y for x in _values(shape) for y in (x.to_float() if isinstance(x, Coordinate) else (x,))
+    ]
+    return (
+        _coordinate_layouts(shape) == {store.layout}
+        and values == [float(x[i]) for x in store.columns]
+        and _table_holds(store.holes, i, shape.holes)
+    )
+
+
+def _polygon_holds(store: PolygonStore, i: int, polygon: GeoPolygon) -> bool:
+    """_holds for a polygon: its outline, the holes that are rings beside it, and the rest"""
+    first, last = store.offsets[i:i + 2].tolist()
+    rings, holes = [polygon, *polygon.holes[:last - first - 1]], polygon.holes[last - first - 1:]
+    offsets = store.ring_offsets[first:last + 1].tolist()
+    return (
+        len(rings) == last - first
+        and all(type(x) is GeoPolygon and not x.holes for x in rings[1:])  # pylint: disable=unidiomatic-typecheck
+        and all(
+            _same_vertices(x, store.coords[start:end], store.layout)
+            for x, start, end in zip(rings, offsets, offsets[1:])
+        )
+        and _table_holds(store.holes, i, holes)
+    )
+
+
+def _holds(store: Any, i: int, shape: Any) -> bool:
+    """
+    Whether a store holds shape at position i (see StoredGeometry.holds).
+    Times and properties are not compared.
+    """
+    if isinstance(store, ObjectStore) or type(shape) is not store.shape_type:  # pylint: disable=unidiomatic-typecheck
+        return isinstance(store, ObjectStore)
+    if isinstance(store, PointStore):
+        # (One with a NaN is not equal, so the shape is asked instead, which is as right)
+        return shape.coordinate == store.coordinate(i)
+    if isinstance(store, ParameterStore):
+        return _parameters_hold(store, i, shape)
+    if isinstance(store, PolygonStore):
+        return _polygon_holds(store, i, shape)
+    if isinstance(store, MixedMultiPolygonStore):
+        return _table_holds(store.parts, i, shape.geoshapes)
+    return _line_holds(store, i, shape)
+
+
+def _coordinate_layouts(shape: BaseShape) -> Set[str]:
+    """The layout of each coordinate that defines a box or a curved shape"""
+    return {layout_of(x.z is not None, x.m is not None) for x in _values(shape) if isinstance(x, Coordinate)}
 
 
 def _coordinate_rows(vertices: Sequence[Coordinate]) -> Tuple[str, np.ndarray]:
@@ -843,9 +1025,8 @@ def _store_of(group: List[_Rows]) -> _STORE:
         columns = np.concatenate(arrays).T.copy()
         columns.flags.writeable = False
         return store_type.from_arrays(*columns, layout=layout, **holes)
-    return store_type.from_arrays(
-        np.concatenate(arrays),
-        *(np.cumsum([0, *x]) for x in (map(len, arrays), *counts)),
-        layout=layout,
-        **holes,
-    )
+    coords, offsets = np.concatenate(arrays), [np.cumsum([0, *x]) for x in (map(len, arrays), *counts)]
+    for array in (coords, *offsets):
+        # Not only the store's views of them, so no view can be made writable
+        array.flags.writeable = False
+    return store_type.from_arrays(coords, *offsets, layout=layout, **holes)

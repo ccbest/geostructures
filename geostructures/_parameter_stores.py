@@ -20,7 +20,7 @@ from geostructures._bounds import (
 )
 from geostructures._const import EARTH_RADIUS_METERS
 from geostructures._line_store import _FEW
-from geostructures._point_store import _read_only
+from geostructures._point_store import _joined, _read_only
 from geostructures._shape_table import ShapeTable, joined_holes, polygon_geometries, taken_holes
 from geostructures.coordinates import Coordinate
 from geostructures.geodesic import _active_algorithm, _active_is_haversine
@@ -423,7 +423,7 @@ class ParameterStore:
         """This store's shapes followed by other's. Both must have the same layout."""
         if self._layout != other._layout:
             raise ValueError('Only stores with the same layout can be joined')
-        columns = [np.concatenate(pair) for pair in zip(self._columns, other._columns)]
+        columns = [_joined(*pair) for pair in zip(self._columns, other._columns)]
         holes = joined_holes(self._table, len(self), other._table, len(other))
         return type(self)(*columns, layout=self._layout, holes=holes)
 

@@ -163,8 +163,8 @@ def test_bounds_of_curved_shapes_follow_the_algorithm(monkeypatch, kind, sizes):
         # Kept with the algorithm it is for: not worked out again until that changes
         monkeypatch.setattr(type(fc._shapes.geometry), 'bounds', None)
         assert fc.bounds == expected['vincenty']
-        # Once in a list, as any list's
-        fc.append(circles[0])
+        # In a list, as any list's
+        fc = FeatureCollection(list(fc))
         assert fc.bounds is fc.bounds and 'bounds' in vars(fc)
     finally:
         set_geodesic_algorithm('haversine')

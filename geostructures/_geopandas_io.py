@@ -31,6 +31,7 @@ from geostructures._pandas_io import (
     _box, _copy_on_write, _data, _naive, _PandasRows, _polars_series, _time_endpoints, _warn_old,
 )
 from geostructures._shapely_io import _POINT, LazyPoints, _shapely
+from geostructures._stored_in_place import followed
 from geostructures.time import _TimeColumns
 
 # The names a shape's properties give its times under (see BaseShape.properties)
@@ -327,7 +328,7 @@ def data_to_geopandas(fc: Any, include_properties: Optional[List[str]]) -> Optio
     source = _state(fc)
     if source is not None and _calls(source).lazy:
         fc = collected(fc)
-    points = fc._shapes  # pylint: disable=protected-access
+    points = followed(fc)
     if not isinstance(points, LazyPoints) or len(points) == 0:
         return None
     source = points._source  # pylint: disable=protected-access

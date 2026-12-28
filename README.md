@@ -777,6 +777,12 @@ collection keeps its frame. An added point's properties are matched to the frame
 name. Adding a shape that is not a plain `GeoPoint` builds every shape and drops the frame, with a
 `FrameDroppedWarning`.
 
+A collection that holds no frame and was read from arrays (by `from_ragged_array`, of any type of
+shape, or as points by any reader) changes those arrays too, and builds no shape for the rows
+already there. Adding a shape, or removing one from the middle, copies a few numbers for every row,
+so add many shapes with one `extend` rather than an `append` each, and remove many rows with one
+`del fc[a:b]` rather than a `del` or `remove` each.
+
 ```python
 fc[0] = GeoPoint(Coordinate(-0.13, 51.50), dt=fc[0].dt, properties=fc[0].properties)
 fc[0]                      # <GeoPoint at (-0.13, 51.5)>

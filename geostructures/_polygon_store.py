@@ -13,7 +13,7 @@ from typing import Any, Dict, Iterator, Optional, Tuple
 import numpy as np
 
 from geostructures._line_store import _FEW, LineStore, _rows_of
-from geostructures._point_store import _read_only
+from geostructures._point_store import _joined, _read_only
 from geostructures._shape_table import ShapeTable, joined_holes, polygon_geometries, taken_holes
 from geostructures._shapely_io import _shapely
 from geostructures._vertex_storage import position_view, ring_is_counter_clockwise
@@ -252,7 +252,7 @@ class PolygonStore:
         return PolygonStore(
             rings.coords,
             rings.offsets,
-            np.concatenate([self._offsets, other._offsets[1:] + len(self._rings)]),
+            _joined(self._offsets, other._offsets[1:] + len(self._rings)),
             self.layout,
             joined_holes(self._table, len(self), other._table, len(other)),
         )
