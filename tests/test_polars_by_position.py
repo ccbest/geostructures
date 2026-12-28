@@ -166,7 +166,8 @@ def test_same_answers_as_points_built_one_at_a_time(source):
     _same(fcol[5:40:3], reference[5:40:3])
     _same([fcol[0], fcol[-1], fcol[3]], [reference[0], reference[-1], reference[3]])
     assert fcol[3] is fcol[3]
-    _same(fcol.filter_by_property('speed', lambda x: x > 50), reference.filter_by_property('speed', lambda x: x > 50))
+    with pytest.warns(DeprecationWarning, match='filter_by_property is deprecated'):
+        _same(fcol.filter_by_property('speed', lambda x: x > 50), reference.filter_by_property('speed', lambda x: x > 50))
     _same(fcol.filter_by_predicate(lambda x: x.properties['id'] % 3 == 0), reference.filter_by_predicate(lambda x: x.properties['id'] % 3 == 0))
     _same(fcol, reference)
     _same(fcol.geoshapes, reference.geoshapes)
@@ -377,9 +378,9 @@ _STILL_READS = {
     'to_polars': lambda fcol: fcol.to_polars(),
     'to_polars lazy, of a subset': lambda fcol: fcol[1:9].to_polars(lazy=True).collect(),
     'subset': lambda fcol: fcol[1:9][0].properties,
-    'a frame call': lambda fcol: len(fcol.filter(pl.col('k') > 3)),
-    'a frame call, collected': lambda fcol: fcol.filter(pl.col('k') > 3).collect(),
-    'a frame call, lazily out': lambda fcol: fcol.filter(pl.col('k') > 3).to_polars(lazy=True).collect(),
+    'a pipe': lambda fcol: len(fcol.pipe(lambda d: d.filter(pl.col('k') > 3))),
+    'a pipe, collected': lambda fcol: fcol.pipe(lambda d: d.filter(pl.col('k') > 3)).collect(),
+    'a pipe, lazily out': lambda fcol: fcol.pipe(lambda d: d.filter(pl.col('k') > 3)).to_polars(lazy=True).collect(),
 }
 
 
@@ -406,13 +407,13 @@ def test_row_order_guard_where_points_repeat(fields, read):
         _STILL_READS[read](fcol)
 
 
-def test_row_order_guard_after_a_frame_call():
+def test_row_order_guard_after_a_pipe():
     """A chain's rows are checked against the times of the rows it kept, in its order"""
     state = {'frame': _still()}
     plan = pl.defer(lambda: state['frame'], schema=state['frame'].schema)
     fields = {'lon_field': 'lon', 'lat_field': 'lat', 'time_start_field': 't', 'time_end_field': 'until'}
     fcol = FeatureCollection.from_polars(plan, **fields)
-    out = fcol.filter(pl.col('k') > 3).sort('k', descending=True)
+    out = fcol.pipe(lambda d: d.filter(pl.col('k') > 3).sort('k', descending=True))
     assert len(out) == 8
     subset = out[2:5]
     assert [x.properties['k'] for x in subset] == [9, 8, 7]

@@ -5,7 +5,7 @@ out to a GeoDataFrame in bulk.
 A GeoDataFrame whose every geometry is a point is held as a pandas-held
 collection: its attribute columns in a pandas frame (no dict per row), its
 time columns in the time store and its points in the point store, so it takes
-frame calls. Shapely points (from_shapely, from_ragged_array) are held in the
+pipe. Shapely points (from_shapely, from_ragged_array) are held in the
 point store beside a light table with no columns. Any other source is read
 as it was before (a lazy array of shapely geometries).
 

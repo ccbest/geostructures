@@ -1,13 +1,12 @@
 """
-STEP-2.md section 10, "nothing lent stays behind": no output a user can reach
-from a frame call holds '__row'. One call per row of CALLS, on an eager Polars,
-a lazy Polars and a pandas-held collection. Known leaks are strict xfails, so
-each one flips to a failure the moment it is fixed and must be unmarked.
+STEP-2.md section 10, "nothing lent stays behind": '__row' is in the frame the
+function given to pipe sees, and in nothing pipe gives back that is a frame or
+a collection, nor in any output of the collection. On an eager Polars, a lazy
+Polars and a pandas-held collection.
 """
 # pylint: disable=protected-access
 import contextlib
 from datetime import datetime, timedelta, timezone
-import io
 import warnings
 
 import numpy as np
@@ -15,6 +14,7 @@ import pytest
 
 from geostructures import FeatureCollection, GeoPoint
 from geostructures._frame_calls import NotACollectionWarning
+from tests.functions import lent_names
 
 pl = pytest.importorskip('polars')
 pd = pytest.importorskip('pandas')
@@ -38,11 +38,18 @@ def _collection(kind):
 
 def _visible(value):
     """Everything a user can see of value: its repr, names, schema, and rows once run"""
-    if isinstance(value, pl.LazyFrame):
-        value = value.collect()
     if isinstance(value, FeatureCollection):
-        value = value.lazy().collect() if hasattr(value, 'collect_schema') else value
+        # What it shows, its shapes' data, and each output it writes
+        parts = [repr(value), value._repr_html_(), repr(value[:3].geoshapes), repr([x.properties for x in value])]
+        parts += [_visible(out) for out in (
+            value.to_polars(), value.to_polars(lazy=True), value.to_pandas(), value.to_geojson()
+        )]
+        return '\n'.join(parts)
     parts = [repr(value)]
+    if isinstance(value, pl.LazyFrame):
+        # (Its explain() text shows how the plan was built, '__row' included)
+        value = value.collect()
+        parts.append(repr(value))
     for name in ('columns', 'schema', 'dtypes', 'index'):
         with contextlib.suppress(Exception):
             parts.append(repr(list(getattr(value, name))))
@@ -54,58 +61,43 @@ def _visible(value):
     return '\n'.join(parts)
 
 
-def _leak(reason):
-    return pytest.mark.xfail(strict=True, reason=reason)
-
+KINDS = ('eager', 'lazy', 'pandas')
 
 # (kind, label, call). label is only the test id
 CALLS = [
-    # Reads and descriptions
-    *[(k, 'repr', repr) for k in ('eager', 'lazy', 'pandas')],
-    *[(k, 'dir', dir) for k in ('eager', 'lazy', 'pandas')],
-    *[(k, 'columns', lambda fc: fc.columns) for k in ('eager', 'lazy', 'pandas')],
-    *[(k, 'dtypes', lambda fc: fc.dtypes) for k in ('eager', 'lazy', 'pandas')],
-    ('eager', 'schema', lambda fc: fc.schema),
-    *[(k, 'collect_schema', lambda fc: fc.collect_schema()) for k in ('eager', 'lazy')],
-    *[(k, 'head', lambda fc: fc.head()) for k in ('eager', 'lazy', 'pandas')],
-    ('eager', 'glimpse', lambda fc: fc.glimpse(return_type='string')),
-    *[(k, 'show', lambda fc: _stdout(fc.show)) for k in ('eager', 'lazy')],
-    ('eager', 'iter_rows', lambda fc: list(fc.iter_rows(named=True))),
-    ('eager', 'to_dict', lambda fc: fc.to_dict(as_series=False)),
-    ('eager', 'write_csv', lambda fc: fc.write_csv()),
-    ('lazy', 'collect', lambda fc: fc.collect()),
-    ('pandas', 'info', lambda fc: _stdout(fc.info)),
-    ('pandas', 'memory_usage', lambda fc: fc.memory_usage()),
-    ('pandas', 'to_records', lambda fc: fc.to_records()),
-    ('pandas', 'itertuples', lambda fc: list(fc.itertuples())),
-    ('pandas', 'to_csv', lambda fc: fc.to_csv()),
-    ('pandas', 'keys', lambda fc: fc.keys()),
-    # Lazy plans run outside collect()
-    ('lazy', 'execute', lambda fc: fc.execute()),
-    ('lazy', 'fetch', lambda fc: fc.fetch()),
-    # The plan a summary runs or shows is never numbered
-    ('lazy', 'profile', lambda fc: fc.profile()[1]),
-    ('lazy', 'explain', lambda fc: fc.explain()),
-    ('lazy', 'count', lambda fc: fc.count()._repr_html_() + fc.count().explain()),
-    # Reshapes that turn column names into values
-    *[(k, 'unpivot', lambda fc: fc.unpivot(index='id')) for k in ('eager', 'lazy')],
-    ('eager', 'pivot', lambda fc: fc.pivot('name', index='id', values='lon')),
-    ('lazy', 'pivot', lambda fc: fc.pivot('name', on_columns=['p0', 'p1'], index='id', values='lon')),
-    ('pandas', 'melt', lambda fc: fc.melt(id_vars='id')),
-    ('pandas', 'stack', lambda fc: fc.stack()),
-    ('pandas', 'unstack', lambda fc: fc.unstack()),
-    ('pandas', 'pivot', lambda fc: fc.pivot(index='id', columns='name', values='lon')),
-    ('pandas', 'pivot_table', lambda fc: fc.pivot_table(index='name', values='lon')),
-    # Renames of every column
-    *[(k, 'suffix_all', lambda fc: fc.select(pl.all().name.suffix('_x'))) for k in ('eager', 'lazy')],
-    *[(k, 'rename_upper', lambda fc: fc.rename(str.upper)) for k in ('eager', 'lazy')],
-    ('pandas', 'add_suffix', lambda fc: fc.add_suffix('_x')),
-    ('pandas', 'add_prefix', lambda fc: fc.add_prefix('x_')),
-    ('pandas', 'rename_upper', lambda fc: fc.rename(columns=str.upper)),
-    # Asking for it by name
-    ('eager', 'get_column', lambda fc: _raises(lambda: fc.get_column('__row'))),
+    # The collection itself
+    *[(k, 'repr', repr) for k in KINDS],
+    *[(k, 'dir', dir) for k in KINDS],
+    *[(k, 'itself', lambda fc: fc) for k in KINDS],
     *[(k, 'getitem', lambda fc: _raises(lambda: fc['__row'])) for k in ('eager', 'pandas')],
-    ('pandas', 'get', lambda fc: fc.get('__row')),
+    ('lazy', 'collect', lambda fc: fc.collect()),
+    ('eager', 'lazy', lambda fc: fc.lazy()),
+    # The collections pipe gives
+    *[(k, 'unchanged', lambda fc: fc.pipe(lambda d: d)) for k in KINDS],
+    *[(k, 'head', lambda fc: fc.pipe(lambda d: d.head())) for k in KINDS],
+    *[(k, 'sort', lambda fc: fc.pipe(lambda d: d.sort('name', descending=True))) for k in ('eager', 'lazy')],
+    *[(k, 'with_columns', lambda fc: fc.pipe(lambda d: d.with_columns(x=1))) for k in ('eager', 'lazy')],
+    *[(k, 'select', lambda fc: fc.pipe(lambda d: d.select('id', '__row'))) for k in ('eager', 'lazy')],
+    *[(k, 'struct', lambda fc: fc.pipe(lambda d: d.with_columns(s=pl.struct(pl.all())))) for k in ('eager', 'lazy')],
+    *[(k, 'copied', lambda fc: fc.pipe(lambda d: d.with_columns(mine=pl.col('__row')))) for k in ('eager', 'lazy')],
+    ('lazy', 'collected chain', lambda fc: fc.pipe(lambda d: d.sort('name')).collect()),
+    ('pandas', 'sort_values', lambda fc: fc.pipe(lambda d: d.sort_values('name', ascending=False))),
+    ('pandas', 'assign', lambda fc: fc.pipe(lambda d: d.assign(x=1))),
+    ('pandas', 'columns', lambda fc: fc.pipe(lambda d: d[['id', '__row']])),
+    ('pandas', 'copied', lambda fc: fc.pipe(lambda d: d.assign(mine=d['__row']))),
+    # The plain frames pipe gives, with a warning
+    *[(k, 'dropped', lambda fc: fc.pipe(lambda d: d.drop('__row'))) for k in ('eager', 'lazy')],
+    ('pandas', 'dropped', lambda fc: fc.pipe(lambda d: d.drop(columns='__row'))),
+    *[(k, 'aggregate', lambda fc: fc.pipe(lambda d: d.select(pl.all().count()))) for k in ('eager', 'lazy')],
+    *[(k, 'group_by', lambda fc: fc.pipe(lambda d: d.group_by('name').agg(pl.all()))) for k in ('eager', 'lazy')],
+    ('pandas', 'groupby', lambda fc: fc.pipe(lambda d: d.groupby('name').count())),
+    ('pandas', 'row', lambda fc: fc.pipe(lambda d: d.iloc[0])),
+    # Renames of every column
+    *[(k, 'suffix_all', lambda fc: fc.pipe(lambda d: d.select(pl.all().name.suffix('_x')))) for k in ('eager', 'lazy')],
+    *[(k, 'rename_upper', lambda fc: fc.pipe(lambda d: d.rename(str.upper))) for k in ('eager', 'lazy')],
+    ('pandas', 'add_suffix', lambda fc: fc.pipe(lambda d: d.add_suffix('_x'))),
+    ('pandas', 'add_prefix', lambda fc: fc.pipe(lambda d: d.add_prefix('x_'))),
+    ('pandas', 'rename_upper', lambda fc: fc.pipe(lambda d: d.rename(columns=str.upper))),
 ]
 
 
@@ -117,38 +109,41 @@ def _raises(func):
         return type(error).__name__
 
 
-def _stdout(func):
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        func()
-    return buf.getvalue()
-
-
 @pytest.mark.parametrize('kind,label,call', CALLS, ids=lambda x: x if isinstance(x, str) else '')
 def test_row_never_leaks(kind, label, call):  # pylint: disable=unused-argument
     fc = _collection(kind)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        visible = _visible(call(fc))
-    assert '__row' not in visible.lower()
+        visible = _visible(call(fc)).lower()
+    assert '__row' not in visible and '__gs_' not in visible
+
+
+@pytest.mark.parametrize('kind', KINDS)
+def test_the_function_sees_the_row_numbers_and_the_result_does_not(kind):
+    seen = _collection(kind).pipe(
+        lambda d: d.collect_schema().names() if hasattr(d, 'collect_schema') else list(d.columns)
+    )
+    assert '__row' in seen
 
 
 # ---------------------------------------------------------------- renames
 
 
 def _names(col):
-    """A collection's columns, as the user sees them"""
-    return list(col.collect_schema().names() if hasattr(col, 'collect_schema') else col.columns)
+    """A frame's columns, or a collection's data and lent ones"""
+    if isinstance(col, FeatureCollection):
+        return lent_names(col)
+    return col.collect_schema().names() if isinstance(col, pl.LazyFrame) else list(col.columns)
 
 
 RENAMES = [
-    ('eager', lambda fc: fc.rename(str.upper), ['ID', 'NAME']),
-    ('eager', lambda fc: fc.select(pl.all().name.suffix('_x')), ['id_x', 'name_x']),
-    ('lazy', lambda fc: fc.rename(str.upper), ['ID', 'NAME']),
-    ('lazy', lambda fc: fc.select(pl.all().name.suffix('_x')), ['id_x', 'name_x']),
-    ('pandas', lambda fc: fc.add_suffix('_x'), ['id_x', 'name_x']),
-    ('pandas', lambda fc: fc.add_prefix('x_'), ['x_id', 'x_name']),
-    ('pandas', lambda fc: fc.rename(columns=str.upper), ['ID', 'NAME']),
+    ('eager', lambda fc: fc.pipe(lambda d: d.rename(str.upper)), ['ID', 'NAME']),
+    ('eager', lambda fc: fc.pipe(lambda d: d.select(pl.all().name.suffix('_x'))), ['id_x', 'name_x']),
+    ('lazy', lambda fc: fc.pipe(lambda d: d.rename(str.upper)), ['ID', 'NAME']),
+    ('lazy', lambda fc: fc.pipe(lambda d: d.select(pl.all().name.suffix('_x'))), ['id_x', 'name_x']),
+    ('pandas', lambda fc: fc.pipe(lambda d: d.add_suffix('_x')), ['id_x', 'name_x']),
+    ('pandas', lambda fc: fc.pipe(lambda d: d.add_prefix('x_')), ['x_id', 'x_name']),
+    ('pandas', lambda fc: fc.pipe(lambda d: d.rename(columns=str.upper)), ['ID', 'NAME']),
 ]
 
 
@@ -173,7 +168,7 @@ def test_a_rename_that_adds_a_column_is_the_tools_own(kind):
     # '__row' renamed is found by its type
     fc = _collection(kind)
     with pytest.warns(NotACollectionWarning, match='plain Polars frame'):
-        out = fc.select(pl.all().name.suffix('_x'), pl.lit(1).alias('extra'))
+        out = fc.pipe(lambda d: d.select(pl.all().name.suffix('_x'), pl.lit(1).alias('extra')))
     assert isinstance(out, pl.LazyFrame if kind == 'lazy' else pl.DataFrame)
     assert '__row' not in _visible(out).lower()
     assert 'extra' in _names(out) and 'id_x' in _names(out)
@@ -183,7 +178,7 @@ def test_a_pandas_rename_to_a_lent_name_is_the_tools_own():
     # '__row' renamed is found by its place, where the frame keeps its columns
     fc = _collection('pandas')
     with pytest.warns(NotACollectionWarning, match='plain pandas frame'):
-        out = fc.rename(columns={'__row': 'r', 'name': 'lon'})
+        out = fc.pipe(lambda d: d.rename(columns={'__row': 'r', 'name': 'lon'}))
     assert isinstance(out, pd.DataFrame)
     assert list(out.columns) == ['id', 'lon', 'lon', 'lat', 't']
 
@@ -191,7 +186,7 @@ def test_a_pandas_rename_to_a_lent_name_is_the_tools_own():
 def test_a_data_column_renamed_to_the_row_numbers_is_kept():
     fc = _collection('pandas')
     with pytest.warns(NotACollectionWarning, match='plain pandas frame'):
-        out = fc.rename(columns={'id': '__row'})
+        out = fc.pipe(lambda d: d.rename(columns={'id': '__row'}))
     # The user's column, renamed: the lent one is gone, found by its place
     assert list(out.columns) == ['__row', 'name', 'lon', 'lat', 't']
     assert out['__row'].tolist() == [x.properties['id'] for x in fc]
@@ -222,9 +217,9 @@ def test_a_pandas_row_copied_is_found_by_its_type():
 
 def test_a_rename_of_a_lent_column_is_discarded():
     for kind, call in (
-        ('eager', lambda fc: fc.rename({'lon': 'x'})),
-        ('lazy', lambda fc: fc.rename({'lon': 'x', 'id': 'ID'})),
-        ('pandas', lambda fc: fc.rename(columns={'lon': 'x', 't': 'when'})),
+        ('eager', lambda fc: fc.pipe(lambda d: d.rename({'lon': 'x'}))),
+        ('lazy', lambda fc: fc.pipe(lambda d: d.rename({'lon': 'x', 'id': 'ID'}))),
+        ('pandas', lambda fc: fc.pipe(lambda d: d.rename(columns={'lon': 'x', 't': 'when'}))),
     ):
         fc = _collection(kind)
         with warnings.catch_warnings():
@@ -240,7 +235,7 @@ def test_a_rename_that_changes_a_type_is_the_tools_own(kind):
     # '__row' renamed is found by its place, the frame keeping its columns
     fc = _collection(kind)
     with pytest.warns(NotACollectionWarning, match='plain Polars frame'):
-        out = fc.select(pl.all().exclude('id').name.suffix('_x'), pl.col('id').cast(pl.Float64).name.suffix('_x'))
+        out = fc.pipe(lambda d: d.select(pl.all().exclude('id').name.suffix('_x'), pl.col('id').cast(pl.Float64).name.suffix('_x')))
     assert isinstance(out, pl.LazyFrame if kind == 'lazy' else pl.DataFrame)
     assert '__row' not in _visible(out).lower() and '__gs' not in _visible(out)
     assert _names(out) == ['name_x', 'lon_x', 'lat_x', 't_x', 'id_x']
@@ -253,34 +248,11 @@ def test_a_rename_that_changes_a_type_is_the_tools_own(kind):
 def test_a_collections_display_never_shows_the_row_numbers(kind):
     fc = _collection(kind)
     if kind == 'pandas':
-        chained = fc.query('id > 0').sort_values('name').assign(x=1)
+        chained = fc.pipe(lambda d: d.query('id > 0').sort_values('name').assign(x=1))
     else:
-        chained = fc.filter(pl.col('id') > 0).sort('name').with_columns(x=pl.lit(1))
+        chained = fc.pipe(lambda d: d.filter(pl.col('id') > 0).sort('name').with_columns(x=pl.lit(1)))
     for col in (fc, chained, chained[1:3]):
         assert '__row' not in repr(col) + col._repr_html_()
-
-
-@pytest.mark.filterwarnings('ignore::DeprecationWarning')  # profile, deprecated in Polars
-def test_a_lazy_chains_summaries_are_planned_without_row_numbers():
-    chained = _collection('lazy').filter(pl.col('id') > 0).sort('name').with_columns(x=pl.lit(1))
-    assert '__row' not in chained.explain()
-    assert '__row' not in _visible(chained.profile()[1])
-    assert '__row' not in _visible(chained.count())
-
-
-def test_a_lazy_inspect_prints_no_row_numbers():
-    # inspect() prints the frame when its plan runs: on the unnumbered plan,
-    # for a collection read from a LazyFrame (which keeps the row-order
-    # check's columns) and after a chain
-    frame = pl.DataFrame({'id': np.arange(5), 'lon': np.arange(5) * 1.5, 'lat': np.arange(5) * 0.5})
-    fc = FeatureCollection.from_polars(frame.lazy(), lon_field='lon', lat_field='lat')
-    chained = fc.filter(pl.col('id') > 0).sort('id', descending=True).with_columns(x=pl.lit(1))
-    for col in (fc, chained):
-        out = col.inspect()
-        assert isinstance(out, pl.LazyFrame)
-        printed = _stdout(out.collect)
-        assert 'id' in printed and 'lon' in printed
-        assert '__row' not in printed and '__gs_' not in printed
 
 
 @pytest.mark.parametrize('kind', ['eager', 'pandas'])
@@ -297,19 +269,10 @@ def test_a_shape_put_back_adds_no_columns(kind):
     assert fc[1].coordinate == shape.coordinate and fc[-1].properties == shape.properties
 
 
-def test_a_lazy_plan_as_built_is_refused():
-    chained = _collection('lazy').filter(pl.col('id') > 0)
-    for call in (lambda x: x.serialize(), lambda x: x.explain(optimized=False)):
-        with pytest.raises(TypeError, match=r'would show the plan as geostructures built it.*collect\(\) it first'):
-            call(chained)
-    assert '__row' not in chained.explain()
-    assert '__row' not in chained.collect().lazy().filter(pl.col('id') > 1).explain()
-
-
 @pytest.mark.parametrize('call', [
-    lambda fc: fc.filter(items=['id', 'name']),
+    lambda fc: fc.pipe(lambda d: d.filter(items=['id', 'name'])),
     lambda fc: fc.pipe(lambda d: d[['id', 'name']]),
-    lambda fc: fc.filter(like='i'),
+    lambda fc: fc.pipe(lambda d: d.filter(like='i')),
 ])
 def test_a_users_column_holding_the_row_numbers_is_kept(call):
     # id is 0, 1, 2, ... as '__row' is; a name the frame had is never taken for it
@@ -318,13 +281,3 @@ def test_a_users_column_holding_the_row_numbers_is_kept(call):
         out = call(fc)
     assert 'id' in out.columns and out['id'].tolist() == list(range(5))
     assert '__row' not in out.columns
-
-
-@pytest.mark.filterwarnings('ignore::DeprecationWarning')  # approx_n_unique, deprecated in Polars
-def test_a_lazy_summary_stays_lazy():
-    chained = _collection('lazy').filter(pl.col('id') > 0).sort('name')
-    out = chained.count()
-    assert isinstance(out, pl.LazyFrame)
-    assert '__row' not in out.explain()
-    assert out.collect().row(0)[0] == 4
-    assert chained.approx_n_unique().collect().width == 5

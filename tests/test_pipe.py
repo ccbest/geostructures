@@ -246,11 +246,6 @@ def test_other_results_are_as_they_were(polars_fc):
         len(lazy.pipe(lambda d: pl.concat([d, d.clear().collect().clear(1).lazy()])))
 
 
-def test_other_calls_still_discard_a_change(polars_fc):
-    _matched(polars_fc.with_columns(_LON + 1))
-    _matched(_pandas().assign(lon=0.0))
-
-
 def test_missing_times(polars_fc):
     times = [None, *_data()['t'][1:]]
     for fc in (_polars(t=times), _polars(lazy=True, t=times)):
@@ -271,7 +266,8 @@ def test_whole_days_as_dates_are_the_same_times():
 
 @pytest.mark.parametrize('need', [
     len, lambda fc: fc.collect(), lambda fc: fc.to_polars(), lambda fc: fc.to_polars(lazy=True).collect(),
-    lambda fc: fc.filter(pl.col('speed') > 0).collect(), lambda fc: fc.describe(), lambda fc: fc[0],
+    lambda fc: fc.pipe(lambda d: d.filter(pl.col('speed') > 0)).collect(), lambda fc: fc.pipe(lambda d: d.describe()),
+    lambda fc: fc[0],
     lambda fc: fc.pipe(lambda d: d.sort('id'))[0],
 ])
 def test_a_lazy_change_is_found_by_whatever_runs_the_plan(need):
@@ -325,3 +321,94 @@ def test_a_source_in_another_crs():
         assert np.allclose([x.centroid.longitude for x in out], [x.centroid.longitude for x in fc][3:])
         with pytest.raises(ValueError, match="changed 'longitude'"):
             len(fc.pipe(lambda d: d.with_columns(pl.col('longitude') + 1)))
+
+
+# STEP-2.md section 10's list: each step in Polars' syntax and in pandas', and
+# the ids of the rows it gives (None for every row in order)
+_JOINED = {'speed': [1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 'port': list('abcdefg')}
+_STEPS = {
+    'a new column': (
+        lambda d, _: d.with_columns(knots=pl.col('speed') * 1.944),
+        lambda d, _: d.assign(knots=d['speed'] * 1.944),
+        None,
+    ),
+    'a filter': (
+        lambda d, _: d.filter((pl.col('speed') > 2) & (_LON > 11)),
+        lambda d, _: d.query('speed > 2 and lon > 11'),
+        [2, 4, 5],
+    ),
+    'a sort': (
+        lambda d, _: d.sort('speed'),
+        lambda d, _: d.sort_values('speed'),
+        [1, 3, 0, 5, 2, 4],
+    ),
+    'a left join that repeats a row': (
+        lambda d, other: d.join(other, on='speed', how='left', maintain_order='left_right'),
+        lambda d, other: d.merge(other, on='speed', how='left'),
+        [0, 1, 1, 2, 3, 4, 5],
+    ),
+    'a slice': (
+        lambda d, _: d.slice(1, 3),
+        lambda d, _: d.iloc[1:4],
+        [1, 2, 3],
+    ),
+    'a mask': (
+        lambda d, _: d.filter(pl.Series([True, False, True, True, False, True])),
+        lambda d, _: d[np.array([True, False, True, True, False, True])],
+        [0, 2, 3, 5],
+    ),
+}
+_STEPS['a chain of them all'] = (
+    lambda d, other: _STEPS['a mask'][0](_STEPS['a new column'][0](d, other), other)
+    .filter(pl.col('speed') > 1.5).sort('speed', descending=True)
+    .join(other, on='speed', how='left', maintain_order='left_right').slice(0, 3),
+    lambda d, other: _STEPS['a mask'][1](_STEPS['a new column'][1](d, other), other)
+    .query('speed > 1.5').sort_values('speed', ascending=False)
+    .merge(other, on='speed', how='left').iloc[0:3],
+    [2, 5, 0],
+)
+
+
+@pytest.fixture(params=['copy-on-write', 'no copy-on-write'])
+def _pandas_mode(request):
+    """pandas 3, or pandas 2 with copy-on-write on and off (off is its default)"""
+    if pd.__version__ >= '3':
+        if request.param == 'no copy-on-write':
+            pytest.skip('pandas 3 always copies on write')
+        yield
+    else:
+        with pd.option_context('mode.copy_on_write', request.param == 'copy-on-write'):
+            yield
+
+
+@pytest.mark.parametrize('name', list(_STEPS))
+def test_each_step_matches_the_bare_polars_frame(polars_fc, name):
+    step, _, ids = _STEPS[name]
+    lazy = polars_fc.pipe(lambda d: isinstance(d, pl.LazyFrame))
+    other = pl.LazyFrame(_JOINED) if lazy else pl.DataFrame(_JOINED)
+    out = polars_fc.pipe(step, other)
+    assert type(out) is FeatureCollection
+    _matched(out, ids)
+    bare = step(pl.DataFrame(_data()), pl.DataFrame(_JOINED))
+    held = out.collect() if lazy else out
+    for column in bare.columns:
+        assert held[column].equals(bare[column])
+    _matched(polars_fc)
+
+
+@pytest.mark.parametrize('name', list(_STEPS))
+def test_each_step_matches_the_bare_pandas_frame_and_polars(_pandas_mode, name):
+    polars_step, step, ids = _STEPS[name]
+    frame = pd.DataFrame(_data())
+    before = frame.copy()
+    fc = FeatureCollection.from_pandas(frame, **_FIELDS)
+    out = fc.pipe(step, pd.DataFrame(_JOINED))
+    assert type(out) is FeatureCollection
+    _matched(out, ids)
+    bare = step(pd.DataFrame(_data()), pd.DataFrame(_JOINED))
+    for column in bare.columns:
+        assert out[column].tolist() == bare[column].tolist()
+        assert out[column].index.equals(bare.index)
+    assert _polars().pipe(polars_step, pl.DataFrame(_JOINED)).to_geojson() == out.to_geojson()
+    _matched(fc)
+    pd.testing.assert_frame_equal(frame, before)

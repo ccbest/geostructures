@@ -220,25 +220,25 @@ def test_from_geopandas_projects_and_frame_crs_wins():
             assert all(_same(a.properties[k], b.properties[k]) for k in b.properties)
 
 
-def test_from_geopandas_takes_frame_calls():
+def test_from_geopandas_holds_frame():
     df = _kinds()
     fc = FeatureCollection.from_geopandas(df)
-    half = fc.query('speed < 12.5')
+    half = fc.pipe(lambda d: d.query('speed < 12.5'))
     assert isinstance(half, FeatureCollection)
     assert len(half) == int((df.speed < 12.5).sum())
     assert [x.properties['count'] for x in half] == df.loc[df.speed < 12.5, 'count'].tolist()
-    ordered = fc.sort_values('count')
+    ordered = fc.pipe(lambda d: d.sort_values('count'))
     assert [x.properties['count'] for x in ordered] == sorted(df['count'].tolist())
     assert list(fc['count']) == df['count'].tolist()
     # The points are lent as longitude and latitude, the times under their own names
-    lent = fc.assign(x=lambda f: f.longitude + f.latitude * 0)
+    lent = fc.pipe(lambda d: d.assign(x=lambda f: f.longitude + f.latitude * 0))
     assert [x.properties['x'] for x in lent] == pytest.approx([x.coordinate.longitude for x in fc])
-    assert fc.datetime_start.tolist() == df.datetime_start.tolist()
+    assert fc['datetime_start'].tolist() == df.datetime_start.tolist()
 
 
-def test_from_geopandas_track_takes_frame_calls():
+def test_from_geopandas_track_holds_frame():
     track = Track.from_geopandas(_kinds())
-    assert isinstance(track.query('speed < 12.5'), Track)
+    assert isinstance(track.pipe(lambda d: d.query('speed < 12.5')), Track)
 
 
 def _no_rows_read(monkeypatch):
@@ -260,7 +260,7 @@ def test_no_dict_per_row_in_or_out(monkeypatch):
         _no_rows_read(patched)
         fc = FeatureCollection.from_geopandas(df)
         out = fc.to_geopandas()
-        half = fc.query('speed < 12.5').to_geopandas()
+        half = fc.pipe(lambda d: d.query('speed < 12.5')).to_geopandas()
     assert not fc._shapes.created().any()
     pd.testing.assert_frame_equal(pd.DataFrame(out.drop(columns='geometry')), _old_data(fc)[list(out.columns[:-1])])
     assert len(half) == int((df.speed < 12.5).sum())
@@ -270,9 +270,15 @@ def test_from_geopandas_leaves_the_frame_alone():
     df = _kinds(10)
     before = df.copy(deep=True)
     fc = FeatureCollection.from_geopandas(df)
-    fc['speed'] = 0.0
-    fc.fillna({'speed_nan': -1.0}, inplace=True)
-    fc.loc[df.index[0], 'name'] = 'changed'
+
+    def _written(d):
+        d['speed'] = 0.0
+        d.fillna({'speed_nan': -1.0}, inplace=True)
+        d.loc[df.index[0], 'name'] = 'changed'
+        return d
+
+    fc = fc.pipe(_written)
+    assert fc[0].properties['name'] == 'changed'
     fc.append(GeoPoint(Coordinate(1., 2.), dt=datetime(2024, 1, 1, tzinfo=UTC), properties={'count': 5}))
     pd.testing.assert_frame_equal(df, before)
     # Nor does a change to the frame reach the collection
@@ -288,7 +294,12 @@ def test_from_geopandas_leaves_the_frame_alone_without_copy_on_write(monkeypatch
     before = df.copy(deep=True)
     fc = FeatureCollection.from_geopandas(df)
     assert not fc._shapes._source.series
-    fc.loc[df.index[0], 'count'] = -1
+
+    def _written(d):
+        d.loc[df.index[0], 'count'] = -1
+        return d
+
+    assert fc.pipe(_written)[0].properties['count'] == -1
     pd.testing.assert_frame_equal(df, before)
     starts = [x.dt.start for x in fc]
     df.loc[df.index[0], 'datetime_start'] = T0 - pd.Timedelta(days=1000)
@@ -303,8 +314,13 @@ def test_from_geopandas_on_pandas_2(copy_on_write):
         df = _kinds(10)
         before = df.copy(deep=True)
         fc = FeatureCollection.from_geopandas(df)
-        fc['speed'] *= 2
-        fc.loc[df.index[0], 'count'] = -1
+
+        def _written(d):
+            d['speed'] *= 2
+            d.loc[df.index[0], 'count'] = -1
+            return d
+
+        fc = fc.pipe(_written)
         out = fc.to_geopandas()
         out.loc[0, 'flag'] = not out.loc[0, 'flag']
         pd.testing.assert_frame_equal(df, before)
@@ -316,7 +332,7 @@ def test_from_geopandas_on_pandas_2(copy_on_write):
 
 
 def _readers():
-    """A collection of points from every reader, and after as_frame and frame calls"""
+    """A collection of points from every reader, and after as_frame and pipe"""
     df = _kinds(30)
     data = pd.DataFrame(df.drop(columns='geometry')).assign(
         longitude=df.geometry.x, latitude=df.geometry.y)
@@ -335,7 +351,7 @@ def _readers():
     rows = [{'a': 1, 'b': 'x'}, {'a': 2}, {'c': None}, {'b': 'y', 'a': None}]
     return {
         'geopandas': geopandas,
-        'geopandas, a frame call': geopandas.query('speed < 12.5'),
+        'geopandas, a pipe': geopandas.pipe(lambda d: d.query('speed < 12.5')),
         'geopandas, Z': FeatureCollection.from_geopandas(_kinds(5, z=True)),
         'geopandas, untimed': FeatureCollection.from_geopandas(df.drop(columns=['datetime_start', 'datetime_end'])),
         'geopandas, as polars': geopandas.as_frame('polars'),
@@ -343,7 +359,7 @@ def _readers():
         'pandas': FeatureCollection.from_pandas(data),
         'polars': FeatureCollection.from_polars(polars),
         'polars, lazy': FeatureCollection.from_polars(polars.lazy()),
-        'polars, lazy, a frame call': FeatureCollection.from_polars(polars.lazy()).filter(pl.col('k') > 3),
+        'polars, lazy, a pipe': FeatureCollection.from_polars(polars.lazy()).pipe(lambda d: d.filter(pl.col('k') > 3)),
         'polars, as pandas': FeatureCollection.from_polars(polars).as_frame('pandas'),
         'shapely': FeatureCollection.from_shapely(df.geometry),
         'shapely, as polars': FeatureCollection.from_shapely(df.geometry).as_frame('polars'),
@@ -358,7 +374,7 @@ def _readers():
             np.arange(3.), np.arange(3.), properties=[{'a': 1}, None, {'b': 2}])),
         'mixed shapes': FeatureCollection.from_geopandas(_with_a_line(df)),
         'geojson': FeatureCollection.from_geojson(FeatureCollection(shapes).to_geojson()),
-        'empty after a frame call': geopandas.query('speed < -1'),
+        'empty after a pipe': geopandas.pipe(lambda d: d.query('speed < -1')),
     }
 
 
@@ -457,8 +473,7 @@ def test_to_geopandas_without_copy_on_write(monkeypatch):
 
 def test_never_visible():
     fc = FeatureCollection.from_geopandas(_kinds(6))
-    called = fc.query('speed >= 0').sort_values('count')
-    called['extra'] = called['count'] * 2
+    called = fc.pipe(lambda d: d.query('speed >= 0').sort_values('count').assign(extra=lambda x: x['count'] * 2))
     for out in (fc.to_geopandas(), called.to_geopandas(), called.to_geopandas(['speed', 'extra'])):
         shown = repr(out) + repr(list(out.columns)) + out.to_string()
         assert '__row' not in shown
@@ -498,9 +513,9 @@ def test_as_frame_then_a_frame_call(tool):
     ):
         framed = fc.as_frame(tool)
         if tool == 'polars':
-            out = framed.filter(pl.col('longitude') > 5)
+            out = framed.pipe(lambda d: d.filter(pl.col('longitude') > 5))
         else:
-            out = framed.query('longitude > 5')
+            out = framed.pipe(lambda d: d.query('longitude > 5'))
         assert [x.coordinate for x in out] == [x.coordinate for x in fc if x.coordinate.longitude > 5]
         table = framed.to_polars()
         assert not [x for x in table.columns if x.startswith(('__row', '__gs_'))]

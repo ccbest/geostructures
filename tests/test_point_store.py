@@ -277,19 +277,19 @@ def test_polars_held_z_and_m():
     _check_ids(fc.filter_by_dt(T0 + timedelta(hours=3)), [3])
 
     # Frame calls take the store with the rows
-    _check_ids(fc.sort('speed', descending=True), [1, 2, 3, 4, 5, 0])
-    _check_ids(fc.filter(pl.col('speed') > 2), [1, 2, 3])
-    _check_ids(fc.head(2), [0, 1])
-    _check_ids(fc.lazy().filter(pl.col('id') > 3), [4, 5])
+    _check_ids(fc.pipe(lambda d: d.sort('speed', descending=True)), [1, 2, 3, 4, 5, 0])
+    _check_ids(fc.pipe(lambda d: d.filter(pl.col('speed') > 2)), [1, 2, 3])
+    _check_ids(fc.pipe(lambda d: d.head(2)), [0, 1])
+    _check_ids(fc.lazy().pipe(lambda d: d.filter(pl.col('id') > 3)), [4, 5])
 
 
 def test_lazy_polars_held_z_and_m():
     pl = pytest.importorskip('polars')
     fc = _held(FeatureCollection.from_polars(_frame().lazy()))
     _check_ids(fc, list(range(N)))
-    out = fc.filter(pl.col('speed') > 2).sort('id', descending=True)
+    out = fc.pipe(lambda d: d.filter(pl.col('speed') > 2).sort('id', descending=True))
     _check_ids(out, [3, 2, 1])
-    _check_ids(fc.sort('speed').collect(), [0, 5, 4, 3, 2, 1])
+    _check_ids(fc.pipe(lambda d: d.sort('speed')).collect(), [0, 5, 4, 3, 2, 1])
 
 
 def test_pandas_held_z_and_m():
@@ -301,7 +301,7 @@ def test_pandas_held_z_and_m():
     })
     fc = _held(FeatureCollection.from_pandas(frame))
     _check_ids(fc, list(range(N)))
-    _check_ids(fc.sort_values('speed', ascending=False), [1, 2, 3, 4, 5, 0])
+    _check_ids(fc.pipe(lambda d: d.sort_values('speed', ascending=False)), [1, 2, 3, 4, 5, 0])
     _check_ids(fc.filter_by_dt(T0 + timedelta(hours=1)), [1])
 
 

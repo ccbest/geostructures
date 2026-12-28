@@ -9,7 +9,6 @@ __all__ = [
 
 import contextlib
 from datetime import datetime, timezone
-import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -79,7 +78,7 @@ class _PandasRows(Sequence[Dict]):
 
     @property
     def frame_calls(self) -> '_PandasFrameCalls':
-        """What frame calls need to know about pandas (see geostructures._frame_calls)"""
+        """What pipe needs to know about pandas (see geostructures._frame_calls)"""
         return _PandasFrameCalls(self)
 
     def kept(self, pd: Any, values: np.ndarray, index: Any) -> Any:
@@ -145,23 +144,10 @@ def _warn_old(pd: Any) -> None:
         )
 
 
-def _names(row: str, value: Any) -> bool:
-    """Whether value (a call's arguments) holds the name row, in a string or a container"""
-    if isinstance(value, str):
-        return re.search(rf'(?<![\w.]){re.escape(row)}(?!\w)', value) is not None
-    if isinstance(value, dict):
-        value = list(value.values())
-    if isinstance(value, (list, tuple, set)):
-        return any(_names(row, x) for x in value)
-    return False
-
-
 class _PandasFrameCalls:
     """
-    The pandas part of frame calls on a collection holding a pandas.DataFrame
-    (see geostructures._frame_calls): lending columns, reading '__row' back,
-    the methods that summarise a frame rather than give its rows, and the
-    calls that change the frame in place.
+    The pandas part of pipe on a collection holding a pandas.DataFrame (see
+    geostructures._frame_calls): lending columns and reading '__row' back.
 
     '__row' is lent as a column of its own type (see
     geostructures._pandas_row), which pandas' value calls (arithmetic, clip,
@@ -175,67 +161,13 @@ class _PandasFrameCalls:
     tool = 'pandas'
     lazy = False
 
-    # fc[['a', 'b']] is how pandas chooses columns, so it keeps the rows
-    column_lists = True
-
-    # Read through a proxy (see _frame_calls.Indexer): what they give is
-    # treated as a call's result, and a write through them is a change in place
-    indexers = frozenset({'at', 'iat', 'iloc', 'loc'})
+    # collect() and lazy() are Polars' (see _frame_calls.frame_kind)
+    kinds: Tuple[str, ...] = ()
 
     hidden: Tuple[str, ...] = ()
 
-    # Never the collection's rows: they run on the frame without '__row', and
-    # what they give back is returned as it is. The first group reduce the
-    # frame keeping its column names (so they would give a '__row' of
-    # statistics); the next read or compare whole rows, which '__row' would
-    # make all different, or draw them, or read columns by name; the last
-    # reshape, turning column names into values, so '__row' would become data
-    summaries = frozenset({
-        'agg', 'aggregate', 'all', 'any', 'corr', 'corrwith', 'count', 'cov', 'describe',
-        'idxmax', 'idxmin', 'kurt', 'kurtosis', 'max', 'mean', 'median', 'memory_usage',
-        'min', 'mode', 'nunique', 'prod', 'product', 'quantile', 'sem', 'skew', 'std',
-        'sum', 'value_counts', 'var',
-        'boxplot', 'duplicated', 'equals', 'get', 'hist', 'info', 'items', 'iterrows',
-        'itertuples', 'keys', 'transpose',
-        'melt', 'pivot', 'pivot_table', 'stack', 'unstack',
-        # Groups and windows (step 5 designs grouping)
-        'ewm', 'expanding', 'groupby', 'resample', 'rolling',
-    })
-
-    # Methods that change the frame they are called on, rather than give a new one
-    _in_place = frozenset({'insert', 'pop', 'update'})
-
     def __init__(self, rows: _PandasRows):
         self._rows = rows
-
-    @staticmethod
-    def call(  # pylint: disable=too-many-arguments
-        frame: Any, row: str, name: str, args: Tuple, kwargs: Dict[str, Any]
-    ) -> Any:
-        """
-        The frame's method name, called on the lent frame. A call that names
-        '__row' (drop, query, eval) or counts the columns (set_axis) is first
-        tried on the frame without it and without rows, so that it fails as
-        it would were '__row' not there. A function given to pipe may change
-        the frame in place, so it gets one of its own, in the safe mode for
-        writes: the lent frame stays as it was, to compare the result with
-        """
-        if name == 'pipe':
-            with _PandasFrameCalls.writing():
-                return frame.copy(deep=False).pipe(*args, **kwargs)
-        if name == 'drop_duplicates' and not args and kwargs.get('subset') is None:
-            # Over every column but '__row', which differs on every row
-            kwargs = {**kwargs, 'subset': [x for x in frame.columns if x != row]}
-        if name in ('drop', 'eval', 'query', 'set_axis'):
-            axis = kwargs['axis'] if 'axis' in kwargs else args[1] if len(args) > 1 else 0
-            columns = name == 'set_axis' and axis in (1, 'columns')
-            if columns or _names(row, (args, kwargs)):
-                probe = _PandasFrameCalls.data(frame.iloc[:0], [row])
-                getattr(probe, name)(*args, **{**kwargs, **({'inplace': False} if 'inplace' in kwargs else {})})
-            if columns:
-                labels = [*(args[0] if args else kwargs['labels']), row]
-                args, kwargs = (labels, *args[1:]), {k: v for k, v in kwargs.items() if k != 'labels'}
-        return getattr(frame, name)(*args, **kwargs)
 
     @staticmethod
     def columns(frame: Any) -> List[str]:
@@ -271,18 +203,6 @@ class _PandasFrameCalls:
             return pd.DataFrame(index=frame.index)
         return pd.DataFrame({x: frame[x] for x in keep}, copy=False)
 
-    @staticmethod
-    def described(name: str, empty: Any, n: int) -> Tuple[bool, Any]:
-        """
-        An attribute read from the names and types alone (empty is the lent
-        frame without rows and without '__row'), so that reading it lends nothing
-        """
-        if name in ('columns', 'dtypes'):
-            return True, getattr(empty, name)
-        if name == 'shape':
-            return True, (n, empty.shape[1])
-        return False, None
-
     def drop(self, frame: Any, names: List[str]) -> Any:
         """A frame handed to the user, without the columns names"""
         return self.data(frame, names)
@@ -298,54 +218,21 @@ class _PandasFrameCalls:
         return list(frame.dtypes.items())
 
     @staticmethod
-    def empty(frame: Any) -> Any:
-        """The frame's columns, without rows"""
-        return frame.iloc[:0]
-
-    @staticmethod
     def fields(frame: Any) -> Dict[str, List[str]]:  # pylint: disable=unused-argument
         """The struct columns of frame: pandas has none"""
         return {}
 
     @staticmethod
+    def frame_class() -> Any:
+        """The tool's class of frame"""
+        import pandas as pd  # pylint: disable=import-outside-toplevel
+
+        return pd.DataFrame
+
+    @staticmethod
     def held(frame: Any, n: int) -> _PandasRows:  # pylint: disable=unused-argument
         """The data of a collection of n rows"""
         return _PandasRows(frame)
-
-    def indexer_key(  # pylint: disable=too-many-arguments
-        self, indexer: str, key: Any, frame: Any, row: str, write: bool = False
-    ) -> Any:
-        """
-        The key for indexer (loc, iloc, at, iat) on the lent frame, whose
-        last column is '__row': a column's position (iloc, iat) counts the
-        other columns alone, and choosing every column by position keeps
-        '__row', as choosing them by label (loc) does; a column label of
-        '__row' (loc, at) raises pandas' own KeyError. A key to write to
-        (write) chooses the other columns alone, a whole row among them
-        """
-        import pandas as pd  # pylint: disable=import-outside-toplevel
-
-        if write and indexer in ('loc', 'iloc') and not isinstance(key, tuple):
-            key = (key, slice(None))
-        if not isinstance(key, tuple) or len(key) != 2:
-            return key
-        rows, columns = key
-        if indexer in ('loc', 'at'):
-            labels = columns if isinstance(columns, list) else [columns]
-            if any(isinstance(x, str) and x == row for x in labels):
-                getattr(self.data(frame.iloc[:0], [row]), indexer)[key]  # pylint: disable=expression-not-assigned
-            if write and indexer == 'loc' and not pd.api.types.is_scalar(columns):
-                # The labels chosen from a frame without '__row'
-                return rows, list(self.data(frame.iloc[:0], [row]).loc[:, columns].columns)
-            return key
-        # The columns chosen, by position, from a frame without '__row'
-        probe = pd.DataFrame(columns=range(frame.shape[1] - 1))
-        chosen = probe.iloc[:, columns]
-        if isinstance(chosen, pd.Series):
-            return rows, chosen.name
-        positions = list(chosen.columns)
-        whole = len(positions) == probe.shape[1] and not write
-        return rows, (positions + [len(positions)] if whole else positions)
 
     @staticmethod
     def is_frame(value: Any) -> bool:
@@ -353,21 +240,6 @@ class _PandasFrameCalls:
         import pandas as pd  # pylint: disable=import-outside-toplevel
 
         return isinstance(value, pd.DataFrame)
-
-    @staticmethod
-    def is_missing_mask(key: Any) -> bool:
-        """Whether key is a boolean mask with missing values"""
-        import pandas as pd  # pylint: disable=import-outside-toplevel
-
-        return (
-            isinstance(key, (pd.Series, pd.api.extensions.ExtensionArray))
-            and pd.api.types.is_bool_dtype(key.dtype) and bool(key.isna().any())
-        )
-
-    @staticmethod
-    def item_key(key: Any, frame: Any, row: str) -> Any:  # pylint: disable=unused-argument
-        """The key for frame[key]: pandas takes a tuple as one column label"""
-        return key
 
     @staticmethod
     def kept_fields(frame: Any, keep: Dict[str, List[str]]) -> Any:  # pylint: disable=unused-argument
@@ -422,14 +294,20 @@ class _PandasFrameCalls:
 
         return [x for x, y in frame.dtypes.items() if isinstance(y, RowDtype)]
 
-    def mutates(self, name: str, kwargs: Dict[str, Any]) -> bool:
-        """Whether the method name changes the frame it is called on"""
-        return name in self._in_place or kwargs.get('inplace') is True
-
     @staticmethod
     def named(frame: Any, names: List[str]) -> Any:
         """frame with its columns named names, in order"""
         return frame.set_axis(names, axis=1)
+
+    @staticmethod
+    def pipe(frame: Any, function: Any, args: Tuple, kwargs: Dict[str, Any]) -> Any:
+        """
+        function called on the lent frame. It may change the frame in place,
+        so it gets one of its own, in the safe mode for writes: the lent
+        frame stays as it was, to compare the result with
+        """
+        with _PandasFrameCalls.writing():
+            return frame.copy(deep=False).pipe(function, *args, **kwargs)
 
     @staticmethod
     def positions(frame: Any, row: str) -> Tuple[str, Optional[np.ndarray]]:
@@ -482,11 +360,6 @@ class _PandasFrameCalls:
         if len(index) and pd.api.types.is_integer_dtype(index.dtype):
             start = int(index.max()) + 1
         return pd.DataFrame(rows, index=pd.RangeIndex(start, start + len(rows)))
-
-    @staticmethod
-    def shows_plan(name: str, kwargs: Dict[str, Any]) -> bool:  # pylint: disable=unused-argument
-        """Whether the call shows a plan as built: pandas has none"""
-        return False
 
     @staticmethod
     def unchanged(result: Any, lent: Any, row: str) -> bool:

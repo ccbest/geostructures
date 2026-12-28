@@ -2,6 +2,7 @@
 from datetime import datetime, time, timezone
 import os
 import tempfile
+import warnings
 from zipfile import ZipFile
 
 import numpy as np
@@ -281,11 +282,13 @@ def test_filter_by_property():
     )
 
     # Test for equality
-    filtered = collection.filter_by_property('example', lambda x: x == 'red')
-    assert len(filtered.geoshapes) == 1
+    with pytest.warns(DeprecationWarning, match=r'filter_by_property is deprecated.*fc\.pipe\(.*as_frame') as caught:
+        filtered = collection.filter_by_property('example', lambda x: x == 'red')
+    assert [x.filename for x in caught] == [__file__]
+    assert filtered == FeatureCollection([collection[0]])
 
     # Test for property not found
-    with pytest.raises(KeyError):
+    with pytest.warns(DeprecationWarning), pytest.raises(KeyError):
         collection.filter_by_property('nonexistent_property', lambda x: x == 'red')
 
 def test_collection_from_geopandas():
@@ -1200,16 +1203,18 @@ def test_track_mutation():
 def test_collection_filter():
     shapes = [GeoPoint(Coordinate(float(i), 0.0), dt=datetime(2020, 1, i + 1)) for i in range(4)]
     fcol = FeatureCollection(shapes)
-    with pytest.warns(DeprecationWarning, match=r'use filter_by_predicate\(function\)'):
+    with pytest.warns(DeprecationWarning, match=r'(?s)pipe.*as_frame.*use filter_by_predicate\(function\)') as caught:
         assert fcol.filter(lambda x: x.centroid.longitude > 1) == FeatureCollection(shapes[2:])
+    assert [x.filename for x in caught] == [__file__]
     with pytest.warns(DeprecationWarning):
         assert fcol.filter(predicate=lambda x: x.centroid.longitude > 1) == FeatureCollection(shapes[2:])
 
-    # Anything but one function behaves as before on a collection built from shapes
-    with pytest.warns(DeprecationWarning), pytest.raises(TypeError):
-        fcol.filter(1)
-    with pytest.warns(DeprecationWarning), pytest.raises(TypeError):
-        fcol.filter()
+    # Anything but one function says to use pipe, without the warning
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        for args, kwargs in (((1,), {}), ((), {}), ((len, len), {}), ((), {'name': len}), ((), {'speed': 5})):
+            with pytest.raises(TypeError, match=r'with pipe: fc\.pipe'):
+                fcol.filter(*args, **kwargs)
 
 
 def test_collection_filter_by_predicate():

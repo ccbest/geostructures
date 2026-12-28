@@ -346,7 +346,7 @@ def test_each_cell(cls, holder, tool):
         starts = [x.start for x in out]
         assert starts == sorted(starts)
     takes = tool != 'light' and not (holder == 'list' and tool == 'light')
-    assert _frame_calls.takes_frame_calls(out) is takes
+    assert _frame_calls.holds_frame(out) is takes
 
 
 @pytest.mark.parametrize('holder', ['polars', 'pandas', 'lazy'])
@@ -376,7 +376,7 @@ def test_a_list_into_a_frame_takes_the_default_names():
     assert fc.to_polars().columns[-5:] == [
         'datetime_start', 'datetime_end', 'geometry_type', 'longitude', 'latitude',
     ]
-    lent = fc.filter(pl.col('longitude') > 0)
+    lent = fc.pipe(lambda d: d.filter(pl.col('longitude') > 0))
     assert len(lent) == 3
 
 
@@ -393,7 +393,7 @@ def test_z_survives_each_cell():
 def test_a_lazy_chain_resolves_and_is_checked():
     frame = _polars_frame(40)
     lazy = FeatureCollection.from_polars(frame.lazy(), **KW)
-    chain = lazy.filter(pl.col('id') > 10).sort('id', descending=True)
+    chain = lazy.pipe(lambda d: d.filter(pl.col('id') > 10).sort('id', descending=True))
     assert '_pending' in chain.__dict__
     for tool in ('light', 'pandas'):
         out = chain.as_frame(tool)
@@ -416,22 +416,22 @@ def test_a_lazy_track_stays_a_track():
         assert type(track.as_frame(tool)) is Track
 
 
-# ---------------------------------------------------------------- frame calls after as_frame
+# ---------------------------------------------------------------- pipe after as_frame
 
 
 @pytest.mark.parametrize('holder', ['list', 'light', 'polars', 'lazy', 'pandas'])
 def test_frame_calls_after_as_frame(holder):
     fc = _holders()[holder]
     polars_fc = fc.as_frame('polars')
-    assert len(polars_fc.filter(pl.col('id') > 2)) == 3
+    assert len(polars_fc.pipe(lambda d: d.filter(pl.col('id') > 2))) == 3
     pandas_fc = fc.as_frame('pandas')
-    assert len(pandas_fc.query('id > 2')) == 3
+    assert len(pandas_fc.pipe(lambda d: d.query('id > 2'))) == 3
     light = fc.as_frame('light')
-    with pytest.raises(AttributeError, match=r"use fc.as_frame\('polars'\) or fc.as_frame\('pandas'\) first\)$"):
+    with pytest.raises(AttributeError, match=r"use fc.as_frame\('polars'\) or fc.as_frame\('pandas'\) first, and run the frame's methods through pipe\)$"):
         light.head(2)
-    with pytest.raises(AttributeError, match=r"use fc.as_frame\('pandas'\) first\)$"):
+    with pytest.raises(AttributeError, match=r"use fc.as_frame\('pandas'\) first, and run the frame's methods through pipe\)$"):
         light.query('id > 2')
-    with pytest.raises(AttributeError, match=r"use fc.as_frame\('polars'\) first\)$"):
+    with pytest.raises(AttributeError, match=r"use fc.as_frame\('polars'\) first, and run the frame's methods through pipe\)$"):
         light.with_columns()
 
 
@@ -451,14 +451,11 @@ def test_a_frame_call_on_other_shapes_says_points_only():
 def test_a_shapes_properties_follow_the_frame(tool):
     fc = FeatureCollection(_shapes()).as_frame(tool)
     if tool == 'polars':
-        out = fc.with_columns(knots=pl.col('speed') * 2)
+        out = fc.pipe(lambda d: d.with_columns(knots=pl.col('speed') * 2))
     else:
-        out = fc.assign(knots=lambda df: df['speed'] * 2)
+        out = fc.pipe(lambda d: d.assign(knots=lambda df: df['speed'] * 2))
     assert [x.properties['knots'] for x in out] == [i * 3.0 for i in range(6)]
     assert 'knots' not in fc[0].properties
-    if tool == 'pandas':
-        fc['added'] = 1
-        assert fc[3].properties['added'] == 1
 
 
 # ---------------------------------------------------------------- errors
@@ -673,12 +670,18 @@ def test_a_lazy_frames_shapes_are_handed_out_one_at_a_time():
 def test_writes_to_one_holder_never_reach_another():
     polars_fc = FeatureCollection.from_polars(_polars_frame(), **KW)
     pandas_fc = polars_fc.as_frame('pandas')
-    pandas_fc['id'] = 0
-    pandas_fc.loc[pandas_fc['name'] == 'p1', 'name'] = 'changed'
+
+    def _written(d):
+        d['id'] = 0
+        d.loc[d['name'] == 'p1', 'name'] = 'changed'
+        return d
+
+    changed = pandas_fc.pipe(_written)
+    assert pandas_fc.to_pandas()['id'].tolist() == list(range(6))
     assert polars_fc.to_polars()['id'].to_list() == list(range(6))
     assert polars_fc.to_polars()['name'][1] == 'p1'
-    again = pandas_fc.as_frame('polars')
-    pandas_fc['name'] = 'later'
+    again = changed.as_frame('polars')
+    assert changed.pipe(lambda d: d.assign(name='later'))['name'].tolist() == ['later'] * 6
     assert again.to_polars()['name'][1] == 'changed'
 
 
@@ -751,7 +754,7 @@ def test_a_typo_gets_the_plain_attribute_error():
     assert str(error.value) == "'FeatureCollection' object has no attribute 'lenght'"
     assert error.value.name == 'lenght' and error.value.obj is fc
     track = Track(_timed_shapes())
-    with pytest.raises(AttributeError, match=r"as_frame\('pandas'\) first\)$"):
+    with pytest.raises(AttributeError, match=r"as_frame\('pandas'\) first, and run the frame's methods through pipe\)$"):
         track.insert(0, 'k', 1)
 
 
@@ -760,7 +763,7 @@ def test_the_hint_names_only_an_installed_tool(monkeypatch, installed):
     fc = FeatureCollection(_shapes())
     other = 'pandas' if installed == 'polars' else 'polars'
     monkeypatch.setitem(sys.modules, other, None)
-    with pytest.raises(AttributeError, match=rf"use fc.as_frame\('{installed}'\) first\)$"):
+    with pytest.raises(AttributeError, match=rf"use fc.as_frame\('{installed}'\) first, and run the frame's methods through pipe\)$"):
         fc.head()
 
 
@@ -809,8 +812,8 @@ def test_the_converted_columns_are_kept_and_reused():
     assert all(third.get_column(x).equals(converted[x]) for x in converted)
     held = fc.as_frame('polars')
     assert_frame_equal(held._shapes._source.properties.frame, uncached)
-    # A frame call on the moved collection leaves the kept columns as they were
-    held.with_columns(pl.col('speed') * 2)
+    # A pipe on the moved collection leaves the kept columns as they were
+    held.pipe(lambda d: d.with_columns(pl.col('speed') * 2))
     assert_frame_equal(fc.to_polars(), second)
     fc.append(GeoPoint(Coordinate(0, 0), properties={'id': 99}))
     assert fc.to_polars()['id'].to_list()[-1] == 99

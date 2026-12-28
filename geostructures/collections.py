@@ -29,8 +29,8 @@ from geostructures._as_frame import as_frame as frame_holder
 from geostructures._crs import WGS84, is_wgs84, project_geometries
 from geostructures._columnar import ShapeColumns, points_in_shape, shape_envelope
 from geostructures._frame_calls import (
-    frame_assign, frame_attribute, frame_call, frame_item, frame_names, is_tool_frame,
-    refuse_in_place, takes_frame_calls,
+    frame_attribute, frame_column, frame_kind, frame_pipe, holds_frame, key_error,
+    refuse_in_place,
 )
 from geostructures._frame_in_place import (
     frame_added, frame_clear, frame_delete, frame_extend, frame_insert, frame_pop, frame_set,
@@ -52,6 +52,11 @@ from geostructures.utils.conditional_imports import import_optional
 
 
 _COL_TYPE = TypeVar('_COL_TYPE', bound='CollectionBase')
+
+
+# What the deprecated filters say to use instead
+_PIPE_FILTER = "fc.pipe(lambda d: d.filter(pl.col('speed') > 5)), or d[d['speed'] > 5] on pandas"
+_AS_FRAME_FIRST = "call fc.as_frame('polars') or fc.as_frame('pandas') first if it holds no frame"
 
 
 def _intersects_time_rule(columns: ShapeColumns, dt: TimeInterval) -> np.ndarray:
@@ -78,19 +83,6 @@ class _bounds_property(cached_property):  # pylint: disable=too-few-public-metho
         return super().__get__(instance, owner)
 
 
-# No argument given (see _single_argument)
-_MISSING = object()
-
-
-def _single_argument(args: Tuple, kwargs: Dict[str, Any], keyword: str) -> Any:
-    """The one argument given, by position or as keyword; _MISSING otherwise"""
-    if len(args) == 1 and not kwargs:
-        return args[0]
-    if not args and list(kwargs) == [keyword]:
-        return kwargs[keyword]
-    return _MISSING
-
-
 def _property_keys(rows: List[Dict]) -> List[str]:
     """
     Every key of the rows' properties, in the order first seen, with the
@@ -99,6 +91,15 @@ def _property_keys(rows: List[Dict]) -> List[str]:
     keys = list(dict.fromkeys(key for row in rows for key in row))
     times = [x for x in ('datetime_start', 'datetime_end') if x in keys]
     return [x for x in keys if x not in times] + times
+
+
+def _check_argument(fc: 'CollectionBase', name: str, shape: Any) -> None:
+    """TypeError for fc.name(shape) on a collection holding a frame, where shape is not a shape"""
+    if not isinstance(shape, BaseShape) and holds_frame(fc):
+        raise TypeError(
+            f"{name}() takes a shape, not {type(shape).__name__}. The frame's own methods run "
+            'through pipe: fc.pipe(function), whose function is given the frame'
+        )
 
 
 def _check_shapes(shapes: Sequence[Any]) -> None:
@@ -233,34 +234,22 @@ class CollectionBase:
         raise NotImplementedError  # pragma: no cover
 
     def pop(self, index: int = -1) -> BaseShape:
-        """
-        Remove and return the shape at index (default last).
-
-        On a collection holding a frame (see __getattr__), anything other
-        than a position is the frame's own pop: fc.pop('speed') on pandas
-        """
-        if not isinstance(index, (int, np.integer)) and takes_frame_calls(self):
-            return frame_call(self, 'pop', (index,), {})
+        """Remove and return the shape at index (default last)"""
+        if not isinstance(index, (int, np.integer)) and holds_frame(self):
+            raise TypeError(
+                f'pop() takes a position, not {type(index).__name__}. Drop a column with pipe, '
+                'as in fc.pipe(lambda d: d.drop(...))'
+            )
         shape = frame_pop(self, index)
         if shape is not None:
             return shape
         return self._modify().pop(index)
 
-    def remove(self, *args: Any, **kwargs: Any):
-        """
-        Remove the first occurrence of shape; raises ValueError if absent.
-
-        On a collection holding a frame (see __getattr__), anything other than
-        a shape is the frame's own remove: fc.remove(pl.col('speed') > 40)
-        """
-        shape = _single_argument(args, kwargs, 'shape')
-        if not isinstance(shape, BaseShape) and takes_frame_calls(self):
-            return frame_call(self, 'remove', args, kwargs)
-        if shape is _MISSING:
-            raise TypeError('remove() takes one argument, the shape to remove')
+    def remove(self, shape: BaseShape):
+        """Remove the first occurrence of shape; raises ValueError if absent"""
+        _check_argument(self, 'remove', shape)
         refuse_in_place(self)
         del self[self._shapes.index(shape)]
-        return None
 
     def clear(self):
         """Remove every shape"""
@@ -272,18 +261,9 @@ class CollectionBase:
         """The position of the first occurrence of shape; raises ValueError if absent"""
         return self.geoshapes.index(shape)
 
-    def count(self, *args: Any, **kwargs: Any) -> Any:
-        """
-        The number of occurrences of shape.
-
-        On a collection holding a frame (see __getattr__), anything other
-        than a shape is the frame's own count: fc.count()
-        """
-        shape = _single_argument(args, kwargs, 'shape')
-        if not isinstance(shape, BaseShape) and takes_frame_calls(self):
-            return frame_call(self, 'count', args, kwargs)
-        if shape is _MISSING:
-            raise TypeError('count() takes one argument, the shape to count')
+    def count(self, shape: BaseShape) -> int:
+        """The number of occurrences of shape"""
+        _check_argument(self, 'count', shape)
         return self.geoshapes.count(shape)
 
     def __iadd__(self, other):
@@ -304,67 +284,11 @@ class CollectionBase:
         """The number of shapes"""
         return len(self._shapes)
 
-    def __dir__(self):
-        """The collection's own names, and the held frame's public names (see __getattr__)"""
-        return sorted(set(super().__dir__()) | set(frame_names(self)))
-
     def __getattr__(self, name: str):
         """
-        Frame calls. A collection read by from_polars (from a DataFrame or a
-        LazyFrame) or from_pandas hands a name it does not have to the frame
-        it holds, so the frame tool's own methods can be called on it in the
-        tool's own syntax:
-
-            fc.filter(pl.col('speed') > 5).sort('datetime_start')
-            fc.query('speed > 5').sort_values('datetime_start')
-
-        For the length of each call the frame also holds each point's
-        longitude and latitude and its start and end times, under the names
-        the source gave them (a source read with a crs lends 'longitude' and
-        'latitude', in WGS84), so they can be used in the call; a change made
-        to one of them is not kept. The result is a collection again when it
-        is the collection's rows (filtered, reordered or repeated), with each
-        row's point and time kept with it. Anything else is the tool's own
-        result: a Series, a summary such as describe(), or a frame that no
-        longer has the collection's rows (with a warning).
-
-        Exports (to_..., write_...) and summaries run on the frame with the
-        lent columns. A collection built from shapes takes no frame calls.
-
-        Each call also lends '__row', each row's position, which is how the
-        rows are followed through the call. Expressions over every column
-        (pl.all().cast(pl.String), pandas astype(str)) reach it, and the
-        result is then the tool's own frame, with a NotACollectionWarning;
-        name the columns instead. A call that gives rows with no point or
-        time (a full join, shift) is refused with a RowsRefusedWarning, and
-        the collection is returned unchanged. A call on a Track whose rows
-        are no longer in time order gives a FeatureCollection, with a
-        TrackOrderWarning. A data column with a lent name keeps it, and the
-        lent column is named gs_<name>.
-
-        Names the collection has itself are its own: filter, count and
-        remove are the frame's unless given a function or a shape; pop,
-        insert and item assignment unless given a position, a shape or a
-        slice; extend when given a frame; copy, clear, index, first and last
-        are always the collection's. See the README, "Frame calls on a collection".
-
-        pipe is stricter: a function that changes one of the lent columns in
-        the collection's rows raises ValueError (on a LazyFrame, when the plan
-        runs), and one that returns None, or a DataFrame when it was given a
-        LazyFrame (or the reverse), raises TypeError.
-
-        On a LazyFrame a call adds to the plan and runs nothing; the rows are
-        worked out (the plan run for them alone) the first time something
-        needs them, such as len(), a shape or geostructures' own methods, and
-        the data stays in the plan. collect() and lazy() give a collection
-        holding the collected or the lazy frame. A collection holding a
-        LazyFrame cannot be changed in place.
-
-        On pandas, a call that changes the frame in place (inplace=True, pop,
-        insert, update, fc['knots'] = ..., a write through loc or iloc) changes
-        the collection's frame and returns what pandas returns; the frame
-        given to from_pandas is never changed. loc, iloc, at and iat give a
-        collection for rows and the tool's own result otherwise.
+        Reached for a name the collection does not have, which raises
+        AttributeError. Where the collection holds a frame that has the name,
+        the message says to use pipe: no name is handed to the frame.
         """
         return frame_attribute(self, name)
 
@@ -560,13 +484,12 @@ class CollectionBase:
         collection (a Track stays a Track, in its order). A collection already
         held by tool is returned itself.
 
-            fc.as_frame('polars').filter(pl.col('speed') > 5)
+            fc.as_frame('polars').pipe(lambda d: d.filter(pl.col('speed') > 5))
 
-        Held by Polars or pandas, the collection takes frame calls (see
-        __getattr__), and a shape it hands out carries its row's properties as
-        the frame has them then: a column added by a frame call shows in
-        fc[i].properties. Held in the light table, or as a list of shapes, it
-        takes none. A collection holding a LazyFrame is collected first (with
+        Held by Polars or pandas, the collection takes pipe, and a shape it
+        hands out carries its row's properties as the frame has them then: a
+        column added in a pipe shows in fc[i].properties. Held in the light
+        table, or as a list of shapes, it does not. A collection holding a LazyFrame is collected first (with
         the check that its rows are still its points, in order) for 'light'
         or 'pandas'; for 'polars' it is itself.
 
@@ -591,31 +514,50 @@ class CollectionBase:
         """
         return frame_holder(self, tool)
 
+    def collect(self: _COL_TYPE, **kwargs: Any) -> _COL_TYPE:
+        """
+        On a collection holding a Polars LazyFrame, a collection of the same
+        class holding the collected DataFrame, with the same rows. The plan is
+        run once, with the check that its rows are still the collection's.
+        Any other collection raises TypeError, or AttributeError where it
+        holds no frame.
+
+        Args:
+            **kwargs:
+                Passed to Polars' own collect (engine='streaming', say)
+
+        Returns:
+            A collection of this one's class
+        """
+        return frame_kind(self, 'collect', kwargs)
+
     def filter(self, *args: Any, **kwargs: Any):
         """
         Filter the collection to the shapes for which a function returns True.
-        Deprecated in this form: use filter_by_predicate.
-
-        On a collection holding a frame (see __getattr__), anything other
-        than one function is the frame's own filter:
-        fc.filter(pl.col('speed') > 5)
+        Deprecated: use pipe for frame code, or filter_by_predicate for a
+        function that tests each shape.
 
         Args:
             predicate:
-                A function accepting a shape and returning a bool
+                A function accepting a shape and returning a bool. Anything
+                else raises TypeError
 
         Returns:
             A shape collection of the same type as the original
         """
-        predicate = _single_argument(args, kwargs, 'predicate')
-        if not callable(predicate) and takes_frame_calls(self):
-            return frame_call(self, 'filter', args, kwargs)
+        given = [*args, *kwargs.values()]
+        if len(given) != 1 or not callable(given[0]) or (kwargs and 'predicate' not in kwargs):
+            raise TypeError(
+                'filter() takes one function, which is given each shape. Filter on the data '
+                f'with pipe: {_PIPE_FILTER} ({_AS_FRAME_FIRST})'
+            )
         warnings.warn(
-            'filter(function) is deprecated; use filter_by_predicate(function)',
+            f'filter(function) is deprecated. Filter on the data with pipe: {_PIPE_FILTER} '
+            f'({_AS_FRAME_FIRST}). To test each shape, use filter_by_predicate(function).',
             DeprecationWarning,
             stacklevel=2,
         )
-        return self.filter_by_predicate(*args, **kwargs)
+        return self.filter_by_predicate(given[0])
 
     def filter_by_predicate(
         self: _COL_TYPE, predicate: Callable[[BaseShape], bool]
@@ -718,6 +660,9 @@ class CollectionBase:
     ) -> _COL_TYPE:
         """
         Filter based on property and the given function.
+        Deprecated: use pipe, which filters on the held frame's columns, or
+        filter_by_predicate for a function that tests each shape.
+
         Args:
             property: The property to filter by.
             func: The function to apply to the property value. e.g.
@@ -725,6 +670,12 @@ class CollectionBase:
         Returns:
             A shape collection of the same type as the original
         """
+        warnings.warn(
+            f'filter_by_property is deprecated. Filter on the data with pipe: {_PIPE_FILTER} '
+            f'({_AS_FRAME_FIRST}). To test each shape, use filter_by_predicate(function).',
+            DeprecationWarning,
+            stacklevel=2,
+        )
         filtered_shapes = []
         for shape in self.geoshapes:
             if property not in shape.properties:
@@ -823,8 +774,7 @@ class CollectionBase:
         see CollectionBase. A dataframe whose every geometry is a point is
         held as from_pandas holds a frame: the attribute columns (other than
         the times) as a pandas DataFrame, the points' coordinates and the
-        times as arrays, so the collection takes pandas' own methods (see
-        __getattr__). The attribute columns share the dataframe's memory
+        times as arrays, so pipe runs pandas code on the collection. The attribute columns share the dataframe's memory
         where pandas copies on write, and are copied where it does not
         (pandas 2 by default), so a later change to either leaves the other
         as it was. Any other dataframe keeps one dict of properties per row.
@@ -928,7 +878,7 @@ class CollectionBase:
         property beside a geometry_type column, and dropped otherwise. The
         points are created as they're accessed (see CollectionBase); neither
         geopandas nor Shapely is needed to read them. A collection of points
-        read this way takes pandas' own methods (see __getattr__).
+        read this way takes pandas code through pipe.
 
         It reads back what to_pandas (or to_polars, converted) writes. A geometry_type column (as
         geostructures writes it: Enum, Categorical or text, every row
@@ -1001,7 +951,7 @@ class CollectionBase:
         stored as a property; the points are created as they're accessed
         (see CollectionBase), and Shapely is not needed until they are
         exported to it. A collection of points read this way takes Polars'
-        own methods (see __getattr__).
+        own syntax through pipe.
 
         It reads back what to_polars (either geometry_as) writes. A geometry_type column (as
         geostructures writes it: Enum, Categorical or text, every row
@@ -1205,6 +1155,75 @@ class CollectionBase:
             points_resolvable=True,
             any_only=True,
         ).any())
+
+    def lazy(self: _COL_TYPE) -> _COL_TYPE:
+        """
+        On a collection holding a Polars frame, a collection of the same class
+        holding a LazyFrame, with the same rows; pipe then adds to its plan
+        and runs nothing until the rows are needed. A collection holding a
+        pandas frame raises TypeError, and one holding no frame AttributeError.
+
+        Returns:
+            A collection of this one's class
+        """
+        return frame_kind(self, 'lazy')
+
+    def pipe(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """
+        Run function on the frame the collection holds, and match the points
+        and times back to the rows it returns. This is how Polars or pandas
+        code runs on a collection's rows:
+
+            fc.pipe(lambda d: d.filter(pl.col('speed') > 5).sort('t'))
+            fc.pipe(lambda d: d.query('speed > 5').sort_values('t'))
+
+        A collection that holds no frame needs as_frame('polars') or
+        as_frame('pandas') first, and raises AttributeError.
+
+        The frame is the held one (a Polars DataFrame or LazyFrame, or a
+        pandas DataFrame) with each row's longitude, latitude and times added
+        under the names the source gave them (a source read with a crs lends
+        'longitude' and 'latitude', in WGS84), and a last column, '__row',
+        each row's position, by which the rows are followed. A data column
+        that has a lent name keeps it, and the lent one is named gs_<name>.
+        The collection and the frame it was read from are never changed.
+
+        What function returns decides the result:
+
+        - The collection's rows, filtered, sorted, repeated or with other
+          data columns: a collection of the same class, without the lent
+          columns. A Track whose rows are no longer in time order becomes a
+          FeatureCollection, with a TrackOrderWarning.
+        - A frame without '__row' as it was lent (a summary, a select that
+          leaves it out, pl.all().cast(...)): that frame, with a
+          NotACollectionWarning.
+        - Rows with no point or time (a full join, a shift): refused with a
+          RowsRefusedWarning, and the collection is returned unchanged.
+        - Anything else (a Series, a number): returned as it is.
+
+        A changed point or time raises ValueError: put the new values in a
+        column of another name. Returning None raises TypeError, and so does
+        returning a frame of another kind than the one given that still holds
+        '__row' (a DataFrame for a LazyFrame, say).
+
+        On a LazyFrame nothing is run: the rows are worked out (the plan run
+        for them alone) the first time something needs them, such as len(), a
+        shape or geostructures' own methods. A changed point or time, or a row
+        without one, then raises ValueError. A lazy Track is worked out at once.
+
+        Args:
+            function:
+                A function given the frame, which returns the result. For
+                pandas, also a tuple of a function and the name of the
+                keyword that takes the frame, as pandas' own pipe
+
+            *args, **kwargs:
+                Passed to function after the frame
+
+        Returns:
+            A collection, or function's own result, as above
+        """
+        return frame_pipe(self, function, args, kwargs)
 
     def to_fastkml_folder(self, folder_name: str):
         """
@@ -1518,13 +1537,9 @@ class FeatureCollection(CollectionBase):
         return self._from_shapes(shapes, self._concat_columns(shapes, other))
 
     def __setitem__(self, index: Union[int, slice], value):
-        """
-        Replace shapes. On a collection holding a frame (see __getattr__), any
-        other key is the frame's own item assignment: fc['knots'] = ... on pandas
-        """
-        if not isinstance(index, (int, np.integer, slice)) and takes_frame_calls(self):
-            frame_assign(self, index, value)
-            return
+        """Replace shapes"""
+        if not isinstance(index, (int, np.integer, slice)) and holds_frame(self):
+            raise key_error(self, index, assigned=True)
         if isinstance(index, slice):
             value = list(value)
             _check_shapes(value)
@@ -1542,34 +1557,21 @@ class FeatureCollection(CollectionBase):
         self._modify().append(shape)
 
     def extend(self, shapes: Iterable[BaseShape]):
-        """
-        Add shapes to the end of the collection. On a collection holding a
-        frame (see __getattr__), a frame is the frame's own extend.
-        """
-        if is_tool_frame(self, shapes):
-            return frame_call(self, 'extend', (shapes,), {})
+        """Add shapes to the end of the collection"""
         if isinstance(shapes, CollectionBase) and frame_extend(self, shapes):
-            return None
+            return
         shapes = list(shapes)
         _check_shapes(shapes)
         if frame_extend(self, shapes):
-            return None
+            return
         self._modify().extend(shapes)
-        return None
 
-    def insert(self, index: int, shape: BaseShape, *args: Any, **kwargs: Any):
-        """
-        Insert a shape before index. On a collection holding a frame (see
-        __getattr__), anything other than a shape is the frame's own insert:
-        fc.insert(0, 'knots', values) on pandas
-        """
-        if not isinstance(shape, BaseShape) and takes_frame_calls(self):
-            return frame_call(self, 'insert', (index, shape, *args), kwargs)
+    def insert(self, index: int, shape: BaseShape):
+        """Insert a shape before index"""
         _check_shapes([shape])
         if frame_insert(self, index, shape):
-            return None
+            return
         self._modify().insert(index, shape)
-        return None
 
     def __eq__(self, other):
         """Test equality"""
@@ -1584,14 +1586,16 @@ class FeatureCollection(CollectionBase):
     def __getitem__(self, item):
         """
         Indexing returns a shape; slicing returns a FeatureCollection. On a
-        collection holding a frame (see __getattr__), a column name gives the
-        column, a boolean mask the rows where it is True, and any other key
-        goes to the frame's own [].
+        collection holding a frame, a column's name gives the column, as the
+        frame tool's own Series (the points and times too, by the names the
+        source gave them).
         """
         if isinstance(item, slice):
             return self._subset(np.arange(len(self))[item])
-        if not isinstance(item, (int, np.integer)) and takes_frame_calls(self):
-            return frame_item(self, item)
+        if isinstance(item, str) and holds_frame(self):
+            return frame_column(self, item)
+        if not isinstance(item, (int, np.integer)) and holds_frame(self):
+            raise key_error(self, item)
         return self._shapes[item]
 
     def __repr__(self):
@@ -1674,14 +1678,9 @@ class Track(CollectionBase):
         return self._from_shapes(ordered, columns.take(order, ordered))
 
     def __setitem__(self, index: Union[int, slice], value):
-        """
-        Replace shapes; the track is then re-ordered by start time. On a track
-        holding a frame (see CollectionBase.__getattr__), any other key is the
-        frame's own item assignment
-        """
-        if not isinstance(index, (int, np.integer, slice)) and takes_frame_calls(self):
-            frame_assign(self, index, value)
-            return
+        """Replace shapes; the track is then re-ordered by start time"""
+        if not isinstance(index, (int, np.integer, slice)) and holds_frame(self):
+            raise key_error(self, index, assigned=True)
         value = list(value) if isinstance(index, slice) else [value]
         _check_shapes(value)
         self._check_timed(value)
@@ -1705,22 +1704,16 @@ class Track(CollectionBase):
         shapes.insert(_insertion_point(shapes, shape), shape)
 
     def extend(self, shapes: Iterable[BaseShape]):
-        """
-        Add shapes, keeping the track ordered by start time. On a track
-        holding a frame (see __getattr__), a frame is the frame's own extend.
-        """
-        if is_tool_frame(self, shapes):
-            return frame_call(self, 'extend', (shapes,), {})
+        """Add shapes, keeping the track ordered by start time"""
         shapes = list(shapes)
         _check_shapes(shapes)
         self._check_timed(shapes)
         if frame_extend(self, shapes):
-            return None
+            return
         current = self._modify()
         current.extend(shapes)
         # Stable, as Track(old + new) would order them
         current.sort(key=_start_micros)
-        return None
 
     def __eq__(self, other):
         """Test equality"""
@@ -1754,9 +1747,8 @@ class Track(CollectionBase):
             track[0]
             ```
 
-        On a track holding a frame (see CollectionBase.__getattr__), a
-        column name gives the column, a boolean mask the rows where it is
-        True, and any other key goes to the frame's own [].
+        On a track holding a frame, a column's name gives the column, as the
+        frame tool's own Series.
 
         Returns:
             Track, or a single geoshape when indexed by integer
@@ -1783,8 +1775,10 @@ class Track(CollectionBase):
                 mask &= columns.ends_before(default_to_zulu(val.stop))
             return self._subset(mask)
 
-        if not isinstance(val, np.integer) and takes_frame_calls(self):
-            return frame_item(self, val)
+        if isinstance(val, str) and holds_frame(self):
+            return frame_column(self, val)
+        if not isinstance(val, np.integer) and holds_frame(self):
+            raise key_error(self, val)
 
         raise TypeError(f'Tracks cannot be indexed by {type(val)}')
 

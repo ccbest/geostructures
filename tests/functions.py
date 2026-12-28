@@ -371,3 +371,10 @@ def pickle_opcodes(data: bytes) -> List[tuple]:
         else:
             out.append((op.name, arg))
     return out
+
+
+def lent_names(fc) -> List[str]:
+    """The data and lent columns a function given to pipe sees, without geostructures' own"""
+    names = fc.pipe(lambda d: d.collect_schema().names() if hasattr(d, 'collect_schema') else list(d.columns))
+    hidden = ('__row', '__gs_lon', '__gs_lat', '__gs_z', '__gs_m', '__gs_start', '__gs_end')
+    return [x for x in names if x not in hidden]

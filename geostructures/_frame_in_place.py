@@ -13,7 +13,7 @@ cannot hold raises the tool's own error, and the collection is unchanged.
 A shape the points cannot hold (anything but a GeoPoint with Z and M where
 the points have them, and only there) is not added this way: with a
 FrameDroppedWarning, the collection builds every shape and becomes a list of
-shapes, as one built from shapes is, and takes no frame calls. A collection
+shapes, as one built from shapes is, and holds no frame. A collection
 holding a lazy frame refuses every one of these (TypeError), as its rows are
 not known until the plan runs.
 
@@ -131,8 +131,8 @@ def _added(source: _Source, other: Any, stacklevel: int) -> Optional[_Rows]:
         warnings.warn(
             f"A shape was added that the collection's points cannot hold: they hold "
             f'GeoPoints {_dimensions(points)} only, and the shape is not one. Every shape '
-            'has been built and the collection holds a list of shapes from now on, so it '
-            'takes no frame calls.',
+            'has been built and the collection holds a list of shapes from now on, so '
+            'pipe no longer runs on it.',
             FrameDroppedWarning,
             stacklevel=stacklevel + 1,
         )

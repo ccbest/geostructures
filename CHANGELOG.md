@@ -88,10 +88,14 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Deprecated
 
-- **`filter(function)` is deprecated; use `filter_by_predicate(function)`.**
-  It still works and gives a `DeprecationWarning`. On a collection holding a
-  frame, `filter` with anything other than one function is the frame's own
-  filter.
+- **`filter(function)` and `filter_by_property(property, function)` are
+  deprecated; use `pipe`.** Both still work and give a `DeprecationWarning`.
+  Filter on the data with `fc.pipe(lambda d: d.filter(pl.col('speed') > 5))`
+  on Polars or `fc.pipe(lambda d: d[d['speed'] > 5])` on pandas, after
+  `fc.as_frame('polars')` or `fc.as_frame('pandas')` where the collection
+  holds no frame. To test each shape, or on shapes other than points, use
+  `filter_by_predicate(function)`. `filter` given anything but one function
+  raises `TypeError`.
 
 - **Mutating shapes is deprecated; shapes will become immutable.** Immutable
   shapes keep cached values (bounds, area, shapely conversion) and hashes
@@ -181,9 +185,8 @@ to [Semantic Versioning](https://semver.org/).
   the feature added at the end (`... (feature 3)`).
 
 - **Lazily read collections no longer pair rows with the wrong points when
-  the source changes order.** Frame calls on a collection read from a
-  `LazyFrame`, summaries such as `group_by(...).agg(...)` included, and
-  `to_polars()` now raise `ValueError` when the source gives its rows back in a
+  the source changes order.** `pipe` on a collection read from a
+  `LazyFrame`, and `to_polars()`, now raise `ValueError` when the source gives its rows back in a
   different order on a later run (for instance `unique()` without
   `maintain_order=True`, or a file rewritten since it was read). They used to
   pair those rows with other rows' points and times without saying so.
@@ -449,8 +452,8 @@ to [Semantic Versioning](https://semver.org/).
   GDAL and pyproj both read back; without it the output is unchanged.
 - **`from_geojson()` takes `as_frame` and `crs`**, two new last keywords.
   `as_frame='polars'` or `'pandas'` gives a collection holding its data in
-  that tool's frame, ready for frame calls
-  (`FeatureCollection.from_geojson(gj, as_frame='polars').filter(pl.col('speed') > 5)`),
+  that tool's frame, ready for `pipe`
+  (`FeatureCollection.from_geojson(gj, as_frame='polars').pipe(lambda d: d.filter(pl.col('speed') > 5))`),
   as `from_geojson(gj).as_frame('polars')` does; the default, `'light'`, holds
   it in geostructures' own light table. Frames hold points only for now, so
   `'polars'` and `'pandas'` raise `ValueError` for a file holding other
@@ -517,7 +520,7 @@ to [Semantic Versioning](https://semver.org/).
   rebuilt, so `from_polars(df).to_polars().select(df.columns)` equals `df`;
   at 11 million rows read from Parquet it takes about 3 ms (it built a dict
   per row before, about 80 s). `lazy=True` returns a `LazyFrame`; for a
-  collection holding one nothing is run, and with no frame calls made on it
+  collection holding one nothing is run, and with no `pipe` called on it
   the plan is the source's own, renamed, so filters still reach the source.
   Where the plan is not the source's own (a subset, coordinates wrapped or
   projected on the way in, a time with a missing value, WKT), the stored
@@ -530,7 +533,7 @@ to [Semantic Versioning](https://semver.org/).
   written as `gs_<name>`, with a `geostructures.errors.ColumnRenamedWarning`
   once a session, and reads back under its own role (`from_polars` and
   `from_pandas` take `gs_<name>` beside a column `<name>` as geostructures'
-  own), so round trips don't add another prefix each time. The output never shows the `__row` column frame calls use.
+  own), so round trips don't add another prefix each time. The output never shows the `__row` column `pipe` uses.
   The `geometry` keyword of earlier development versions (`'label'`, or
   `'shape'` for a column of the shapes themselves) is gone: it was never
   released. For a collection built from shapes, a property becomes a typed
@@ -564,17 +567,17 @@ to [Semantic Versioning](https://semver.org/).
   `'light'`; the result is a new collection of the same class (a `Track`
   stays a `Track`, in its order), and the original is unchanged. Only the
   data changes holder: every point and time stays exactly as it was. Moved
-  into Polars or pandas, a collection takes frame calls, so
-  `FeatureCollection(shapes).as_frame('polars').filter(pl.col('speed') > 5)`
+  into Polars or pandas, a collection takes `pipe`, so
+  `FeatureCollection(shapes).as_frame('polars').pipe(lambda d: d.filter(pl.col('speed') > 5))`
   works, and a shape it hands out carries its row as the frame has it then (a
-  column added by `with_columns` shows in `fc[i].properties`). Between Polars
+  column added in a `pipe` shows in `fc[i].properties`). Between Polars
   and pandas the tools' own conversion is used (column by column without
   pyarrow, as `to_pandas` and `to_polars` do), and the source's column names
   are kept. A collection holding a `LazyFrame` is collected first for
   `'pandas'` or `'light'`, with the same row-order check as `collect()`. A
   collection already held by the tool asked for is returned itself, and
   `'light'` on a collection built from shapes is that collection. Moved into
-  the light table, a collection takes no frame calls. Frames hold points only
+  the light table, a collection takes no `pipe`. Frames hold points only
   for now: a collection holding other shapes raises `ValueError` for
   `'polars'` or `'pandas'` (`to_polars()` and `to_pandas()` still give a table
   of it). A property some shapes lack is a missing value in a frame, so it
@@ -597,8 +600,8 @@ to [Semantic Versioning](https://semver.org/).
   keeps a column of mixed values (ints with floats, say) as an `object`
   column holding the values as they are, rather than letting pandas convert
   them.
-- **A frame call on a collection that holds no frame says what to do.** The
-  `AttributeError` now ends "use fc.as_frame('polars') or
+- **`pipe` on a collection that holds no frame says what to do.** The
+  `AttributeError` says "use fc.as_frame('polars') or
   fc.as_frame('pandas') first", or, for a collection holding shapes other
   than points, that frames hold points only for now and `to_polars()` or
   `to_pandas()` give a table.
@@ -709,175 +712,46 @@ to [Semantic Versioning](https://semver.org/).
   not geopandas or Shapely; requires the `pandas` extra. pandas 2 works,
   with a warning once per session recommending pandas 3 (which needs Python
   3.11 or later).
-- **Frame calls: Polars and pandas methods on a collection.** A collection
-  read by `from_polars` or `from_pandas` keeps its frame, and takes that
-  frame's own methods in the tool's own syntax; a call that gives back the
-  collection's rows is a collection again, each row with its point and time.
-  The four entries below give the rules for a Polars `DataFrame`, a Polars
-  `LazyFrame`, pandas, and geostructures' own in-place methods; the README's
-  new section "Frame calls on a collection" has them all with examples. Across
-  all three: for each call geostructures also lends a `__row` column (each
-  row's position, removed afterwards), which a Polars expression over every
-  column (`pl.all().cast(pl.String)`) can reach, giving Polars' own frame with
-  a warning; pandas' calls over the whole frame pass it by (see below). A call that only renames data columns stays a collection, and
-  renaming `__row` is ignored. The warnings are `UserWarning` subclasses in
-  `geostructures.errors` (below): `NotACollectionWarning`,
-  `RowsRefusedWarning`, `TrackOrderWarning` and `FrameDroppedWarning`.
-- **Frame calls on a collection read by `from_polars` from a `DataFrame`.**
-  A method or attribute the collection does not have is handed to the frame
-  it holds, in Polars' own syntax, and a call that gives back the
-  collection's rows (filtered, reordered or repeated) is a collection again,
-  of the same class, with each row's point and time kept with it:
-  `fc.filter(pl.col('speed') > 5).sort('t').with_columns(knots=pl.col('speed') * 1.944)`.
-  For the length of each call the frame also holds each point's longitude
-  and latitude and its times, under the names the source gave them, so they
-  can be used in the call; a change made to one of them is not kept (move a
-  point or change its time with geostructures' own methods). A source read
-  with a `crs` lends `longitude` and `latitude`, in WGS84. Frame calls and
-  geostructures' own methods mix in one chain. What is not the collection's
-  rows comes back as Polars gave it: a Series (`fc['speed']`), a summary
-  (`describe()`, `min()`, `count()`), an export (`write_parquet`, `to_dict`),
-  or, with a `NotACollectionWarning`, a frame that no longer has the rows
-  (`fc.select(pl.col('speed').mean())`). A call that adds rows with no point
-  or time (a full join, `shift`) is refused with a `RowsRefusedWarning`, and
-  the collection is returned unchanged; a left join repeats points. A frame
-  call on a `Track` whose result is out of time order gives a
-  `FeatureCollection`, with a `TrackOrderWarning`; the track itself is never
-  changed. `fc['column']` gives a column and `fc[mask]` the rows where a
-  boolean mask is true. `filter`, `count` and `remove` are geostructures' own
-  when given a function or a shape and Polars' otherwise, `extend` is Polars'
-  when given a frame (whose rows have no point or time, so it is refused like
-  a concat), and `copy`, `clear`, `index`, `first` and `last` stay
-  geostructures'. Reshapes (`unpivot`, `pivot`) give Polars' own frame. A
-  call that only renames columns (`fc.rename(str.upper)`,
-  `fc.select(pl.all().name.suffix('_x'))`) stays a collection, with the data
-  columns renamed; a lent column renamed (`fc.rename({'lon': 'x'})`) is
-  given its name back, as any change to one is discarded. The row numbers
-  geostructures adds for the length of a call never reach a result or a
-  column (`fc['__row']` raises Polars' own error). On a `LazyFrame`, a
-  summary or export (`count()`, `describe()`, `explain()`, `profile()`,
-  `sink_*`) stays lazy but first works out the rows (running the plan once
-  after a chain), so its own plan is built without them; `serialize()` and
-  `explain(optimized=False)`, which would print them, raise `TypeError`.
-  Three places can still show geostructures' bookkeeping, in text only:
-  `print()` and the notebook display of a `LazyFrame` given back by a
-  summary after a chain, or as not the collection's rows, name `__row`;
-  for a collection read from a `LazyFrame`, the same displays name the
-  `__gs_lon` and `__gs_lat` columns (and `__gs_z`, `__gs_m`,
-  `__gs_start` and `__gs_end` where the points have them) that check
-  the row order, as does
-  `explain()` after geostructures' own row subsets (`fc[i:j]`, a mask,
-  `filter_by_*`, `Track[datetime]`); and on a `LazyFrame`, Polars' own error
-  messages, such as `unnest('x')`'s, can name both. Collections built from
-  shapes take no frame calls.
-  `fc.lazy()` gives a collection holding a `LazyFrame` (see below).
-- **Frame calls on a collection read by `from_polars` from a `LazyFrame`.**
-  The same calls, in the same syntax, as on a `DataFrame`: each adds to the
-  plan and runs nothing. The collection a chain gives works out its rows the
-  first time something needs them (`len()`, a shape, iteration, `bounds`,
-  geostructures' own filters, an export), by running the plan for those rows
-  alone; the data columns stay in the plan until a row's properties are read.
-  The lent columns are taken from the points again before every call, so a
-  change made to one in one call is not seen by the next, as on a
-  `DataFrame`. `fc.collect()` gives a collection holding the collected
-  `DataFrame` (the plan run once) and `fc.lazy()` one holding a `LazyFrame`.
-  Summaries and exports (`describe()`, `min()`, `sink_parquet`, `explain()`)
-  give Polars' own result. Some checks can only be made when the plan runs: a
-  chain that added rows with no point or time (a full join, `shift`), or
-  changed the lent row numbers, raises `ValueError` when its rows are first
-  needed, where a `DataFrame` refuses the call or returns Polars' frame;
-  collect first to get those. A call on a `Track` works out its rows at once,
-  to know whether they are still in time order. A collection holding a
-  `LazyFrame` cannot be changed in place: `append`, `extend`, `insert`,
-  `pop`, `remove`, `clear`, `del` and item assignment raise `TypeError`;
-  `collect()` it first. These worked before, by creating every shape and
-  dropping the frame.
-- **`inspect()` on a collection holding a `LazyFrame` prints only your
-  columns.** It gives Polars' own `LazyFrame`, and what it prints when the
-  plan runs no longer includes the row numbers or any other column
-  geostructures adds.
-- **Frame calls that keep every row in place, such as `with_columns`, are
-  faster.** They no longer copy the row numbers back to check that the rows
-  are unchanged; the saving is largest on a Polars frame read from Parquet in
-  many chunks.
-- **Frame calls on a collection read by `from_pandas`.** The same calls as on
-  a Polars `DataFrame`, in pandas' own syntax:
-  `fc.query("kind == 'cargo'").sort_values(['track', 't']).assign(knots=...)`.
-  The lent columns, the results that are pandas' own (a Series, a summary
-  such as `describe()` or `count()`, an export such as `to_csv`), the
-  refusals and the `Track` rule are as for Polars. `fc[['a', 'b']]` keeps the
-  rows, so it is a collection holding only those data columns;
-  `drop_duplicates()` compares every column but the row numbers. Reshapes
-  (`melt`, `stack`, `pivot`) give pandas' own result, and `add_suffix`,
-  `add_prefix` and other renames of every column stay a collection.
-  `fc['knots'] = fc['speed'] * 1.944` sets a column; assigning to a lent
-  column (`fc['lon'] = ...`) raises `ValueError`, since points and times are
-  changed through geostructures' own methods. Calls that change the frame in
-  place (`inplace=True`, `pop('column')`, `insert(0, 'column', values)`,
-  `update`, and writes through `loc`, `iloc`, `at` and `iat`) change the
-  collection's frame, points and times together and return what pandas
-  returns; one that would leave rows with no point or time is not applied,
-  with a warning, and on a `Track` one that would leave it out of time order
-  is not applied, with a `TrackOrderWarning`. `fc.loc[...]` and `fc.iloc[...]`
-  give a collection for rows and pandas' own result otherwise. The frame
-  given to `from_pandas` and the stored points are never written to, under
-  pandas 3 and under pandas 2 with or without copy-on-write. `pop`, `insert`
-  and item assignment keep their geostructures meaning when given a
-  position, a shape or a slice. Item assignment on a Polars-held collection
-  now raises Polars' own error (use `with_columns`).
-- **Frame calls keep every point matched, and never show the row numbers.**
-  On pandas, a call that changes values over the whole frame (`clip`,
-  `where`, `mask`, `replace`, `round`, `diff`, `pct_change`, arithmetic such
-  as `mul`, `cumsum`, `fillna`, `interpolate`, `astype`, a numpy function
-  through `transform`, `loc[k] = 1`) changes the data exactly as on the bare
-  frame, every row keeps its point and time, and the result is a collection;
-  some of these used to move points silently, and others were refused or
-  gave a plain frame. A column's position counts the data and lent columns
-  alone (Polars `fc[:, 2]` and `get_column_index`, pandas `fc.iloc[:, 2]`
-  and `iat`), and Polars `fc[:, '__row']` and pandas `fc.loc[:, '__row']`
-  and `fc.at[k, '__row']` raise the tool's missing-column error, as
-  `fc['__row']` does; pandas `query`, `eval` and `drop` naming `__row` fail
-  as on the bare frame, and `set_axis` takes one name per column. A row given
-  back as a pandas Series (`iloc[0]`, `loc[k]`, `xs`, `squeeze()`) or a
-  result per column (`apply(f)`) has no row-number entry, and is typed as on
-  the bare frame; written back whole (`fc.iloc[0] = fc.iloc[2]`), it goes to
-  the data alone. A new column a call makes with a name starting `__row` or
-  `__gs_` (as `pl.all().shift().name.suffix('_prev')` does from the row
-  numbers) is dropped, and a struct column it makes (`pl.struct(pl.all())`)
-  loses fields of those names: both prefixes are reserved for new columns. A
-  column the data already had is kept, whatever its name. Grouping and windows (`group_by`,
-  `group_by_dynamic` and `rolling` on Polars, `groupby`, `resample`,
-  `rolling`, `expanding` and `ewm` on pandas) run without the row numbers and
-  give the tool's own result. A
-  function given the frame (`pipe`, `map_rows`, `apply`) gets it with the row
-  numbers, which it needs to give back a collection; what it returns never
-  shows them. A source time column without a timezone is lent without one,
-  so a naive comparison (`pl.col('t') > datetime(2025, 1, 1)`) works as on
-  the bare frame, and an export through a frame call writes it without one;
-  a zoned column keeps its zone. A source with data columns named both
-  `__row` and `gs_row` (or `longitude` and `gs_longitude`, read with a
-  `crs`) keeps both, and the lent column takes the next free name
-  (`gs_row_1`); a `LazyFrame` source with a column named `__gs_lon` or
-  `__gs_lat` no longer raises Polars' `DuplicateError`. A warning pandas
-  gives during a frame call (the `inplace` deprecation, for instance) points
-  at the line making the call, and a boolean mask with missing values raises
-  `ValueError` saying to fill them.
-- **`pipe` checks what its function gives back.** `fc.pipe(function)` raises
-  `ValueError` where the function changed a row's longitude, latitude or time
-  (other frame calls discard such a change), and `TypeError` where it returned
-  `None`, or a frame of another kind than it was given (a `DataFrame` for a
-  `LazyFrame`, for instance) that still holds geostructures' row numbers,
-  which used to be handed back with them showing. Dropping or renaming those columns, and showing a time in another
-  zone, are still fine. On a `LazyFrame` a change is found when the plan runs.
-  Under pandas 2 without copy-on-write, a function that changes its frame in
-  place no longer writes into the caller's frame or the stored times, or pairs
-  sorted rows with other rows' points.
+- **`collection.pipe(function)` runs Polars or pandas code on a collection.**
+  A collection read by `from_polars`, `from_pandas` or `from_geopandas` (all
+  points), or moved by `as_frame`, keeps its frame, and `pipe` hands that
+  frame to a function, which works on it in the tool's own syntax:
+  `fc.pipe(lambda d: d.filter(pl.col('speed') > 5).sort('t'))`. When the
+  function gives back the collection's rows (filtered, sorted, repeated, with
+  other columns), the result is a collection of the same class, each row with
+  its point and time; a `Track` whose rows are no longer in time order becomes
+  a `FeatureCollection`, with a `TrackOrderWarning`. A summary, a Series or a
+  number comes back as the function gave it.
+  - The function sees each point's longitude and latitude and its times,
+    under the names the source gave them, and `__row`, each row's position,
+    by which the rows are matched back. They are never in a result; a frame
+    without `__row` comes back as a plain frame, with a
+    `NotACollectionWarning`.
+  - A changed point or time raises `ValueError`, and a function that returns
+    `None`, or another kind of frame than it was given, `TypeError`. Rows with
+    no point or time (a full join, `shift`) are refused with a
+    `RowsRefusedWarning`, and the collection is returned unchanged.
+  - The function may change its frame in place. The collection, the caller's
+    frame and the stored points never change, under pandas 3 and under pandas
+    2 with or without copy-on-write.
+  - On a `LazyFrame`, `pipe` adds to the plan and runs nothing until the rows
+    are needed, and takes the points and times only for the rows its filters
+    keep; the checks above are then made when the plan runs.
+    `fc.collect()` gives a collection holding the collected `DataFrame`, and
+    `fc.lazy()` one holding a `LazyFrame`.
+  - `fc['speed']` reads one column. A collection that holds no frame raises
+    `AttributeError` saying to call `as_frame` first.
+- **The frame's methods are not methods of the collection.** Earlier
+  development versions handed `fc.sort(...)`, `fc.with_columns(...)`,
+  `fc.query(...)`, `fc.loc[...]`, `fc[mask]` and `fc['x'] = ...` to the frame.
+  That was never released and is removed: they raise `AttributeError` or
+  `TypeError` with the `pipe` to use instead.
 - **geostructures' own in-place methods keep a collection's frame.** On a
   collection read by `from_polars` or `from_pandas`, `append`, `extend`,
   `insert`, `pop`, `remove`, `clear`, `del fc[i]`, `fc[i] = shape`, the
   `geoshapes` setter, `+` and `+=` add or remove the same rows in the data,
   the points and the times, without creating the shapes already there, and
-  the result still takes frame calls. They behave as on a collection built
+  the result still takes `pipe`. They behave as on a collection built
   from shapes (a `Track` keeps its time order). An added point's properties
   are matched to the frame's columns by name: a column the point lacks is
   missing in its row, and a property the frame lacks becomes a new column,
@@ -903,10 +777,10 @@ to [Semantic Versioning](https://semver.org/).
 - **`filter_by_predicate(function)`** filters a collection to the shapes for
   which a function returns True: what `filter(function)` did.
 - **`from_geopandas()` holds a frame of points as a pandas frame, so the
-  collection takes pandas' own methods.** When every geometry is a point,
+  collection takes pandas code through `pipe`.** When every geometry is a point,
   the attribute columns are kept as a pandas `DataFrame` (the times and the
   coordinates as arrays), as `from_pandas` keeps a frame, so
-  `FeatureCollection.from_geopandas(gdf).query('speed < 5')` works, and
+  `FeatureCollection.from_geopandas(gdf).pipe(lambda d: d.query('speed < 5'))` works, and
   reading 1 million points with 14 attribute columns takes about 0.3 s
   instead of about 7.7 s. Each shape's `properties` and `dt` are exactly as
   before, values and types. The columns share the GeoDataFrame's memory
@@ -1096,15 +970,10 @@ to [Semantic Versioning](https://semver.org/).
   1.26 s to 2.24 s, the cost of taking the frame's rows. Every value and
   output is unchanged.
 
-- **Lazy chains run about a quarter faster.** On a collection read from a
-  `LazyFrame`, frame calls take the stored points and times only for the rows
-  the chain's filters keep, and not at all where no call reads them. Results
-  are unchanged, with the default and the streaming engine alike.
-
 ### Packaging & Internal
 
 - **The `polars` extra installs `cloudpickle`.** Pickling a collection read
-  from a `LazyFrame` after frame calls needs it, as its plan now holds a
+  from a `LazyFrame` after a `pipe` needs it, as its plan now holds a
   Python function. Without it, that pickle raises an `ImportError` naming
   `geostructures[polars]` instead of Polars' own `ComputeError`.
 

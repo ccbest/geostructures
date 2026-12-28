@@ -1,6 +1,6 @@
 """
 The column a collection holding a pandas DataFrame lends as '__row' for the
-length of a frame call (see geostructures._frame_calls): each row's position,
+length of a pipe (see geostructures._frame_calls): each row's position,
 held so that pandas' value calls leave it as it is.
 
 Imported only once pandas is (from geostructures._pandas_io), as it subclasses

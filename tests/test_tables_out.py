@@ -369,10 +369,10 @@ def test_a_frame_of_90_chunks():
     out = fc.to_polars()
     assert out.select(frame.columns).equals(frame)
     assert_frame_equal(out.filter(pl.col('speed') < 10), out.rechunk().filter(pl.col('speed') < 10))
-    # Lazily held, and after a frame call
+    # Lazily held, and after a pipe
     lazy = _read(frame.lazy())
     assert lazy.to_polars(lazy=True).collect().select(frame.columns).equals(frame)
-    kept = fc.filter(pl.col('speed') < 10)
+    kept = fc.pipe(lambda d: d.filter(pl.col('speed') < 10))
     assert kept.to_polars().select(frame.columns).equals(frame.filter(pl.col('speed') < 10))
 
 
@@ -435,9 +435,9 @@ def test_lazy_with_stores_added():
 def test_lazy_after_frame_calls():
     frame = _frame()
     fc = _read(frame.lazy())
-    chain = fc.filter(pl.col('speed') > 5).sort('speed').with_columns(knots=pl.col('speed') * 2)
+    chain = fc.pipe(lambda d: d.filter(pl.col('speed') > 5).sort('speed').with_columns(knots=pl.col('speed') * 2))
     assert '_pending' in chain.__dict__
-    expected = _read(frame).filter(pl.col('speed') > 5).sort('speed').with_columns(knots=pl.col('speed') * 2)
+    expected = _read(frame).pipe(lambda d: d.filter(pl.col('speed') > 5).sort('speed').with_columns(knots=pl.col('speed') * 2))
 
     for geometry_as in ('geostructures', 'wkt'):
         plan = chain.to_polars(lazy=True, geometry_as=geometry_as)
@@ -620,7 +620,7 @@ def test_to_pandas_pandas_held():
 def test_to_pandas_after_frame_calls():
     df = _pandas(_frame())
     fc = FeatureCollection.from_pandas(df, **FIELDS)
-    out = fc.query('speed > 5').sort_values('speed').assign(knots=lambda x: x['speed'] * 2)
+    out = fc.pipe(lambda d: d.query('speed > 5').sort_values('speed').assign(knots=lambda x: x['speed'] * 2))
     expected = df.query('speed > 5').sort_values('speed').assign(knots=lambda x: x['speed'] * 2)
     got = out.to_pandas()
     pd.testing.assert_frame_equal(got.drop(columns='geometry'), expected.drop(columns=['lon', 'lat'])[got.columns[:-1]])
@@ -630,7 +630,7 @@ def test_to_pandas_after_frame_calls():
 def test_to_pandas_other_holders():
     frame = _frame()
     expected = _read(frame).to_polars(geometry_as='wkt')
-    for fc in (_read(frame), _read(frame.lazy()), _read(frame.lazy()).filter(pl.col('speed') > 0)):
+    for fc in (_read(frame), _read(frame.lazy()), _read(frame.lazy()).pipe(lambda d: d.filter(pl.col('speed') > 0))):
         out = fc.to_pandas()
         assert out.columns.tolist() == expected.columns
         assert out['geometry'].tolist() == expected['geometry'].to_list()
@@ -773,18 +773,17 @@ def _states():
     frame = _frame()
     with_row = frame.with_columns(__row=pl.lit(7))
     lazy = _read(frame.lazy())
-    resolved = lazy.filter(pl.col('speed') > 5).sort('speed')
+    resolved = lazy.pipe(lambda d: d.filter(pl.col('speed') > 5).sort('speed'))
     len(resolved)
     df = _pandas(frame)
     pandas_fc = FeatureCollection.from_pandas(df, **FIELDS)
-    changed = pandas_fc.query('speed > 3')
-    changed['knots'] = changed['speed'] * 2
+    changed = pandas_fc.pipe(lambda d: d.query('speed > 3').assign(knots=lambda x: x['speed'] * 2))
     return {
         'eager': _read(frame),
-        'eager after calls': _read(frame).filter(pl.col('speed') > 3).with_columns(k=pl.lit(1)).sort('speed'),
-        'eager track': _read(frame, Track).filter(pl.col('speed') > 3),
+        'eager after calls': _read(frame).pipe(lambda d: d.filter(pl.col('speed') > 3).with_columns(k=pl.lit(1)).sort('speed')),
+        'eager track': _read(frame, Track).pipe(lambda d: d.filter(pl.col('speed') > 3)),
         'lazy': lazy,
-        'lazy pending': lazy.filter(pl.col('speed') > 5).sort('speed'),
+        'lazy pending': lazy.pipe(lambda d: d.filter(pl.col('speed') > 5).sort('speed')),
         'lazy resolved': resolved,
         'pandas': pandas_fc,
         'pandas after calls': changed,
@@ -838,7 +837,7 @@ def test_errors_module():
     with warnings.catch_warnings():
         warnings.simplefilter('error', errors.TrackOrderWarning)
         with pytest.raises(errors.TrackOrderWarning):
-            track.sort('speed')
+            track.pipe(lambda d: d.sort('speed'))
 
 
 def test_frame_dropped_warning_says_what_the_points_hold():
@@ -890,10 +889,10 @@ def _reordering_holders():
     """The holders (QA's table, 3.2c) whose lazy output adds the stores beside a plan that runs again"""
     base = _ordered_base()
     timed = base.with_columns(t=_times())
-    resolved = _from(base.lazy()).unique()
+    resolved = _from(base.lazy()).pipe(lambda d: d.unique())
     len(resolved)
     shuffle = _from(base.lazy())
-    shuffle = shuffle.with_columns(_k=pl.int_range(pl.len()).shuffle()).sort('_k').drop('_k')
+    shuffle = shuffle.pipe(lambda d: d.with_columns(_k=pl.int_range(pl.len()).shuffle()).sort('_k').drop('_k'))
     len(shuffle)
     return {
         'unique, wkt': (_from(base.lazy().unique()), {'geometry_as': 'wkt'}),
@@ -956,8 +955,8 @@ def test_lazy_output_controls_run():
     base = _ordered_base()
     expected = _from(base)
     for chain in (
-        lambda fc: fc.filter(pl.col('id') % 3 == 0),
-        lambda fc: fc.unique(maintain_order=True),
+        lambda fc: fc.pipe(lambda d: d.filter(pl.col('id') % 3 == 0)),
+        lambda fc: fc.pipe(lambda d: d.unique(maintain_order=True)),
     ):
         fc = chain(_from(base.lazy()))
         len(fc)
@@ -1130,7 +1129,7 @@ def test_the_check_inside_the_plan_runs_once_on_numpy_alone(monkeypatch):
     base = _ordered_base(5000).with_columns(x=pl.col('lon') * 1000 + 500000, y=pl.col('lat') * 1000)
     eager = _from(base, lon_field='x', lat_field='y', crs='EPSG:32631')
     fc = _from(base.lazy(), lon_field='x', lat_field='y', crs='EPSG:32631')
-    chain = fc.filter(pl.col('id') % 2 == 0)
+    chain = fc.pipe(lambda d: d.filter(pl.col('id') % 2 == 0))
     len(chain)
     for _ in range(5):
         assert_frame_equal(fc.to_polars(lazy=True).collect(), eager.to_polars())
@@ -1177,9 +1176,9 @@ def test_pandas_mixed_column_with_pyarrow_installed():
 def _pending_holders(base):
     """Chains whose rows are not yet known, over a source as given"""
     return {
-        'filter': lambda fc: fc.filter(pl.col('id') > 5),
-        'filter then sort': lambda fc: fc.filter(pl.col('id') % 2 == 0).sort('id', descending=True),
-        'with_columns then filter': lambda fc: fc.with_columns(k=pl.col('id') * 2).filter(pl.col('k') > 9),
+        'filter': lambda fc: fc.pipe(lambda d: d.filter(pl.col('id') > 5)),
+        'filter then sort': lambda fc: fc.pipe(lambda d: d.filter(pl.col('id') % 2 == 0).sort('id', descending=True)),
+        'with_columns then filter': lambda fc: fc.pipe(lambda d: d.with_columns(k=pl.col('id') * 2).filter(pl.col('k') > 9)),
     }
 
 
@@ -1219,7 +1218,7 @@ def test_pending_chain_over_a_rewritten_csv_raises(tmp_path):
     base = _ordered_base(3000)
     path = tmp_path / 'points.csv'
     base.write_csv(path)
-    fc = _from(pl.scan_csv(path)).filter(pl.col('id') > 5)
+    fc = _from(pl.scan_csv(path)).pipe(lambda d: d.filter(pl.col('id') > 5))
     plan = fc.to_polars(lazy=True)
     base.sample(fraction=1.0, shuffle=True, seed=3).write_csv(path)
     for engine in ('auto', 'streaming'):
@@ -1247,10 +1246,10 @@ def test_pending_chain_over_a_source_in_order_equals_eager():
     eager = _from(base, time_start_field='t', time_end_field='t')
     chains = {
         **_pending_holders(base),
-        'left join with repeated keys': lambda fc: fc.join(
-            _labels(fc), on='g', how='left', maintain_order='left',
-        ),
-        'unique call (its own order, row by row)': lambda fc: fc.unique(maintain_order=True),
+        'left join with repeated keys': lambda fc: fc.pipe(lambda d: d.join(
+            _labels(fc), on='g', how='left', maintain_order='left_right',
+        )),
+        'unique call (its own order, row by row)': lambda fc: fc.pipe(lambda d: d.unique(maintain_order=True)),
     }
     for name, chain in chains.items():
         lazy = chain(_from(base.lazy(), time_start_field='t', time_end_field='t'))
@@ -1290,14 +1289,14 @@ def test_the_row_check_inside_the_plan():
 
 
 _CALLS = {
-    'group_by then agg': lambda fc: fc.group_by('g', maintain_order=True).agg(pl.col('lon').mean()),
+    'group_by then agg': lambda fc: fc.pipe(lambda d: d.group_by('g', maintain_order=True).agg(pl.col('lon').mean())),
     'pipe': lambda fc: fc.pipe(lambda lf: lf.select('id', 'lon')),
-    'select over lent columns': lambda fc: fc.select('id', x=pl.col('lon') * 2),
-    'filter on a lent column, then to_polars': lambda fc: fc.filter(pl.col('lon') > 10).to_polars(),
-    'with_columns diff, filter, then to_polars': lambda fc: fc.with_columns(d=pl.col('lon').diff()).filter(
+    'select over lent columns': lambda fc: fc.pipe(lambda d: d.select('id', x=pl.col('lon') * 2)),
+    'filter on a lent column, then to_polars': lambda fc: fc.pipe(lambda d: d.filter(pl.col('lon') > 10)).to_polars(),
+    'with_columns diff, filter, then to_polars': lambda fc: fc.pipe(lambda d: d.with_columns(d=pl.col('lon').diff()).filter(
         pl.col('d') > 0
-    ).to_polars(),
-    'max': lambda fc: fc.select(pl.col('lon').max()),
+    )).to_polars(),
+    'max': lambda fc: fc.pipe(lambda d: d.select(pl.col('lon').max())),
 }
 
 
@@ -1334,14 +1333,14 @@ def test_summaries_after_resolving_check_the_plan_again(tmp_path):
     base = _grouped_base()
     path = tmp_path / 'points.csv'
     base.write_csv(path)
-    fc = _from(pl.scan_csv(path)).filter(pl.col('id') > 5)
+    fc = _from(pl.scan_csv(path)).pipe(lambda d: d.filter(pl.col('id') > 5))
     assert len(fc) == 2994
-    expected = _from(base).filter(pl.col('id') > 5)
-    assert_frame_equal(_collected(fc.group_by('g', maintain_order=True).agg(pl.col('lon').mean())),
-                       _collected(expected.group_by('g', maintain_order=True).agg(pl.col('lon').mean())))
+    expected = _from(base).pipe(lambda d: d.filter(pl.col('id') > 5))
+    assert_frame_equal(_collected(fc.pipe(lambda d: d.group_by('g', maintain_order=True).agg(pl.col('lon').mean()))),
+                       _collected(expected.pipe(lambda d: d.group_by('g', maintain_order=True).agg(pl.col('lon').mean()))))
     base.sample(fraction=1.0, shuffle=True, seed=3).write_csv(path)
     with pytest.raises(ValueError, match='different points'):
-        _collected(fc.group_by('g', maintain_order=True).agg(pl.col('lon').mean()))
+        _collected(fc.pipe(lambda d: d.group_by('g', maintain_order=True).agg(pl.col('lon').mean())))
     with pytest.raises(ValueError, match='different points'):
         _collected(fc.pipe(lambda lf: lf.select('id', 'lon')))
 
@@ -1357,16 +1356,17 @@ def test_chains_over_sources_in_three_orders(crs):
     frame = projected if crs else base
     truth = _from(frame, **fields).to_polars()
     chains = {
-        'filter': lambda c: c.filter(pl.col('id') > 5),
-        'filter, sort, filter': lambda c: c.filter(pl.col('id') > 5).sort('id', descending=True).filter(pl.col('g') != 3),
-        'select id only': lambda c: c.select('id'),
-        'select id, g': lambda c: c.select('id', 'g'),
-        'with_columns then select': lambda c: c.with_columns(k=pl.col('id') * 2).select('id', 'k'),
-        'subset then filter': lambda c: c[100:2000].filter(pl.col('id') > 500),
-        'rename round trip': lambda c: c.rename({'id': 'ident'}).rename({'ident': 'id'}),
-        'join with repeated keys': lambda c: c.join(
+        'filter': lambda c: c.pipe(lambda d: d.filter(pl.col('id') > 5)),
+        'filter, sort, filter': lambda c: c.pipe(lambda d: d.filter(pl.col('id') > 5).sort('id', descending=True)
+                                                 .filter(pl.col('g') != 3)),
+        'select id only': lambda c: c.pipe(lambda d: d.select('id', '__row')),
+        'select id, g': lambda c: c.pipe(lambda d: d.select('id', 'g', '__row')),
+        'with_columns then select': lambda c: c.pipe(lambda d: d.with_columns(k=pl.col('id') * 2).select('id', 'k', '__row')),
+        'subset then filter': lambda c: c[100:2000].pipe(lambda d: d.filter(pl.col('id') > 500)),
+        'rename round trip': lambda c: c.pipe(lambda d: d.rename({'id': 'ident'}).rename({'ident': 'id'})),
+        'join with repeated keys': lambda c: c.pipe(lambda d: d.join(
             _labels(c).rename({'label': 'l'}), on='g', how='left', maintain_order='left'
-        ),
+        )),
     }
     outputs = {
         'lazy': lambda c: c.to_polars(lazy=True).collect(),

@@ -84,7 +84,7 @@ class TableColumn(NamedTuple):
 class Table(NamedTuple):
     """
     What a table output holds. source is the collection's _Source where it
-    holds a frame (frame calls' state: pending where a lazy chain's rows are
+    holds a frame (pipe's state: pending where a lazy chain's rows are
     not yet known); light the light table holding the data of one built from
     a list of shapes (its table) or held in one; rows the properties of each
     row otherwise. data names
@@ -169,7 +169,7 @@ def _projected_wkt(texts: List[str], crs: str) -> List[str]:
 
 
 def _gs_name(name: str, taken: set) -> str:
-    """name with 'gs_' in front (and '_1', '_2'... where that is taken too), as frame calls lend"""
+    """name with 'gs_' in front (and '_1', '_2'... where that is taken too), as pipe lends"""
     free = 'gs_' + name.strip('_')
     k = 0
     while free in taken:

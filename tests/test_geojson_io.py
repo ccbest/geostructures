@@ -591,9 +591,9 @@ def test_as_frame_then_a_frame_call(tool, cls):
     assert [x.properties for x in fc] == [x.properties for x in cls.from_geojson(gj)]
     if tool == 'polars':
         import polars as pl
-        out = fc.filter(pl.col('n') > 2)
+        out = fc.pipe(lambda d: d.filter(pl.col('n') > 2))
     else:
-        out = fc.query('n > 2')
+        out = fc.pipe(lambda d: d.query('n > 2'))
     assert sorted(x.properties['n'] for x in out) == [3, 4]
     assert type(out) is cls
 
@@ -621,9 +621,9 @@ def test_as_frame_never_shows_the_row_numbers(tool):
     shown = ' '.join([str(fc.to_polars()), str(fc.to_pandas()), json.dumps(fc.to_geojson()), repr(fc)])
     if tool == 'polars':
         import polars as pl
-        shown += str(fc.filter(pl.col('name').is_not_null()).to_polars())
+        shown += str(fc.pipe(lambda d: d.filter(pl.col('name').is_not_null())).to_polars())
     else:
-        shown += str(fc.query('count > 0').to_pandas())
+        shown += str(fc.pipe(lambda d: d.query('count > 0')).to_pandas())
     assert '__row' not in shown and '__gs' not in shown
 
 

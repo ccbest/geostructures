@@ -480,7 +480,7 @@ def test_the_points_of_a_mix(layouts):
             _exact(each.filter_by_intersection(query), FeatureCollection(list(points)).filter_by_intersection(query))
     if len(layouts) == 1:
         kept = pl.col('id') > 20
-        _exact(fc.as_frame('polars').filter(kept), listed.as_frame('polars').filter(kept).geoshapes)
+        _exact(fc.as_frame('polars').pipe(lambda d: d.filter(kept)), listed.as_frame('polars').pipe(lambda d: d.filter(kept)).geoshapes)
     else:
         for each in (fc, listed):
             with pytest.raises(ValueError, match='some of the points have Z'):

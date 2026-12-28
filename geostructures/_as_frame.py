@@ -18,7 +18,7 @@ a collection of the same class with the data in the holder asked for
 Only the data changes holder: the point store and the time columns are the
 ones the collection had (a list's are built from its shapes, see
 list_table), so every point and time is unchanged. A collection moved into
-Polars or pandas takes frame calls; one held in the light table takes none.
+Polars or pandas takes pipe; one held in the light table does not.
 Frames hold points only in this version, so a collection holding other
 shapes stays a list.
 """
@@ -38,6 +38,9 @@ from geostructures.utils.conditional_imports import import_optional
 # The holders as_frame takes, by name
 FRAME_TOOLS = ('light', 'polars', 'pandas')
 
+# The collection's methods that change a Polars frame's kind
+_LAZY_NAMES = ('collect', 'lazy')
+
 # Each frame tool's adapter: held_from_light, held_from_frame, light_from_held
 _ADAPTERS: Dict[str, Any] = {'polars': _polars_io, 'pandas': _pandas_io}
 
@@ -53,13 +56,16 @@ def check_tool(tool: str) -> None:
 
 def no_frame_hint(fc: Any, name: str) -> Optional[str]:
     """
-    For the error a frame call on fc gives (fc holding no frame): what to do
-    instead, as_frame where fc holds only points. None where no installed
-    tool's DataFrame has the attribute name (a typo, say)
+    For the error fc.name gives where fc holds no frame: what to do instead,
+    as_frame where fc holds only points. None where no installed tool's
+    frame has the name (a typo, say)
     """
-    tools = [x for x in ('polars', 'pandas') if _ADAPTERS[x].frame_has(name)]
+    if name in _LAZY_NAMES:
+        tools = ['polars']
+    else:
+        tools = [x for x in ('polars', 'pandas') if _ADAPTERS[x].frame_has(name)]
     if not tools:
-        return None
+        return 'install geostructures[polars] or geostructures[pandas] to use one' if name == 'pipe' else None
     shapes = fc._shapes  # pylint: disable=protected-access
     if isinstance(shapes, LazyPoints):
         points = True
@@ -77,21 +83,24 @@ def no_frame_hint(fc: Any, name: str) -> Optional[str]:
 
 class NoFrameError(AttributeError):
     """
-    The AttributeError for a name a collection holding no frame does not
-    have. Where a frame tool's DataFrame has the name, the message says what
-    to do instead (no_frame_hint), worked out only when it is read, so a
-    hasattr() probe costs nothing more
+    The error for what needs a frame, on a collection holding none: pipe,
+    collect and lazy, and (as the AttributeError it is) a name the collection
+    does not have. Where a frame tool's DataFrame has the name, the message
+    says what to do instead (no_frame_hint), worked out only when it is read,
+    so a hasattr() probe costs nothing more
     """
 
     def __init__(self, fc: Any, name: str):
         super().__init__(f'{type(fc).__name__!r} object has no attribute {name!r}', name=name, obj=fc)
 
     def __str__(self) -> str:
-        message = super().__str__()
         hint = no_frame_hint(self.obj, self.name)  # type: ignore[arg-type]
+        if self.name == 'pipe' or self.name in _LAZY_NAMES:
+            return f'{self.name}() needs a frame, and this {type(self.obj).__name__} holds none; {hint}'
+        message = super().__str__()
         if hint is None:
             return message
-        return f'{message} (it holds no frame, so it takes no frame calls; {hint})'
+        return f"{message} (it holds no frame; {hint}, and run the frame's methods through pipe)"
 
 
 def _not_points(fc: Any, tool: str) -> ValueError:

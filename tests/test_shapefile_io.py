@@ -1006,12 +1006,12 @@ def test_as_frame_on_an_all_point_archive(tool):
     assert [_serialise(x) for x in fc] == expected
     if tool == 'polars':
         import polars as pl
-        kept = fc.filter(pl.col('count') > 10)
+        kept = fc.pipe(lambda d: d.filter(pl.col('count') > 10))
         assert [x.properties['count'] for x in kept] == [
             x.properties['count'] for x in light if (x.properties['count'] or 0) > 10
         ]
     elif tool == 'pandas':
-        kept = fc.query('count > 10')
+        kept = fc.pipe(lambda d: d.query('count > 10'))
         assert len(kept) == len([x for x in light if (x.properties['count'] or 0) > 10])
     else:
         with pytest.raises(AttributeError, match='as_frame'):
@@ -1078,6 +1078,13 @@ def test_shapefiles_with_neither_frame_tool(monkeypatch):
 # ---------------------------------------------------------------- KML
 
 
+def _kml_text(content):
+    """A KML file's bytes as the text fastkml's from_string takes (as parse_kml reads them)"""
+    from geostructures.parsers import _XML_DECLARATION
+
+    return _XML_DECLARATION.sub('', content.decode('utf-8').lstrip('\ufeff'), count=1)
+
+
 def _kml_folders(name):
     from fastkml import KML
 
@@ -1087,7 +1094,7 @@ def _kml_folders(name):
                 yield feature
                 yield from walk(feature)
 
-    return list(walk(KML.from_string((FILES.parent / name).read_bytes())))
+    return list(walk(KML.from_string(_kml_text((FILES.parent / name).read_bytes()))))
 
 
 @pytest.mark.parametrize('name', sorted(KML_EXPECTED))

@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from geostructures import Coordinate, FeatureCollection, GeoCircle, GeoPoint, Track
-from geostructures._frame_calls import takes_frame_calls
+from geostructures._frame_calls import holds_frame
 from geostructures._frame_in_place import FrameDroppedWarning
 from geostructures._shapely_io import LazyPoints
 from geostructures.time import TimeInterval, _TimeColumns, _Zones
@@ -78,7 +78,7 @@ def _properties(shape):
 
 def _same(col, listed):
     """col holds a frame, and its shapes (with their properties) are listed's"""
-    assert takes_frame_calls(col)
+    assert holds_frame(col)
     assert isinstance(col._shapes, LazyPoints)
     assert type(col) is type(listed)
     assert list(col) == list(listed)
@@ -257,10 +257,10 @@ def test_frame_calls_after_changes(tool, strict):
     col.extend(NEW[1:])
     del col[0]
     if tool == 'polars':
-        out = col.filter(pl.col('speed') > 4).sort('lon')
+        out = col.pipe(lambda d: d.filter(pl.col('speed') > 4).sort('lon'))
         assert col['note'].to_list()[-3:] == ['a', 'b', None]
     else:
-        out = col.query('speed > 4').sort_values('lon')
+        out = col.pipe(lambda d: d.query('speed > 4').sort_values('lon'))
         assert col['note'].tolist()[-3:-1] == ['a', 'b']
     expected = sorted((x for x in list(col) if _present(x.properties['speed']) and x.properties['speed'] > 4),
                       key=lambda x: x.coordinate.longitude)
@@ -411,7 +411,7 @@ def test_a_shape_the_points_cannot_hold_gives_a_list(tool, shape):
     assert record[0].filename == __file__
     listed.append(shape)
     assert isinstance(col._shapes, list)
-    assert not takes_frame_calls(col)
+    assert not holds_frame(col)
     assert col == listed
 
     col, listed = _pair(tool)
@@ -419,7 +419,7 @@ def test_a_shape_the_points_cannot_hold_gives_a_list(tool, shape):
         out = col + shape
     assert record[0].filename == __file__
     assert out == listed + shape
-    assert takes_frame_calls(col)
+    assert holds_frame(col)
 
     for change in (
         lambda x: x.insert(0, shape),
@@ -457,7 +457,7 @@ def test_errors_are_a_lists(tool):
     col = _pair(tool)[0]
     with pytest.raises(TypeError, match='^list indices must be integers or slices, not str$'):
         del col['speed']
-    assert takes_frame_calls(col)
+    assert holds_frame(col)
 
 
 def test_a_track_checks_times_first(tool):
@@ -468,7 +468,7 @@ def test_a_track_checks_times_first(tool):
         col[0] = GeoPoint(Coordinate(1.0, 2.0))
     with pytest.raises(ValueError, match='must have an associated time'):
         _ = col + GeoPoint(Coordinate(1.0, 2.0))
-    assert len(col) == N and takes_frame_calls(col)
+    assert len(col) == N and holds_frame(col)
 
 
 def test_a_lazy_collection_refuses_plus():
@@ -476,7 +476,7 @@ def test_a_lazy_collection_refuses_plus():
     with pytest.raises(TypeError, match='holding a lazy Polars frame cannot be changed in place'):
         _ = col + NEW[0]
     with pytest.raises(TypeError, match='holding a lazy Polars frame cannot be changed in place'):
-        _ = col.sort('speed') + NEW[0]
+        _ = col.pipe(lambda d: d.sort('speed')) + NEW[0]
 
 
 # ---------------------------------------------------------------- one tool installed
@@ -499,4 +499,4 @@ def test_pandas_without_polars_or_geopandas(monkeypatch, strict):
         x.extend(NEW)
         del x[0]
     assert list(col) == list(listed)
-    assert takes_frame_calls(col)
+    assert holds_frame(col)
