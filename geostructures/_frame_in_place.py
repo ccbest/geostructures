@@ -1,6 +1,6 @@
 """
 geostructures' own in-place methods on a collection that holds a frame (see
-geostructures._frame_calls): append, extend, insert, pop, remove, clear,
+geostructures._pipe): append, extend, insert, pop, remove, clear,
 del fc[i], fc[i] = shape, the geoshapes setter, + and +=. Each adds or removes
 the same rows in the data, the points and the times, and the collection
 keeps holding its frame; no shape is built for the rows already there.
@@ -32,7 +32,8 @@ import warnings
 import numpy as np
 
 from geostructures._base import BaseShape
-from geostructures._frame_calls import _Lent, _calls, _frame, _replace, _state, refuse_in_place
+from geostructures._frame_calls import _calls, _frame, _replace, _state, refuse_in_place
+from geostructures._pipe import handed
 from geostructures._point_store import PointStore
 from geostructures._shapely_io import LazyPoints, _Source
 from geostructures.errors import FrameDroppedWarning
@@ -94,16 +95,17 @@ def _position(index: Any, n: int, message: str) -> int:
 
 def _own(source: _Source, columns: List[str], shape: BaseShape) -> dict:
     """
-    shape's properties that are data: not a point or time a frame-held
-    collection lends (its column names, or the datetime_start and
+    shape's properties that are data: not a point or time as pipe hands
+    them (their column names, or the datetime_start and
     datetime_end that a shape's properties carry), unless the frame has a
     data column of that name. So a shape built from another's properties
     (GeoPoint(..., properties=fc[0].properties)) adds no columns
     """
-    lent = set(_Lent(source, columns).names) | {'datetime_start', 'datetime_end'}
+    names = {role: x for role, x in handed(source)[1].names.items() if role != 'geometry_type'}
+    ours = {*names.values(), 'datetime_start', 'datetime_end'}
     return {
         k: v for k, v in shape._properties.items()  # pylint: disable=protected-access
-        if k not in lent or k in columns
+        if k not in ours or k in columns
     }
 
 

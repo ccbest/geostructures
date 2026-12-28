@@ -378,9 +378,6 @@ _STILL_READS = {
     'to_polars': lambda fcol: fcol.to_polars(),
     'to_polars lazy, of a subset': lambda fcol: fcol[1:9].to_polars(lazy=True).collect(),
     'subset': lambda fcol: fcol[1:9][0].properties,
-    'a pipe': lambda fcol: len(fcol.pipe(lambda d: d.filter(pl.col('k') > 3))),
-    'a pipe, collected': lambda fcol: fcol.pipe(lambda d: d.filter(pl.col('k') > 3)).collect(),
-    'a pipe, lazily out': lambda fcol: fcol.pipe(lambda d: d.filter(pl.col('k') > 3)).to_polars(lazy=True).collect(),
 }
 
 
@@ -405,6 +402,54 @@ def test_row_order_guard_where_points_repeat(fields, read):
     state['frame'] = frame.reverse()
     with pytest.raises((ValueError, pl.exceptions.ComputeError), match='another order'):
         _STILL_READS[read](fcol)
+
+
+_STILL_PIPES = {
+    'the points, then the data': lambda out: (len(out), out[0].properties),
+    'the points, then collect': lambda out: (len(out), out.collect()),
+    'the points, then the lazy table': lambda out: (len(out), out[1:3].to_polars(lazy=True).collect()),
+    'the points, then a pipe': lambda out: (len(out), out[1:3].pipe(lambda d: d).collect()),
+}
+
+
+@pytest.mark.parametrize('read', _STILL_PIPES)
+@pytest.mark.parametrize('fields', _STILL_FIELDS)
+def test_row_order_guard_after_pipe_where_points_repeat(fields, read):
+    """Points and data read from a pipe's plan in two runs are compared by time, Z and M as well"""
+    frame = _still().with_columns(
+        start=pl.lit(datetime(2026, 1, 1, tzinfo=UTC)), naive=pl.col('t').dt.replace_time_zone(None),
+        gaps=pl.when(pl.col('k') % 3 > 0).then('t'),
+    )
+    if fields in ('z', 'm'):
+        frame = frame.select('k', pl.lit('GeoPoint').alias('geometry_type'), 'lon', 'lat', pl.col('z').alias(fields))
+    # Each run gives the rows the other way round from the last
+    state = {'frame': frame, 'turned': False}
+
+    def _next():
+        if state['turned']:
+            state['frame'] = state['frame'].reverse()
+        return state['frame']
+
+    plan = pl.defer(_next, schema=frame.schema)
+    for turned in (False, True):
+        state.update(frame=frame, turned=False)
+        fcol = FeatureCollection.from_polars(plan, lon_field='lon', lat_field='lat', **_STILL_FIELDS[fields])
+        out = fcol.pipe(lambda d: d.filter(pl.col('k') > 3))
+        state['turned'] = turned
+        if turned:
+            with pytest.raises((ValueError, pl.exceptions.ComputeError), match='another order'):
+                _STILL_PIPES[read](out)
+        else:
+            _STILL_PIPES[read](out)
+
+
+def test_a_pipe_read_in_one_run_keeps_its_rows_whatever_their_order():
+    state = {'frame': _still()}
+    plan = pl.defer(lambda: state['frame'], schema=state['frame'].schema)
+    fcol = FeatureCollection.from_polars(plan, lon_field='lon', lat_field='lat', time_start_field='t', time_end_field='t')
+    out = fcol.pipe(lambda d: d.filter(pl.col('k') > 3))
+    state['frame'] = _still().reverse()
+    assert [(x.properties['k'], x.start.minute) for x in out.collect()] == [(i, i) for i in range(11, 3, -1)]
 
 
 def test_row_order_guard_after_a_pipe():

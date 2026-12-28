@@ -219,6 +219,8 @@ def test_from_polars_stores_are_views_of_the_frame():
     assert source.columns == {
         'longitude': 'longitude', 'latitude': 'latitude',
         'datetime_start': 'datetime_start', 'datetime_end': 'datetime_end',
+        # The frame had no column for it
+        'datetime_end:absent': 'datetime_end',
     }
     assert set(source.series) == {'longitude', 'latitude', 'datetime_start'}
     assert source.series['longitude'].equals(frame.get_column('longitude'))

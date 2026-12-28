@@ -177,6 +177,11 @@ to [Semantic Versioning](https://semver.org/).
 - **`from_geojson()` no longer changes the dict you pass it.** It removed the
   time properties (`datetime_start`, `datetime_end` or the names you gave)
   from each feature's `properties`.
+- **A row without a time no longer turns a table's times to UTC.**
+  `to_polars()` and `to_pandas()` wrote the time columns of shapes all in one
+  named zone in UTC where one of them had no time, or where the zone was held
+  as several equal objects. They are now in that zone. The instants are unchanged.
+
 - **`from_geojson()` says which feature has no coordinates.** A geometry with
   no `coordinates` (or `null`) raised `KeyError: 'coordinates'` (a Polygon,
   `IndexError`); it now raises `ValueError: Feature 3 has no coordinates`.
@@ -533,7 +538,7 @@ to [Semantic Versioning](https://semver.org/).
   written as `gs_<name>`, with a `geostructures.errors.ColumnRenamedWarning`
   once a session, and reads back under its own role (`from_polars` and
   `from_pandas` take `gs_<name>` beside a column `<name>` as geostructures'
-  own), so round trips don't add another prefix each time. The output never shows the `__row` column `pipe` uses.
+  own), so round trips don't add another prefix each time.
   The `geometry` keyword of earlier development versions (`'label'`, or
   `'shape'` for a column of the shapes themselves) is gone: it was never
   released. For a collection built from shapes, a property becomes a typed
@@ -603,7 +608,7 @@ to [Semantic Versioning](https://semver.org/).
 - **`pipe` on a collection that holds no frame says what to do.** The
   `AttributeError` says "use fc.as_frame('polars') or
   fc.as_frame('pandas') first", or, for a collection holding shapes other
-  than points, that frames hold points only for now and `to_polars()` or
+  than points, that `pipe` takes points only for now and `to_polars()` or
   `to_pandas()` give a table.
 - **Collections display as a table in notebooks.** A `FeatureCollection` or
   `Track` on a line by itself shows a header, such as
@@ -716,29 +721,38 @@ to [Semantic Versioning](https://semver.org/).
   A collection read by `from_polars`, `from_pandas` or `from_geopandas` (all
   points), or moved by `as_frame`, keeps its frame, and `pipe` hands that
   frame to a function, which works on it in the tool's own syntax:
-  `fc.pipe(lambda d: d.filter(pl.col('speed') > 5).sort('t'))`. When the
-  function gives back the collection's rows (filtered, sorted, repeated, with
-  other columns), the result is a collection of the same class, each row with
-  its point and time; a `Track` whose rows are no longer in time order becomes
-  a `FeatureCollection`, with a `TrackOrderWarning`. A summary, a Series or a
-  number comes back as the function gave it.
-  - The function sees each point's longitude and latitude and its times,
-    under the names the source gave them, and `__row`, each row's position,
-    by which the rows are matched back. They are never in a result; a frame
-    without `__row` comes back as a plain frame, with a
-    `NotACollectionWarning`.
-  - A changed point or time raises `ValueError`, and a function that returns
-    `None`, or another kind of frame than it was given, `TypeError`. Rows with
-    no point or time (a full join, `shift`) are refused with a
-    `RowsRefusedWarning`, and the collection is returned unchanged.
+  `fc.pipe(lambda d: d.filter(pl.col('speed') > 5).sort('t'))`. The frame the
+  function returns is read as the new collection, of the same class. (Earlier
+  development versions matched each returned row to the point it came from
+  through a `__row` column, and raised for a changed point or time. That was
+  never released.)
+  - The function is given the frame `to_polars()` gives: the data, each
+    point's times, longitude and latitude, and Z and M, under the names the
+    source gave them, and no column of geostructures' own beside them. On
+    pandas the coordinates are columns of numbers. A source read with only a
+    start column, or only an end, is handed that one alone.
+  - Times keep the zone every row shares, a fixed offset included. Rows in
+    several zones come back in UTC, as a column has one zone.
+  - Each returned row is a spatial observation: its point and time are what
+    those columns hold, in any column order, whatever the function did to
+    them. An aggregation over the geometry columns (`group_by().max()`) can
+    therefore make a point no row had.
+  - A row without a finite longitude and latitude, with a latitude past 90 or
+    with an end before its start raises `ValueError`, and so does a frame
+    without the point columns or a time column the collection had. The message
+    names the column and points to `to_polars()` or `to_pandas()` for a
+    summary. `None`, a Series, a number, or another kind of frame than the one
+    given raises `TypeError`.
+  - A `Track` gives a `Track`, in order of its start times, so a sort inside
+    the function has no effect on its order. A row without a time raises.
   - The function may change its frame in place. The collection, the caller's
     frame and the stored points never change, under pandas 3 and under pandas
     2 with or without copy-on-write.
-  - On a `LazyFrame`, `pipe` adds to the plan and runs nothing until the rows
-    are needed, and takes the points and times only for the rows its filters
-    keep; the checks above are then made when the plan runs.
-    `fc.collect()` gives a collection holding the collected `DataFrame`, and
-    `fc.lazy()` one holding a `LazyFrame`.
+  - On a `LazyFrame`, `pipe` adds to the plan and runs nothing, and pipes that
+    follow each other are one plan, so their filters reach the source. The
+    points and times are read, and checked, the first time something needs
+    them. `fc.collect()` gives a collection holding the collected
+    `DataFrame`, and `fc.lazy()` one holding a `LazyFrame`.
   - `fc['speed']` reads one column. A collection that holds no frame raises
     `AttributeError` saying to call `as_frame` first.
 - **The frame's methods are not methods of the collection.** Earlier
@@ -756,7 +770,7 @@ to [Semantic Versioning](https://semver.org/).
   are matched to the frame's columns by name: a column the point lacks is
   missing in its row, and a property the frame lacks becomes a new column,
   missing in the other rows. A property holding the point's time
-  (`datetime_start`, `datetime_end`) or named as a lent column adds no
+  (`datetime_start`, `datetime_end`) or named as one of the points' columns adds no
   column, so `fc[0] = fc[0]` changes nothing. In Polars a value a column's type cannot hold
   raises Polars' own error and the collection is unchanged; pandas widens
   the column as `pandas.concat` does (an integer column with a missing value
@@ -770,10 +784,8 @@ to [Semantic Versioning](https://semver.org/).
   `del fc['column']` raises `TypeError` without dropping the frame.
 - **`geostructures.errors`** holds the warning classes geostructures gives,
   to filter them by class (`warnings.simplefilter('error',
-  geostructures.errors.TrackOrderWarning)`), as pandas has `pandas.errors`:
-  `NotACollectionWarning`, `RowsRefusedWarning`, `TrackOrderWarning`,
-  `FrameDroppedWarning` and `ColumnRenamedWarning`. They can still be
-  imported from where they were. Errors stay Python's own types.
+  geostructures.errors.FrameDroppedWarning)`), as pandas has `pandas.errors`:
+  `FrameDroppedWarning` and `ColumnRenamedWarning`. Errors stay Python's own types.
 - **`filter_by_predicate(function)`** filters a collection to the shapes for
   which a function returns True: what `filter(function)` did.
 - **`from_geopandas()` holds a frame of points as a pandas frame, so the
@@ -973,8 +985,8 @@ to [Semantic Versioning](https://semver.org/).
 ### Packaging & Internal
 
 - **The `polars` extra installs `cloudpickle`.** Pickling a collection read
-  from a `LazyFrame` after a `pipe` needs it, as its plan now holds a
-  Python function. Without it, that pickle raises an `ImportError` naming
+  from a `LazyFrame` after a `pipe` whose plan holds a Python function (your
+  own, such as `map_batches`) needs it. Without it, that pickle raises an `ImportError` naming
   `geostructures[polars]` instead of Polars' own `ComputeError`.
 
 - **A `pandas` extra.** `pip install geostructures[pandas]` installs pandas

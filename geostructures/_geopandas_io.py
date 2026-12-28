@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from geostructures._frame_calls import _calls, _state, collected, naive_columns
+from geostructures._frame_calls import _calls, _state, absent_columns, collected, naive_columns
 from geostructures._light_frames import light_to_pandas
 from geostructures._light_table import LightTable
 from geostructures._pandas_io import (
@@ -139,10 +139,10 @@ def points_from_geopandas(
     data = _data(pd, frame, [x for x in frame.columns if x not in stored])
     if not share:
         data = data.copy(deep=True)
-    columns = naive_columns(
+    columns = absent_columns(naive_columns(
         {_START: time_start_field, _END: time_end_field},
         _naive(pd, frame, time_start_field, time_end_field),
-    )
+    ), list(frame.columns))
     return LazyPoints(lons, lats, times, _PandasRows(data), columns, series, None, z, m)
 
 

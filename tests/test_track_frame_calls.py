@@ -1,7 +1,7 @@
 """
-pipe on a Track holding a frame: it gives a new object, a Track when its rows
-are still in time order and a FeatureCollection with a TrackOrderWarning when
-they are not, and the original track is never changed. On a Polars DataFrame,
+pipe on a Track holding a frame: it gives a new Track, its rows in order of
+their starts whatever order the function gave them, and the original track is
+never changed. On a Polars DataFrame,
 a Polars LazyFrame and a pandas DataFrame.
 """
 # pylint: disable=protected-access
@@ -12,9 +12,7 @@ import warnings
 import pytest
 
 from geostructures import Coordinate, FeatureCollection, GeoPoint, Track
-from geostructures._frame_calls import (
-    NotACollectionWarning, RowsRefusedWarning, TrackOrderWarning, holds_frame
-)
+from geostructures._frame_calls import holds_frame
 from geostructures._shapely_io import LazyPoints
 from geostructures.time import TimeInterval
 
@@ -26,7 +24,6 @@ UTC = timezone.utc
 T0 = datetime(2024, 1, 1, tzinfo=UTC)
 N = 12
 TOOLS = ('polars', 'lazy', 'pandas')
-TO_A_COLLECTION = 'is a FeatureCollection, not a Track. The original track is unchanged'
 
 
 def _columns(n=N, hours=None):
@@ -66,11 +63,6 @@ def _ids(col):
     return [x.properties['id'] for x in col]
 
 
-def _in_order(col):
-    starts = [x.dt.start for x in col]
-    return starts == sorted(starts)
-
-
 def _matched(col, columns=None, data=True):
     """
     Every shape's point and time are those of its source row (found by its
@@ -88,18 +80,18 @@ def _matched(col, columns=None, data=True):
 
 
 def _unchanged(track, columns=None):
-    """track is the Track it was read as: every row, in order, matched, holding no lent column"""
+    """track is the Track it was read as: every row, in order, matched, holding only its data"""
     columns = _columns() if columns is None else columns
     assert type(track) is Track
     assert _ids(track) == columns['id']
     _matched(track, columns)
     frame = track._shapes._source.properties.frame
     names = frame.collect_schema().names() if isinstance(frame, pl.LazyFrame) else list(frame.columns)
-    assert not {'__row', 'lon', 'lat', 't'} & set(names)
+    assert names == ['id', 'name', 'speed']
 
 
 def _held(col):
-    """col holds its rows in a frame, and lends it to pipe"""
+    """col holds its rows in a frame, which pipe hands on"""
     assert isinstance(col._shapes, LazyPoints)
     assert holds_frame(col)
 
@@ -139,30 +131,29 @@ def _piped(function):
     return lambda t: t.pipe(function)
 
 
-# Each kind of call, in each tool's own syntax, and whether its rows stay in
-# time order (a Track) or not (a FeatureCollection, with the warning)
+# Each kind of call, in each tool's own syntax
 POLARS = {
-    'a new column': (_piped(lambda d: d.with_columns(x=pl.lit(1))), True),
-    'a filter': (_piped(lambda d: d.filter(pl.col('speed') > 3)), True),
-    'a sort on time': (_piped(lambda d: d.sort('t')), True),
-    'a sort on another column': (_piped(lambda d: d.sort('speed')), False),
-    'a sort on time, descending': (_piped(lambda d: d.sort('t', descending=True)), False),
-    'reversed': (_piped(lambda d: d.reverse()), False),
-    'head': (_piped(lambda d: d.head(4)), True),
-    'tail': (_piped(lambda d: d.tail(4)), True),
-    'a slice': (_piped(lambda d: d.slice(2, 5)), True),
-    'unique rows': (_piped(lambda d: d.unique(subset='name', keep='first', maintain_order=True)), True),
-    'a select': (_piped(lambda d: d.select('__row', 'id', 'speed')), True),
-    'a left join that repeats a row': (_piped(lambda d: d.join(_joined('polars'), on='id', how='left')), True),
-    'a join in the other side\'s order': (
-        _piped(lambda d: d.join(_joined('polars').reverse(), on='id', how='inner', maintain_order='right')), False
+    'a new column': _piped(lambda d: d.with_columns(x=pl.lit(1))),
+    'a filter': _piped(lambda d: d.filter(pl.col('speed') > 3)),
+    'a sort on time': _piped(lambda d: d.sort('t')),
+    'a sort on another column': _piped(lambda d: d.sort('speed')),
+    'a sort on time, descending': _piped(lambda d: d.sort('t', descending=True)),
+    'reversed': _piped(lambda d: d.reverse()),
+    'head': _piped(lambda d: d.head(4)),
+    'tail': _piped(lambda d: d.tail(4)),
+    'a slice': _piped(lambda d: d.slice(2, 5)),
+    'unique rows': _piped(lambda d: d.unique(subset='name', keep='first', maintain_order=True)),
+    'a select': _piped(lambda d: d.select('id', 'speed', 'lon', 'lat', 't')),
+    'a left join that repeats a row': _piped(lambda d: d.join(_joined('polars'), on='id', how='left')),
+    'a join in the other side\'s order': _piped(
+        lambda d: d.join(_joined('polars').reverse(), on='id', how='inner', maintain_order='right')
     ),
-    'a mask': (_piped(lambda d: d.filter(d['speed'] > 3)), True),
-    'a list of positions in order': (_piped(lambda d: d[[1, 4, 6]]), True),
-    'a list of positions out of order': (_piped(lambda d: d[[6, 1, 4]]), False),
-    'shuffled': (_piped(lambda d: d.sample(fraction=1.0, shuffle=True, seed=3)), False),
-    'a chain in order': (_piped(lambda d: d.filter(pl.col('speed') > 1).with_columns(x=pl.lit(1)).sort('t')), True),
-    'a chain ending out of order': (_piped(lambda d: d.filter(pl.col('speed') > 1).sort('speed').head(5)), False),
+    'a mask': _piped(lambda d: d.filter(d['speed'] > 3)),
+    'a list of positions in order': _piped(lambda d: d[[1, 4, 6]]),
+    'a list of positions out of order': _piped(lambda d: d[[6, 1, 4]]),
+    'shuffled': _piped(lambda d: d.sample(fraction=1.0, shuffle=True, seed=3)),
+    'a chain in order': _piped(lambda d: d.filter(pl.col('speed') > 1).with_columns(x=pl.lit(1)).sort('t')),
+    'a chain ending out of order': _piped(lambda d: d.filter(pl.col('speed') > 1).sort('speed').head(5)),
 }
 
 LAZY = {
@@ -177,37 +168,37 @@ LAZY = {
     'a slice': POLARS['a slice'],
     'unique rows': POLARS['unique rows'],
     'a select': POLARS['a select'],
-    'a left join that repeats a row': (_piped(lambda d: d.join(_joined('lazy'), on='id', how='left')), True),
-    'a join in the other side\'s order': (
-        _piped(lambda d: d.join(_joined('lazy').reverse(), on='id', how='inner', maintain_order='right')), False
+    'a left join that repeats a row': _piped(lambda d: d.join(_joined('lazy'), on='id', how='left')),
+    'a join in the other side\'s order': _piped(
+        lambda d: d.join(_joined('lazy').reverse(), on='id', how='inner', maintain_order='right')
     ),
-    'collect': (lambda t: t.collect(), True),
-    'lazy': (lambda t: t.lazy(), True),
+    'collect': lambda t: t.collect(),
+    'lazy': lambda t: t.lazy(),
     'a chain in order': POLARS['a chain in order'],
     'a chain ending out of order': POLARS['a chain ending out of order'],
-    'a chain collected': (lambda t: t.pipe(lambda d: d.filter(pl.col('speed') > 1).sort('speed')).collect(), False),
+    'a chain collected': lambda t: t.pipe(lambda d: d.filter(pl.col('speed') > 1).sort('speed')).collect(),
 }
 
 PANDAS = {
-    'a new column': (_piped(lambda d: d.assign(x=1)), True),
-    'a query': (_piped(lambda d: d.query('speed > 3')), True),
-    'a sort on time': (_piped(lambda d: d.sort_values('t')), True),
-    'a sort on another column': (_piped(lambda d: d.sort_values('speed')), False),
-    'a sort on time, descending': (_piped(lambda d: d.sort_values('t', ascending=False)), False),
-    'a sort on the index, descending': (_piped(lambda d: d.sort_index(ascending=False)), False),
-    'head': (_piped(lambda d: d.head(4)), True),
-    'tail': (_piped(lambda d: d.tail(4)), True),
-    'unique rows': (_piped(lambda d: d.drop_duplicates(subset='name')), True),
-    'a list of columns': (_piped(lambda d: d[['__row', 'id', 'speed']]), True),
-    'a left merge that repeats a row': (_piped(lambda d: d.merge(_joined('pandas'), on='id', how='left')), True),
-    'a mask': (_piped(lambda d: d[d['speed'] > 3]), True),
-    'a slice': (_piped(lambda d: d.iloc[2:7]), True),
-    'loc with a mask': (_piped(lambda d: d.loc[d['speed'] > 3]), True),
-    'iloc reversed': (_piped(lambda d: d.iloc[::-1]), False),
-    'iloc out of order': (_piped(lambda d: d.iloc[[6, 1, 4]]), False),
-    'shuffled': (_piped(lambda d: d.sample(frac=1.0, random_state=3)), False),
-    'a chain in order': (_piped(lambda d: d.query('speed > 1').assign(x=1).sort_values('t')), True),
-    'a chain ending out of order': (_piped(lambda d: d.query('speed > 1').sort_values('speed').head(5)), False),
+    'a new column': _piped(lambda d: d.assign(x=1)),
+    'a query': _piped(lambda d: d.query('speed > 3')),
+    'a sort on time': _piped(lambda d: d.sort_values('t')),
+    'a sort on another column': _piped(lambda d: d.sort_values('speed')),
+    'a sort on time, descending': _piped(lambda d: d.sort_values('t', ascending=False)),
+    'a sort on the index, descending': _piped(lambda d: d.sort_index(ascending=False)),
+    'head': _piped(lambda d: d.head(4)),
+    'tail': _piped(lambda d: d.tail(4)),
+    'unique rows': _piped(lambda d: d.drop_duplicates(subset='name')),
+    'a list of columns': _piped(lambda d: d[['id', 'speed', 'lon', 'lat', 't']]),
+    'a left merge that repeats a row': _piped(lambda d: d.merge(_joined('pandas'), on='id', how='left')),
+    'a mask': _piped(lambda d: d[d['speed'] > 3]),
+    'a slice': _piped(lambda d: d.iloc[2:7]),
+    'loc with a mask': _piped(lambda d: d.loc[d['speed'] > 3]),
+    'iloc reversed': _piped(lambda d: d.iloc[::-1]),
+    'iloc out of order': _piped(lambda d: d.iloc[[6, 1, 4]]),
+    'shuffled': _piped(lambda d: d.sample(frac=1.0, random_state=3)),
+    'a chain in order': _piped(lambda d: d.query('speed > 1').assign(x=1).sort_values('t')),
+    'a chain ending out of order': _piped(lambda d: d.query('speed > 1').sort_values('speed').head(5)),
 }
 
 CALLS = {'polars': POLARS, 'lazy': LAZY, 'pandas': PANDAS}
@@ -219,40 +210,51 @@ CASES = [(tool, name) for tool, calls in CALLS.items() for name in calls]
 
 @pytest.mark.parametrize('tool, name', CASES)
 def test_each_kind_of_call(tool, name, strict):
-    call, in_order = CALLS[tool][name]
-    track = _read(tool)
-    if in_order:
-        out = call(track)
-        assert type(out) is Track
-    else:
-        with pytest.warns(TrackOrderWarning, match=TO_A_COLLECTION) as record:
-            out = call(track)
-        assert type(out) is FeatureCollection
-        # The warning points to the caller's line
-        assert [w.filename for w in record] == [__file__]
-
-    assert _in_order(out) is in_order
-    assert '_pending' not in out.__dict__  # a Track's rows are resolved at once
+    """A Track, of the rows a FeatureCollection would have, in order of their starts"""
+    call = CALLS[tool][name]
+    track, fc = _read(tool), _read(tool, FeatureCollection)
+    out, rows = call(track), call(fc)
+    assert type(out) is Track and type(rows) is FeatureCollection
+    # A row's id is its place in time order
+    assert _ids(out) == sorted(_ids(rows)) and _ids(out)
     _held(out)
     _matched(out)
     _unchanged(track)
 
 
-def test_a_feature_collection_never_warns(tool, strict):
-    for name, (call, in_order) in CALLS[tool].items():
-        if in_order is False:
-            out = call(_read(tool, FeatureCollection))
-            assert type(out) is FeatureCollection, name
-            assert not _in_order(out), name
+def test_a_sort_has_no_effect_on_a_tracks_order(tool, strict):
+    """A sort inside the function orders a FeatureCollection, and a Track stays in order of its starts"""
+    def _by_speed(d):
+        return d.sort_values('speed') if tool == 'pandas' else d.sort('speed')
+
+    track = _read(tool)
+    out = track.pipe(_by_speed)
+    assert type(out) is Track and out == track and _ids(out) == list(range(N))
+    if tool == 'lazy':
+        # In the plan the next pipe is handed too, and the lazy output
+        assert track.pipe(_by_speed).to_polars(lazy=True).collect()['id'].to_list() == list(range(N))
+        assert track.pipe(_by_speed).pipe(lambda d: d.head(3)).collect() == track.collect()[:T0 + timedelta(hours=3)]
+    fc = _read(tool, FeatureCollection)
+    assert _ids(fc.pipe(_by_speed)) == sorted(range(N), key=lambda i: (i * 7) % N) != _ids(fc)
 
 
-def test_rows_sharing_a_start_keep_a_track(tool, strict):
+def test_changed_times_put_a_track_in_their_order(tool, strict):
+    times = _columns()['t'][::-1]
+    if tool == 'pandas':
+        out = _read(tool).pipe(lambda d: d.assign(t=d['t'].iloc[::-1].reset_index(drop=True)))
+    else:
+        out = _read(tool).pipe(lambda d: d.with_columns(pl.col('t').reverse()))
+    assert type(out) is Track and _ids(out) == list(range(N))[::-1]
+    assert [x.dt.start for x in out] == times[::-1]
+
+
+def test_rows_sharing_a_start_keep_the_order_given(tool, strict):
     # Pairs of rows share a start, and speed reorders each pair
     columns = _columns(hours=[i // 2 for i in range(N)])
     columns['speed'] = [float(i if i % 2 else N - i) for i in range(N)]
     track = _read(tool, columns=columns)
 
-    out = track.pipe(lambda d: d.sort_values(['t', 'speed']) if tool == 'pandas' else d.sort('t', 'speed'))
+    out = track.pipe(lambda d: d.sort_values('speed') if tool == 'pandas' else d.sort('speed'))
     assert type(out) is Track
     assert _ids(out)[:4] == [1, 0, 3, 2]
     _matched(out, columns)
@@ -270,28 +272,25 @@ def test_one_row_and_none_keep_a_track(tool, strict):
     _unchanged(track)
 
 
-def test_what_is_not_rows_is_the_tools_own(tool, strict):
+def test_a_row_without_a_time_raises(tool):
     track = _read(tool)
     if tool == 'pandas':
-        summary = track['speed'].sort_values()
-        assert isinstance(summary, pd.Series)
+        def _gap(d):
+            return d.assign(t=d['t'].where(d['id'] != 4))
     else:
-        with pytest.warns(NotACollectionWarning):
-            summary = track.pipe(lambda d: d.select(pl.col('speed').max()))
-        assert isinstance(summary, pl.DataFrame if tool == 'polars' else pl.LazyFrame)
-    _unchanged(track)
-
-
-def test_rows_that_cannot_be_matched(tool):
-    track = _read(tool)
+        def _gap(d):
+            return d.with_columns(pl.when(pl.col('id') != 4).then(pl.col('t')))
+    message = "cannot be read as points: row [0-9]+ has no 't', and every row of a Track needs a time"
+    with pytest.raises(ValueError, match=message):
+        len(track.pipe(_gap))
     if tool == 'lazy':
-        # The lazy rule: found when the rows are worked out, which a Track does at once
-        with pytest.raises(ValueError, match="rows of the lazy pipe cannot be matched to points"):
-            track.pipe(lambda d: d.shift(1))
-    else:
-        with pytest.warns(RowsRefusedWarning):
-            out = track.pipe(lambda d: d.shift(1))
-        assert out is track
+        with pytest.raises(ValueError, match=message):
+            track.pipe(_gap).collect()
+        with pytest.raises(ValueError, match="a row has no 't', and every row of a Track needs a time"):
+            track.pipe(_gap).to_polars(lazy=True).collect()
+    # A FeatureCollection's row may have none
+    fc = _read(tool, FeatureCollection).pipe(_gap)
+    assert [x.dt is None for x in fc] == [i == 4 for i in range(N)]
     _unchanged(track)
 
 
@@ -299,10 +298,7 @@ def test_a_lazy_track_of_a_collected_track(strict):
     track = _read('polars')
     lazy = track.lazy()
     assert type(lazy) is Track
-    with pytest.warns(TrackOrderWarning, match=TO_A_COLLECTION):
-        out = lazy.pipe(lambda d: d.sort('speed'))
-    assert type(out) is FeatureCollection
-    _matched(out)
+    assert lazy.pipe(lambda d: d.sort('speed')) == track
     assert type(lazy.pipe(lambda d: d.filter(pl.col('speed') > 3)).collect()) is Track
     _unchanged(track)
 
@@ -311,45 +307,37 @@ def test_a_lazy_track_of_a_collected_track(strict):
 
 
 PANDAS_IN_PLACE = {
-    'a query': (lambda d: d.query('speed > 3', inplace=True), True),
-    'dropped rows': (lambda d: d.drop(index=[2, 3], inplace=True), True),
-    'a sort on time': (lambda d: d.sort_values('t', inplace=True), True),
-    'a new column': (lambda d: d.__setitem__('x', 1), True),
-    'a column inserted': (lambda d: d.insert(0, 'x', 1), True),
-    'a column popped': (lambda d: d.pop('name'), True),
-    'an update': (lambda d: d.update(pd.DataFrame({'speed': [1.0] * N})), True),
-    'a write through loc': (lambda d: d.loc.__setitem__((2, 'speed'), 99.0), True),
-    'a reset index': (lambda d: d.reset_index(drop=True, inplace=True), True),
-    'a sort on another column': (lambda d: d.sort_values('speed', inplace=True), False),
-    'a sort on time, descending': (lambda d: d.sort_values('t', ascending=False, inplace=True), False),
-    'a sort on the index, descending': (lambda d: d.sort_index(ascending=False, inplace=True), False),
+    'a query': lambda d: d.query('speed > 3', inplace=True),
+    'dropped rows': lambda d: d.drop(index=[2, 3], inplace=True),
+    'a sort on time': lambda d: d.sort_values('t', inplace=True),
+    'a new column': lambda d: d.__setitem__('x', 1),
+    'a column inserted': lambda d: d.insert(0, 'x', 1),
+    'a column popped': lambda d: d.pop('name'),
+    'an update': lambda d: d.update(pd.DataFrame({'speed': [1.0] * N})),
+    'a write through loc': lambda d: d.loc.__setitem__((2, 'speed'), 99.0),
+    'a reset index': lambda d: d.reset_index(drop=True, inplace=True),
+    'a sort on another column': lambda d: d.sort_values('speed', inplace=True),
+    'a sort on time, descending': lambda d: d.sort_values('t', ascending=False, inplace=True),
+    'a sort on the index, descending': lambda d: d.sort_index(ascending=False, inplace=True),
 }
 
 
 @pytest.mark.filterwarnings('ignore::DeprecationWarning')
 @pytest.mark.parametrize('name', PANDAS_IN_PLACE)
 def test_each_function_changing_its_frame_in_place(name, mode):
-    change, in_order = PANDAS_IN_PLACE[name]
     track = _read('pandas')
 
     def _function(d):
-        change(d)
+        PANDAS_IN_PLACE[name](d)
         return d
 
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         # pandas 3 gives its own DeprecationWarning on every inplace=True call
         warnings.filterwarnings('ignore', category=DeprecationWarning)
-        if in_order:
-            out = track.pipe(_function)
-        else:
-            with pytest.warns(TrackOrderWarning, match=TO_A_COLLECTION) as record:
-                out = track.pipe(_function)
-            # pandas 3 also warns of the copy-on-write option the second mode forces
-            assert [w.filename for w in record if w.category is TrackOrderWarning] == [__file__]
+        out = track.pipe(_function)
 
-    assert type(out) is (Track if in_order else FeatureCollection)
-    assert _in_order(out) is in_order
+    assert type(out) is Track and _ids(out) == sorted(_ids(out))
     _held(out)
     _matched(out, data=False)
     _unchanged(track)

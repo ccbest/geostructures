@@ -75,6 +75,11 @@ def no_frame_hint(fc: Any, name: str) -> Optional[str]:
         points = all(type(x) is GeoPoint for x in shapes)  # pylint: disable=unidiomatic-typecheck
     if points:
         return 'use ' + ' or '.join(f'fc.as_frame({x!r})' for x in tools) + ' first'
+    if name == 'pipe':
+        return (
+            'pipe takes points only in this version, and it holds other shapes (lines, polygons '
+            'and the rest are to follow); use to_polars() or to_pandas() for a table of it'
+        )
     return (
         'frames hold points only in this version, and it holds other shapes; '
         'use to_polars() or to_pandas() for a table of it'

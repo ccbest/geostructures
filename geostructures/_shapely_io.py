@@ -10,7 +10,7 @@ float.
 """
 
 __all__ = [
-    'LazyPoints', 'LazyShapes', 'as_geometry_array', 'shape_from_shapely', 'shapes_to_shapely',
+    'LazyPoints', 'LazyShapes', 'as_geometry_array', 'checked_coordinates', 'shape_from_shapely', 'shapes_to_shapely',
     'stored_coordinates',
 ]
 
@@ -194,23 +194,47 @@ def _lon_lat_in_range(lons: np.ndarray, lats: np.ndarray) -> np.ndarray:
     return (-180 <= lons) & (lons < 180) & (-90 <= lats) & (lats <= 90)
 
 
-def stored_coordinates(
-    longitudes: Any, latitudes: Any
-) -> Tuple[np.ndarray, np.ndarray, bool]:
+def checked_coordinates(
+    longitudes: Any, latitudes: Any, strict: bool = False, names: Optional[Tuple[str, str]] = None
+) -> Tuple[np.ndarray, np.ndarray]:
     """
-    Longitudes and latitudes as float64 arrays holding what Coordinate would
-    store, and whether they had to be copied to get there. Arrays are kept as
-    given (so a view of a source column stays one) unless a value is outside
-    Coordinate's range; then both are copied and those values wrapped.
-    Raises ValueError for a missing, NaN or infinite value.
+    Longitudes and latitudes as float64 arrays, once checked: the one policy
+    on what may be read as a point, with nothing changed (see
+    stored_coordinates for that). Raises ValueError for a missing, NaN or
+    infinite value, and, where strict, for a latitude past 90 (which
+    Coordinate carries over the pole, to another longitude). A longitude past
+    180 is the same point written another way, so it is never refused. names,
+    for the error, are the columns the values were in.
     """
     lons = np.asarray(longitudes, dtype=np.float64)
     lats = np.asarray(latitudes, dtype=np.float64)
     if lons.ndim != 1 or lats.shape != lons.shape:
         raise ValueError('Expected one longitude and one latitude per point')
-    if not (np.isfinite(lons).all() and np.isfinite(lats).all()):
-        raise ValueError('Longitudes and latitudes may not be missing, NaN or infinite')
+    for values, name in zip((lons, lats), names or (None, None)):
+        finite = np.isfinite(values)
+        if not finite.all():
+            if name is None:
+                raise ValueError('Longitudes and latitudes may not be missing, NaN or infinite')
+            row = int(np.flatnonzero(~finite)[0])
+            raise ValueError(f"row {row}'s {name!r} is {values[row]}, and a coordinate may not be NaN or infinite")
+    if strict and len(lats) and (lats.min() < -90 or lats.max() > 90):
+        row = int(np.flatnonzero((lats < -90) | (lats > 90))[0])
+        name = 'latitude' if names is None else names[1]
+        raise ValueError(f"row {row}'s {name!r} is {lats[row]}, and a latitude is from -90 to 90")
+    return lons, lats
 
+
+def stored_coordinates(
+    longitudes: Any, latitudes: Any, strict: bool = False, names: Optional[Tuple[str, str]] = None
+) -> Tuple[np.ndarray, np.ndarray, bool]:
+    """
+    Longitudes and latitudes as float64 arrays holding what Coordinate would
+    store, and whether they had to be copied to get there: checked (see
+    checked_coordinates, which strict and names are for), then kept as given
+    (so a view of a source column stays one) unless a value is outside
+    Coordinate's range, when both are copied and those values wrapped
+    """
+    lons, lats = checked_coordinates(longitudes, latitudes, strict, names)
     wrap = np.flatnonzero(~_lon_lat_in_range(lons, lats)).tolist()
     if not wrap:
         return lons, lats, False

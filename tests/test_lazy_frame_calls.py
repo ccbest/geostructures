@@ -1,7 +1,7 @@
 """
 pipe on a collection holding a Polars LazyFrame: it adds to the plan and runs
-nothing, the rows are worked out the first time something needs them (the
-plan run for its row numbers alone), collect() and lazy() give collections,
+nothing, the points and times are read the first time something needs them
+(the plan run for their columns alone), collect() and lazy() give collections,
 and a lazy collection is not changed in place.
 """
 # pylint: disable=protected-access
@@ -16,10 +16,9 @@ import pytest
 
 from geostructures import Coordinate, FeatureCollection, GeoBox, GeoPoint, Track
 from geostructures import _polars_io
-from geostructures._frame_calls import NotACollectionWarning, TrackOrderWarning
 from geostructures._polars_io import _FrameRows, _LazyFrameRows
 from geostructures.time import TimeInterval
-from tests.functions import lent_names
+from tests.functions import handed_names
 
 pl = pytest.importorskip('polars')
 from polars.testing import assert_frame_equal  # noqa: E402  pylint: disable=wrong-import-position
@@ -56,7 +55,7 @@ def _read(frame, cls=FeatureCollection, **kwargs):
 
 
 def _steps(d, names):
-    """Filter, a new column, a sort, a filter on the lent time and a left join"""
+    """Filter, a new column, a sort, a filter on the time and a left join"""
     return (
         d.filter(pl.col('speed') > 5)
         .with_columns(knots=pl.col('speed') * 1.944)
@@ -67,7 +66,7 @@ def _steps(d, names):
 
 
 def _chain(col, names):
-    """_steps in two pipes, so the lent columns are lent twice; on a bare frame, _steps"""
+    """_steps in two pipes; on a bare frame, _steps"""
     if isinstance(col, (pl.DataFrame, pl.LazyFrame)):
         return _steps(col, names)
     return col.pipe(lambda d: d.filter(pl.col('speed') > 5)).pipe(_steps, names)
@@ -89,10 +88,12 @@ def _matched(col, source=None):
                 assert shape.properties[key] == row[key]
 
 
-def _hidden(frame):
-    """Nothing geostructures adds to a plan is in frame"""
-    names = frame.collect_schema().names() if isinstance(frame, pl.LazyFrame) else lent_names(frame)
-    assert not {'__row', '__gs_lon', '__gs_lat', '__gs_start', '__gs_end'} & set(names)
+def _seen(seen, look):
+    """A function that puts what look says of the plan it is given in seen, and returns the plan"""
+    def _function(d):
+        seen.append(look(d))
+        return d
+    return _function
 
 
 def _pending(col):
@@ -138,7 +139,7 @@ def test_a_chain_runs_nothing_until_its_rows_are_needed(runs, strict):
 
     assert len(out) > 10
     assert runs['n'] == 2 and not _pending(out)
-    # Only '__row' and the row-order check's columns were run for
+    # The points and times were run for, and the data left in the plan
     assert isinstance(out._shapes._source.properties, _LazyFrameRows)
 
     _matched(out)  # the data: the plan run once more
@@ -147,7 +148,6 @@ def test_a_chain_runs_nothing_until_its_rows_are_needed(runs, strict):
 
 
 def test_rows_are_resolved_in_one_run(runs, strict):
-    # '__row' and the row-order check's columns are run for together, once
     col = _read(_frame().lazy())
     runs['n'] = 0
     out = _chain(col, NAMES.lazy())
@@ -165,7 +165,7 @@ def test_the_same_chain_as_eager_and_as_the_bare_plan(strict):
     out = _chain(_read(_frame().lazy()), NAMES.lazy())
     assert type(out) is FeatureCollection
     assert out == eager
-    assert lent_names(out.collect()) == lent_names(eager)
+    assert handed_names(out.collect()) == handed_names(eager)
 
     bare = _chain(_frame().lazy(), NAMES.lazy()).collect()
     assert [x.properties['id'] for x in out] == bare['id'].to_list()
@@ -188,15 +188,8 @@ def test_every_kind_of_step_keeps_the_parts_matched(lazy, strict):
     assert sorted(x.properties['id'] for x in out).count(3) == 2
 
 
-def test_a_call_that_adds_a_column_takes_nothing(lazy, strict):
-    out = lazy.pipe(lambda d: d.with_columns(knots=pl.col('speed') * 2))
-    old, new = lazy._shapes._source, out._shapes._source
-    assert new.geometries.longitudes is old.geometries.longitudes
-    assert new.times is old.times
-
-
 def test_numbered_after_a_subset(lazy, strict):
-    # filter_by_dt adds a gather to the plan; '__row' counts after it
+    # filter_by_dt adds a gather to the plan
     subset = lazy.filter_by_dt(WINDOW)
     assert isinstance(subset._shapes._source.properties, _LazyFrameRows)
     out = subset.pipe(lambda d: d.sort('speed').filter(pl.col('k') > 100))
@@ -219,38 +212,31 @@ def test_geostructures_methods_in_a_lazy_chain(lazy, strict):
     assert lazy.pipe(lambda d: d.filter(pl.col('k') > 30)).bounds == eager.pipe(lambda d: d.filter(pl.col('k') > 30)).bounds
 
 
-# ---------------------------------------------------------------- the lent columns
+# ---------------------------------------------------------------- the columns handed
 
 
-def test_lent_columns(lazy, strict):
-    assert lent_names(lazy) == ['id', 'name', 'speed', 'k', 'lon', 'lat', 't']
-    assert lazy.pipe(lambda d: d.collect_schema())['t'] == pl.Datetime('us', 'UTC')
-    assert lazy.pipe(lambda d: d.select('lon', 'lat', 't').collect()).equals(_frame().select('lon', 'lat', 't'))
+def test_handed_columns(lazy, strict):
+    assert handed_names(lazy) == ['id', 'name', 'speed', 'k', 't', 'geometry_type', 'lon', 'lat']
+    seen = []
+    lazy.pipe(_seen(seen, lambda d: d.collect_schema()['t']))
+    lazy.pipe(_seen(seen, lambda d: d.select('lon', 'lat', 't').collect()))
+    assert seen[0] == pl.Datetime('us', 'UTC')
+    assert seen[1].equals(_frame().select('lon', 'lat', 't'))
 
 
-def test_the_lend_takes_only_the_rows_a_chain_keeps(monkeypatch, lazy, strict):
-    # The stored values are taken after the plan's filters, and a lent column
-    # the function drops is not taken at all
-    taken = []
-    gather = _polars_io._taken
-
-    def _counted(pl_, stored, has, idx):
-        taken.append(len(idx))
-        return gather(pl_, stored, has, idx)
-
-    monkeypatch.setattr(_polars_io, '_taken', _counted)
-    kept = _frame().filter(pl.col('speed') > 30)
-    out = lazy.pipe(lambda d: d.filter(pl.col('speed') > 30).filter(pl.col('t') > T0 + timedelta(hours=20)))
-    assert len(out) == int((kept['t'] > T0 + timedelta(hours=20)).sum()) < len(kept)
-    # Each of the three lent columns, to filter on and to check it was not changed
-    assert 0 < sum(taken) <= 3 * len(kept)
-    _matched(out)
-    taken.clear()
-    out = lazy.pipe(lambda d: d.filter(pl.col('speed') > 30).sort('k').drop('lon', 'lat', 't'))
-    assert len(out) == len(kept) and taken == []
+def test_a_filter_reaches_the_source(lazy, tmp_path, strict):
+    """The function's plan is the source's own, renamed, so nothing is put between a filter and the file"""
+    path = tmp_path / 'points.parquet'
+    _frame().write_parquet(path)
+    seen = []
+    out = _read(pl.scan_parquet(path)).pipe(lambda d: d.filter(pl.col('speed') > 30))
+    out.pipe(_seen(seen, lambda d: d.explain()))
+    scan = seen[0][seen[0].index('Parquet SCAN'):]
+    assert 'SELECTION' in scan and 'speed' in scan and 'python' not in seen[0].lower()
+    assert len(out) == int((_frame()['speed'] > 30).sum())
 
 
-def test_rows_without_a_time_are_lent_as_missing(strict):
+def test_rows_without_a_time_are_handed_as_missing(strict):
     frame = _frame().with_columns(
         t=pl.when(pl.col('id') % 4 == 0).then(None).otherwise(pl.col('t'))
     )
@@ -260,40 +246,41 @@ def test_rows_without_a_time_are_lent_as_missing(strict):
     assert all(x.dt is None for x in untimed)
 
 
-def test_lent_times_and_a_source_read_with_a_crs(strict):
+def test_handed_times_and_a_source_read_with_a_crs(strict):
     frame = _frame().with_columns(
         x=pl.col('lon') * 100_000, y=pl.col('lat') * 100_000,
         end=(pl.col('t') + timedelta(minutes=30)).dt.convert_time_zone('Europe/Paris'),
     ).drop('lon', 'lat')
-    col = FeatureCollection.from_polars(
-        frame.lazy(), lon_field='x', lat_field='y', time_start_field='t', time_end_field='end',
-        crs='EPSG:3857',
-    )
-    assert lent_names(col)[-4:] == ['longitude', 'latitude', 't', 'end']
-    assert col.pipe(lambda d: d.collect_schema())['end'] == pl.Datetime('us', 'Europe/Paris')
+    fields = {'lon_field': 'x', 'lat_field': 'y', 'time_start_field': 't', 'time_end_field': 'end', 'crs': 'EPSG:3857'}
+    col = FeatureCollection.from_polars(frame.lazy(), **fields)
+    assert handed_names(col)[-5:] == ['t', 'end', 'geometry_type', 'longitude', 'latitude']
+    seen = []
+    col.pipe(_seen(seen, lambda d: d.collect_schema()['end']))
+    assert seen == [pl.Datetime('us', 'Europe/Paris')]
     out = col.pipe(lambda d: d.filter(pl.col('longitude') > 0).sort('end', descending=True))
-    eager = FeatureCollection.from_polars(
-        frame, lon_field='x', lat_field='y', time_start_field='t', time_end_field='end',
-        crs='EPSG:3857',
-    ).pipe(lambda d: d.filter(pl.col('longitude') > 0).sort('end', descending=True))
+    eager = FeatureCollection.from_polars(frame, **fields).pipe(
+        lambda d: d.filter(pl.col('longitude') > 0).sort('end', descending=True)
+    )
     assert out == eager and len(out) > 5
     with pytest.raises(pl.exceptions.ColumnNotFoundError):
         col.pipe(lambda d: d.filter(pl.col('x') > 0))
 
 
-def test_times_without_a_zone_are_lent_without_one(strict):
-    """F4, as on a DataFrame"""
+def test_times_without_a_zone_are_handed_without_one(strict):
+    """As on a DataFrame"""
     frame = _frame().with_columns(pl.col('t').dt.replace_time_zone(None))
     col = _read(frame.lazy())
-    assert col.pipe(lambda d: d.collect_schema())['t'] == pl.Datetime('us')
+    seen = []
     after = pl.col('t') > datetime(2024, 1, 1, 10)
-    out = col.pipe(lambda d: d.filter(after))
+    out = col.pipe(_seen(seen, lambda d: d.collect_schema()['t'])).pipe(lambda d: d.filter(after))
+    out.pipe(_seen(seen, lambda d: d.collect_schema()['t']))
+    assert seen == [pl.Datetime('us')] * 2
     assert len(out) == N - 11
     assert len(out.collect().pipe(lambda d: d.filter(after))) == N - 11
 
 
-def test_hidden_names_the_source_has(strict):
-    """F6: a source column named like a hidden one is the user's data, and the plan works"""
+def test_names_the_row_order_check_uses(strict):
+    """A source column named like one the check adds to a plan is the user's data, and the plan works"""
     frame = _frame().with_columns(__gs_lon=pl.lit(1.0), __gs_lon_1=pl.lit(2.0), __gs_lat=pl.lit(3.0))
     col = _read(frame.lazy())
     assert col._shapes._source.properties.guard == ('__gs_lon_2', '__gs_lat_1', '__gs_start')
@@ -301,16 +288,16 @@ def test_hidden_names_the_source_has(strict):
     assert len(out) == int((frame['speed'] > 10).sum())
     _matched(out)
     assert [x.properties['__gs_lon'] for x in out] == [1.0] * len(out)
-    for eager in (out.collect(), col.collect()):
-        assert set(eager.pipe(lambda d: d.columns)) == {
-            '__row', 'id', 'name', 'speed', 'k', '__gs_lon', '__gs_lon_1', '__gs_lat', 'lon', 'lat', 't'
-        }
+    for other in (out, out.collect(), col, col.collect()):
+        assert handed_names(other) == [
+            'id', 'name', 'speed', 'k', '__gs_lon', '__gs_lon_1', '__gs_lat', 't', 'geometry_type', 'lon', 'lat'
+        ]
     assert out.collect()['__gs_lat'].to_list() == [3.0] * len(out)
 
 
-def test_a_source_without_a_time_lends_none(strict):
+def test_a_source_without_a_time_hands_none(strict):
     col = FeatureCollection.from_polars(_frame().drop('t').lazy(), lon_field='lon', lat_field='lat')
-    assert lent_names(col) == ['id', 'name', 'speed', 'k', 'lon', 'lat']
+    assert handed_names(col) == ['id', 'name', 'speed', 'k', 'geometry_type', 'lon', 'lat']
     assert len(col.pipe(lambda d: d.sort('speed'))) == N
 
 
@@ -326,49 +313,18 @@ def test_a_plan_without_data_columns(strict):
 # ---------------------------------------------------------------- calls and results
 
 
-def test_results_that_are_not_rows(lazy):
-    data = ['id', 'name', 'speed', 'k', 'lon', 'lat', 't']
-    for name in ('min', 'max', 'null_count', 'count'):
-        with pytest.warns(NotACollectionWarning, match='returned as a plain Polars frame'):
-            result = lazy.pipe(lambda d, name=name: getattr(d.drop('__row'), name)())
-        assert isinstance(result, pl.LazyFrame)
-        assert_frame_equal(result.collect(), getattr(_frame().lazy().select(data), name)().collect())
-    # A frame the function collects itself is its own result
-    result = lazy.pipe(lambda d: d.select(data).describe())
-    assert_frame_equal(result, _frame().select(data).describe())
-    # The plan's text shows how it was built, '__row' and the lending included
-    assert isinstance(lazy.pipe(lambda d: d.explain()), str)
-
-    with pytest.warns(NotACollectionWarning, match='returned as a plain Polars frame'):
-        out = lazy.pipe(lambda d: d.select(pl.col('speed').mean()))
-    assert isinstance(out, pl.LazyFrame) and out.collect().item() == _frame()['speed'].mean()
-
-    for function in (
-        lambda d: d.drop('__row'),
-        lambda d: d.with_columns(pl.all().cast(pl.String)),
-    ):
-        with pytest.warns(NotACollectionWarning):
-            out = lazy.pipe(function)
-        assert isinstance(out, pl.LazyFrame)
-        _hidden(out)
-
-
-def test_a_struct_a_call_makes_holds_no_hidden_fields(lazy):
-    """F3: pl.struct(pl.all()) on a plan holds neither '__row' nor the hidden columns"""
-    out = lazy.pipe(lambda d: d.with_columns(pl.struct(pl.all()).alias('s'), pl.struct('__gs_lon').alias('g')))
-    assert list(out[0].properties['s']) == ['id', 'name', 'speed', 'k', 'lon', 'lat', 't']
-    assert 'g' not in lent_names(out)
+def test_a_struct_of_every_column(lazy, strict):
+    out = lazy.pipe(lambda d: d.with_columns(pl.struct(pl.all()).alias('s')))
+    assert list(out[0].properties['s']) == ['id', 'name', 'speed', 'k', 't', 'geometry_type', 'lon', 'lat']
     _matched(out)
 
 
-def test_columns_a_call_makes_from_hidden_ones_are_dropped(lazy, strict):
-    """F3: pl.all() reaches '__row' and the hidden columns; what it makes from them is dropped"""
-    out = lazy.pipe(lambda d: d.with_columns(pl.all().name.suffix('_x')))
-    assert lent_names(out) == [
-        'id', 'name', 'speed', 'k', 'id_x', 'name_x', 'speed_x', 'k_x', 'lon_x', 'lat_x', 't_x',
-        'lon', 'lat', 't',
+def test_every_column_a_function_makes_is_data(lazy, strict):
+    out = lazy.pipe(lambda d: d.with_columns(pl.all().name.suffix('_x'), __gs_flag=1))
+    assert handed_names(out) == [
+        'id', 'name', 'speed', 'k', 'id_x', 'name_x', 'speed_x', 'k_x', 't_x', 'geometry_type_x', 'lon_x',
+        'lat_x', '__gs_flag', 't', 'geometry_type', 'lon', 'lat',
     ]
-    _hidden(out.collect())
     assert len(out) == N
     _matched(out)
 
@@ -384,42 +340,25 @@ def test_a_summary_joined_back_in_one_pipe(lazy, strict):
     _matched(out)
 
 
-def test_pipe_gives_the_lent_plan(lazy, strict):
-    """The user's function gets the lent plan; what it gives back is a collection without them"""
-    assert '__row' in lazy.pipe(lambda x: x.collect_schema().names())
-    out = lazy.pipe(lambda x: x.filter(pl.col('speed') > 10))
-    _matched(out)
-    _hidden(out.collect())
-
-
-def test_rows_that_cannot_be_matched_raise_when_resolved(lazy):
+def test_rows_with_no_point_raise_when_resolved(lazy):
     for call in (
-        lambda x: x.pipe(lambda d: d.join(pl.LazyFrame({'id': [-1]}), on='id', how='full')),
-        lambda x: x.pipe(lambda d: d.with_columns(pl.all().shift(1))),
-        lambda x: x.pipe(lambda d: d.with_columns(pl.col('__row').struct.with_fields(pl.field('__row') + N))),
+        lambda d: d.join(pl.LazyFrame({'id': [-1]}), on='id', how='full'),
+        lambda d: d.with_columns(pl.all().shift(1)),
     ):
-        out = call(lazy)
-        with pytest.raises(ValueError, match="rows of the lazy pipe cannot be matched"):
-            len(out)
-        with pytest.raises(ValueError, match="rows of the lazy pipe cannot be matched"):
-            out.collect()
+        out = lazy.pipe(call)
+        for need in (len, lambda x: x.collect(), lambda x: x.to_polars()):
+            with pytest.raises(ValueError, match="row [0-9]+ has no 'lon', and every row needs a point"):
+                need(out)
         assert _pending(out)
     _matched(lazy)
 
 
-def test_select_with_row_keeps_the_rows(lazy, strict):
-    out = lazy.pipe(lambda d: d.select('__row', 'id', 'speed', (pl.col('k') * 2).alias('k2')))
-    assert lent_names(out) == ['id', 'speed', 'k2', 'lon', 'lat', 't']
+def test_a_select_with_the_points_and_times(lazy, strict):
+    out = lazy.pipe(lambda d: d.select('id', 'speed', (pl.col('k') * 2).alias('k2'), 'lon', 'lat', 't'))
+    assert handed_names(out) == ['id', 'speed', 'k2', 't', 'geometry_type', 'lon', 'lat']
     assert [x.properties['k2'] for x in out] == [x.properties['id'] * 20 for x in out]
     _matched(out)
     _matched(lazy.pipe(lambda d: d.select(pl.all())))
-    _matched(lazy.pipe(lambda d: d.select_seq('id', 'name', '__row')))
-
-
-def test_select_without_row_is_a_plain_plan(lazy):
-    with pytest.warns(NotACollectionWarning):
-        out = lazy.pipe(lambda d: d.select('id', 'speed'))
-    assert_frame_equal(out.collect(), _frame().select('id', 'speed'))
 
 
 def test_the_tools_own_errors_come_through(lazy):
@@ -456,7 +395,7 @@ def test_empty_results(lazy, strict):
     out = lazy.pipe(lambda d: d.filter(pl.col('speed') < 0))
     assert len(out) == 0
     assert len(out.pipe(lambda d: d.sort('speed').with_columns(x=pl.lit(1)))) == 0
-    assert lent_names(out.collect()) == lent_names(lazy.collect())
+    assert handed_names(out.collect()) == handed_names(lazy.collect())
 
 
 def test_the_callers_frame_is_unchanged():
@@ -484,15 +423,18 @@ def test_collect(lazy, runs, strict):
     assert runs['n'] == 1
 
     chained = _chain(lazy, NAMES.lazy())
+    runs['n'] = 0
     collected = chained.collect()
-    assert runs['n'] == 2 and _pending(chained)
+    assert runs['n'] == 1 and _pending(chained)
     assert isinstance(collected._shapes._source.properties, _FrameRows)
     assert collected == _chain(_read(_frame()), NAMES)
-    # A collected collection lends an eager frame
-    assert collected.pipe(lambda d: d.height) == len(collected)
+    # A collected collection hands an eager frame
+    seen = []
+    collected.pipe(_seen(seen, lambda d: d.height))
+    assert seen == [len(collected)]
 
 
-@pytest.mark.parametrize('times', ['lent', 'some missing', 'not read'])
+@pytest.mark.parametrize('times', ['all', 'some missing', 'not read'])
 def test_collect_streaming(tmp_path, times, strict):
     # A source of many chunks, run in batches by the streaming engine: the
     # same frame as the default engine, the bare chain's rows, and every
@@ -551,13 +493,23 @@ def test_lazy(strict, runs):
 
 
 def test_a_plan_whose_rows_come_back_in_another_order():
-    col = _read(_frame().lazy())
-    out = col.pipe(lambda d: d.sort('speed'))
-    out.__dict__['_pending'].geometries = out.__dict__['_pending'].geometries.take(np.arange(N)[::-1])
+    """
+    A pipe's points and data are read in one run, so any order pairs them.
+    Points already read are paired with data read later: that is checked
+    """
+    source = [_frame()]
+    plan = _frame().lazy().map_batches(lambda d: source[0])
+    col = _read(plan).pipe(lambda d: d.with_columns(x=1))
+    source[0] = _frame().reverse()
+    collected = col.collect()
+    _matched(collected)
+    assert [x.properties['id'] for x in collected] == list(range(N))[::-1]
+    assert len(col) == N
+    source[0] = _frame()
     with pytest.raises(ValueError, match='LazyFrame gave back different points'):
-        len(out)
+        col.collect()
     with pytest.raises(ValueError, match='LazyFrame gave back different points'):
-        out.collect()
+        _ = col[0].properties
 
 
 # ---------------------------------------------------------------- refusals
@@ -600,18 +552,16 @@ def test_in_place_changes_are_refused(lazy):
 def test_track_frame_calls(strict):
     track = _read(_frame().lazy(), Track)
     kept = track.pipe(lambda d: d.filter(pl.col('speed') > 10))
-    # Resolved at once, to know it is still in time order
-    assert type(kept) is Track and not _pending(kept)
+    assert type(kept) is Track and _pending(kept)
     _matched(kept)
     assert type(track.pipe(lambda d: d.with_columns(x=pl.lit(1)))) is Track
 
-    with pytest.warns(TrackOrderWarning, match='is a FeatureCollection, not a Track'):
-        out = track.pipe(lambda d: d.sort('speed'))
-    assert type(out) is FeatureCollection
-    _matched(out)
-    assert type(track) is Track and len(track) == N
+    # The rows are put in time order whatever order the function gave them
+    out = track.pipe(lambda d: d.sort('speed'))
+    assert out == track and type(out) is Track
+    assert out.collect() == track and type(out.collect()) is Track
+    assert type(track.lazy()) is Track
     _matched(track)
-    assert type(track.collect()) is Track and type(track.lazy()) is Track
 
 
 # ---------------------------------------------------------------- __getattr__ itself
@@ -637,7 +587,6 @@ def test_copy_and_pickle(lazy, strict):
 
 
 def test_pickle_after_calls(lazy, strict):
-    # The plan holds the lend's function, which Polars pickles with cloudpickle
     for col in (_chain(lazy, NAMES.lazy()), lazy.pipe(lambda d: d.sort('speed').filter(pl.col('t') > T0))):
         len(col)
         for pending in (col, col.pipe(lambda d: d.sort('k'))):
@@ -650,13 +599,13 @@ def test_pickle_after_calls(lazy, strict):
 
 def test_pickle_after_calls_without_cloudpickle(monkeypatch, lazy, strict):
     monkeypatch.setitem(sys.modules, 'cloudpickle', None)
-    # Nothing in the plan needs it before a call, and after a collect()
-    _matched(pickle.loads(pickle.dumps(lazy)))
-    _matched(pickle.loads(pickle.dumps(lazy.pipe(lambda d: d.filter(pl.col('speed') > 10)).collect())))
-    # A pending collection, and one whose rows are known
+    # Nothing in the plan needs it where the points are the source's own columns
     pending = lazy.pipe(lambda d: d.filter(pl.col('speed') > 10))
     resolved = pending.pipe(lambda d: d.sort('k'))
     assert len(resolved) > 0
-    for col in (pending, resolved):
-        with pytest.raises(ImportError, match=r'(?s)needs cloudpickle.*geostructures\[polars\]'):
-            pickle.dumps(col)
+    for col in (lazy, pending, resolved, pending.collect()):
+        _matched(pickle.loads(pickle.dumps(col)))
+    # A function of the user's in the plan does
+    col = lazy.pipe(lambda d: d.with_columns(pl.col('k').map_batches(lambda x: x * 2)))
+    with pytest.raises(ImportError, match=r'(?s)needs cloudpickle.*geostructures\[polars\]'):
+        pickle.dumps(col)
