@@ -7,6 +7,7 @@ import pytest
 
 from geostructures import *
 from geostructures.parsers import *
+from geostructures.parsers import _XML_DECLARATION
 from geostructures.time import TimeInterval
 from geostructures.utils.logging import _WARNINGS
 from tests.functions import assert_geopolygons_equal, assert_geolinestrings_equal, \
@@ -81,10 +82,11 @@ def test_parse_kml_input_forms():
 
     # Raw KML string, raw KML bytes, and a pre-parsed fastkml object should all
     # agree, and each should return a FeatureCollection. fastkml.KML.from_string
-    # is handed bytes because lxml rejects str carrying an encoding declaration
+    # is handed text (fastkml 1.5 takes no bytes) without the encoding declaration,
+    # which lxml rejects in text
     from_str = parse_kml(kml_str)
     from_bytes = parse_kml(kml_str.encode('utf8'))
-    from_obj = parse_kml(fastkml.KML.from_string(kml_str.encode('utf8')))
+    from_obj = parse_kml(fastkml.KML.from_string(_XML_DECLARATION.sub('', kml_str, count=1)))
 
     for result in (from_str, from_bytes, from_obj):
         assert isinstance(result, FeatureCollection)

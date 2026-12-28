@@ -1078,6 +1078,13 @@ def test_shapefiles_with_neither_frame_tool(monkeypatch):
 # ---------------------------------------------------------------- KML
 
 
+def _kml_text(content):
+    """A KML file's bytes as the text fastkml's from_string takes (as parse_kml reads them)"""
+    from geostructures.parsers import _XML_DECLARATION
+
+    return _XML_DECLARATION.sub('', content.decode('utf-8').lstrip('\ufeff'), count=1)
+
+
 def _kml_folders(name):
     from fastkml import KML
 
@@ -1087,7 +1094,7 @@ def _kml_folders(name):
                 yield feature
                 yield from walk(feature)
 
-    return list(walk(KML.from_string((FILES.parent / name).read_bytes())))
+    return list(walk(KML.from_string(_kml_text((FILES.parent / name).read_bytes()))))
 
 
 @pytest.mark.parametrize('name', sorted(KML_EXPECTED))

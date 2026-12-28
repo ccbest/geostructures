@@ -1247,7 +1247,7 @@ def test_pending_chain_over_a_source_in_order_equals_eager():
     chains = {
         **_pending_holders(base),
         'left join with repeated keys': lambda fc: fc.pipe(lambda d: d.join(
-            _labels(fc), on='g', how='left', maintain_order='left',
+            _labels(fc), on='g', how='left', maintain_order='left_right',
         )),
         'unique call (its own order, row by row)': lambda fc: fc.pipe(lambda d: d.unique(maintain_order=True)),
     }
