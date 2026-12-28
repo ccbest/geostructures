@@ -115,18 +115,10 @@ to [Semantic Versioning](https://semver.org/).
 
   Collections cache arrays derived from their shapes, so a shape mutated in
   place (via either deprecated route) after being added to a collection may
-  not be reflected in that collection's filters.
+  not be reflected in that collection's `bounds` and filters.
 
 ### Fixed
 
-- **A collection read from a Polars `LazyFrame` no longer takes another
-  row's time where points repeat.** A plan can give its rows back in another
-  order on a later run (`unique()` without `maintain_order`, for instance),
-  and the check that raises `ValueError` for that compared only the
-  coordinates. A device that does not move has the same ones in every row, so
-  its rows were given each other's times, silently, by `collect()`, `pipe()`,
-  `to_polars()` and the shapes' properties. The check now also compares the
-  times, and Z and M where the points have them.
 - **`Coordinate` raises `ValueError` for a NaN or infinite longitude or
   latitude**, where it looped for ever. A value too large to step back by
   360 (`1e20`, say) also looped for ever; it is now reduced in one exact
@@ -188,13 +180,6 @@ to [Semantic Versioning](https://semver.org/).
   In a file of points, a time that does not parse, an end before its start
   and a coordinate that is not a number keep their error and message, with
   the feature added at the end (`... (feature 3)`).
-
-- **Lazily read collections no longer pair rows with the wrong points when
-  the source changes order.** `pipe` on a collection read from a
-  `LazyFrame`, and `to_polars()`, now raise `ValueError` when the source gives its rows back in a
-  different order on a later run (for instance `unique()` without
-  `maintain_order=True`, or a file rewritten since it was read). They used to
-  pair those rows with other rows' points and times without saying so.
 
 - **`bounds` of `GeoCircle`, `GeoEllipse` and `GeoRing` now contains the
   shape.** The boxes were drawn through the shape's due north, east, south and
@@ -408,7 +393,8 @@ to [Semantic Versioning](https://semver.org/).
   200 coordinates on the way in.
 - **Collections read from shapely create their shapes on demand.** Indexing,
   iterating, filtering and exporting create only the shapes they touch;
-  accessing `geoshapes`, or modifying the collection, creates them all. A
+  accessing `geoshapes` creates them all, and so does modifying the
+  collection unless every geometry is a point. A
   given row is always the same object once created.
 - **`from_shapely` rejects unconvertible input up front with a `ValueError`:**
   missing, empty or unsupported geometries, and NaN or infinite coordinates.
@@ -605,11 +591,6 @@ to [Semantic Versioning](https://semver.org/).
   keeps a column of mixed values (ints with floats, say) as an `object`
   column holding the values as they are, rather than letting pandas convert
   them.
-- **`pipe` on a collection that holds no frame says what to do.** The
-  `AttributeError` says "use fc.as_frame('polars') or
-  fc.as_frame('pandas') first", or, for a collection holding shapes other
-  than points, that `pipe` takes points only for now and `to_polars()` or
-  `to_pandas()` give a table.
 - **Collections display as a table in notebooks.** A `FeatureCollection` or
   `Track` on a line by itself shows a header, such as
   `FeatureCollection: 4,000 shapes x 6 fields (GeoPoint)`, and its
@@ -638,61 +619,71 @@ to [Semantic Versioning](https://semver.org/).
   Collections convert to and from the GeoArrow-compatible ("ragged array")
   layout of `shapely.from_ragged_array` and `shapely.to_ragged_array`: a
   geometry type, an array of coordinates, and offset arrays delimiting each
-  geometry's parts. A collection built from arrays creates its shapes only as
-  they are accessed; 300k points build in ~0.09s. Every shape must convert to
-  the same shapely geometry type, though single geometries mixed with their
-  multi type are promoted to it. Geometry only: no times or properties.
-- **`from_ragged_array` of lines no longer needs shapely**, and nor does
-  `to_ragged_array` of the collection it gives. The collection holds the
-  coordinates as one array, so `bounds` and the filters create only the lines
-  a filter has to test exactly. The arrays given are copied, unless they are
-  read-only, when they are shared; the coordinates `to_ragged_array` gives
-  back for such a collection are read-only. Pickles, copies and exports of a
-  filtered collection carry only its own lines. Invalid input (offsets that
-  do not fit the coordinates, or a line of one vertex) always raises
-  `ValueError`. Lines with a NaN Z value are read as before, and created at
-  once.
-  A subset does not see a later change made in place (deprecated) to a line of
-  the collection it was taken from, nor that collection a change to the
-  subset's, unless the line had been created before the subset was taken.
-- **`from_ragged_array` of polygons no longer needs shapely**, and nor does
-  `to_ragged_array` of the collection it gives. All that is said of lines
-  above holds for polygons, whose holes are held in the same array. Open rings
-  are closed and clockwise ones reversed as `GeoPolygon` does it, once, as
-  they are read, and without its "right hand rule" warning; `to_ragged_array`
-  gives holes clockwise, as before. `to_shapely` on such a collection creates
-  no shapes. A ring needs at least three vertices, and an empty ring now
-  raises `ValueError` as the arrays are read.
-- **`from_ragged_array` of multipoints, multilinestrings and multipolygons no
-  longer needs shapely**, and nor does `to_ragged_array` of the collection it
-  gives. All that is said of lines and polygons above holds for these, whose
-  parts are held in the same way. A multi-shape with an empty part now raises
-  `ValueError` as the arrays are read.
-- **`from_ragged_array` no longer needs shapely for any input**: points, and
-  shapes of any type with a NaN Z value, are now read without it too.
-  `to_ragged_array` still does for points and for a collection with a NaN Z
-  value. A NaN or infinite longitude or latitude of a point is named in the
-  error, and a geometry type that is not one of the six always raises
-  `ValueError`.
+  geometry's parts. Reading takes points, lines, polygons and the three
+  multi-shapes, and does not need shapely. The arrays carry no times or
+  properties. `crs=`, the last keyword of both, projects the coordinates to
+  WGS84 as they are read, or out of it as they are written.
+  - The arrays given are copied, unless they are read-only, when they are
+    shared (but for polygons with a ring to close or turn).
+  - Open rings are closed and clockwise ones reversed, as `GeoPolygon` does
+    it, but without its "right hand rule" warning. `to_ragged_array` gives
+    holes clockwise.
+  - Invalid input raises `ValueError` as the arrays are read: offsets that do
+    not fit the coordinates, a line of one vertex, a ring of fewer than
+    three, a NaN or infinite longitude or latitude, a geometry type that is
+    not one of the six, or an empty part, which the message names ("Empty
+    lines cannot be part of multilinestrings").
+  - `to_ragged_array` needs every shape to convert to the same shapely
+    geometry type, though single geometries mixed with their multi type are
+    promoted to it. For lines, polygons and multi-shapes held as arrays it
+    needs no shapely, and its coordinates are read-only. It does need it for
+    points, and where a shape has a NaN Z value.
+- **A collection holds shapes of every type as arrays, each in its own form.**
+  Lines, polygons and multi-shapes read by `from_ragged_array` are held as
+  their vertices in one array. Boxes, circles, ellipses and rings added to a
+  collection held as arrays are held as the few numbers that define them (a
+  circle is three), and one collection holds any mix. A shape is created only
+  when something needs the object, and equals the one its constructor gives.
+  - `bounds` and the filters read the arrays, and create only the shapes a
+    filter has to test exactly. `to_shapely` and `to_ragged_array`
+    create none, and `to_geopandas` only points, lines and polygons
+    with M values.
+  - `to_fastkml_folder`, `centroid` and `convex_hull` create every shape, and
+    so do `to_geojson`, `to_pandas`, `to_polars(geometry_as='wkt')` and
+    `to_shapefile` for shapes other than points. The collection keeps them.
+  - On 1 million polygons of 20 vertices, `bounds` takes 0.34 s, a filter
+    keeping 1 % of them 4.4 s and `to_shapely` 0.7 s, and the collection
+    holds 356 bytes a polygon. A circle takes 24 bytes.
+  - A shape an array would not give back exactly is held as itself beside the
+    others: a subclass of a shape class, one with a NaN Z or M, one with Z on
+    only some of its vertices, one with a NaN or infinite radius, a polygon of
+    two distinct vertices, or one with a hole or part that has a time or
+    properties.
+  - A filter or a slice shares the coordinates of the collection it came
+    from, except that one of only points copies those it keeps. Pickles,
+    `copy()` and every export carry only a subset's own.
+  - The other readers still give lines, polygons and mixes as before, and
+    `pipe` and `as_frame('polars' | 'pandas')` take points only for now.
 - **In-place methods no longer build every shape.** `append`, `extend`,
   `insert`, `pop`, `remove`, `clear`, `del fc[i]`, `fc[i] = shape`, `+=` and
   `+` on a collection read from arrays (any `from_ragged_array` gives, and
   points held without a frame) change the arrays, for shapes of every type,
-  and build no shape for the rows already there: before, the first change to
-  a million polygons built them all. An added shape is still the one you get
+  and build no shape for the rows already there. An added shape is still the one you get
   back. Each call copies a few numbers for every row, so add many shapes with
   one `extend`, and remove many with one `del fc[a:b]`; removing from either
-  end, as `pop()` and `del fc[0]` do, copies nothing. A property first seen on
+  end, as `pop()` and `del fc[0]` do, copies nothing until less than half of
+  the arrays is in use. A property first seen on
   an added shape is the last column of `to_polars` and `to_pandas`. Points
   taken out of a frame with `as_frame('light')` keep the frame's time,
   longitude and latitude names after such a change. `fc + shape` gives a
   collection that creates shapes of its own for the rows `fc` has not created
   yet, equal to those `fc` then creates.
-- **`bounds`, the filters and every output follow a shape changed in place**
-  (deprecated) in a collection held as arrays, of points too, and its time as
-  its coordinates and properties.
-- **An empty part of a shape is named in the error `from_ragged_array`
-  raises**: "Empty lines cannot be part of multilinestrings".
+- **The outputs of a collection held as arrays follow a shape changed in
+  place** (deprecated), of points too: its coordinates, time and properties.
+  `bounds` and the filters follow it only where neither had been asked for
+  before the change; after that they may give the old answer. A subset does not see such a change to a
+  shape of the collection it was taken from, nor that collection a change to
+  the subset's, unless the shape had been created before the subset was taken.
 - **`FeatureCollection.from_polars(df, time_start_field, time_end_field,
   lon_field, lat_field)`**, and the same on `Track`, reads a Polars `DataFrame`
   or `LazyFrame` into a collection, the way back from `to_polars()`. Each row
@@ -772,8 +763,10 @@ to [Semantic Versioning](https://semver.org/).
     points and times are read, and checked, the first time something needs
     them. `fc.collect()` gives a collection holding the collected
     `DataFrame`, and `fc.lazy()` one holding a `LazyFrame`.
-  - `fc['speed']` reads one column. A collection that holds no frame raises
-    `AttributeError` saying to call `as_frame` first.
+  - `fc['speed']` reads one column. `pipe` on a collection that holds no frame
+    raises `AttributeError` saying to call `as_frame` first, or, where it
+    holds shapes other than points, that `pipe` takes points only for now and
+    `to_polars()` or `to_pandas()` give a table.
 - **The frame's methods are not methods of the collection.** Earlier
   development versions handed `fc.sort(...)`, `fc.with_columns(...)`,
   `fc.query(...)`, `fc.loc[...]`, `fc[mask]` and `fc['x'] = ...` to the frame.
@@ -826,11 +819,6 @@ to [Semantic Versioning](https://semver.org/).
   `to_ragged_array()` on such a collection take about 0.2 s more on pandas 3
   (about 0.5 s on pandas 2), as the shapely points are built again from the
   coordinates rather than handed back as they came in.
-- **`crs=` on `from_ragged_array()` and `to_ragged_array()`**, as the last
-  keyword, with the meaning it has on `from_shapely` and `to_shapely`:
-  coordinates read in `crs` are projected to WGS84, and coordinates written
-  are projected to `crs`. Without it nothing changes and pyproj is not
-  imported.
 - **`crs=` on `from_shapely`, `from_polars`, `from_geopandas`, `to_shapely` and
   `to_geopandas`**, on `FeatureCollection` and `Track`. geostructures still
   works in WGS84 throughout; the keyword says what CRS the coordinates are in
@@ -943,9 +931,8 @@ to [Semantic Versioning](https://semver.org/).
   to 80 KB, and `to_shapely()` of the created lines from 0.61 s to 0.08 s. `vertices` is still a tuple of
   `Coordinate` objects, the same ones on every read, and every value, hash,
   pickle and export is unchanged. Lines whose vertices `Coordinate` would
-  store differently from a float array (a NaN Z or M value, or a longitude
-  that `Coordinate` wraps to the integer `-180`) keep their `Coordinate`
-  objects as before.
+  store differently from a float array (a NaN Z or M value) keep their
+  `Coordinate` objects as before.
 
   Polygons read the same way do the same: a `GeoPolygon` (directly or as
   part of a `MultiGeoPolygon`), and each of its holes, holds its outline as
@@ -988,11 +975,13 @@ to [Semantic Versioning](https://semver.org/).
   exports). `len`, `bounds` and the filters never run it. One visible
   difference for a `LazyFrame`: an error in the part of its plan not yet run
   now surfaces when its properties are first read, not in `from_polars`. When
-  the plan is run, its longitude and latitude columns are read again and
-  compared with the stored points, and a `ValueError` is raised if they
-  differ, since a plan can give its rows back in another order on a later run
-  (`unique`, `group_by` or a join without `maintain_order`) and data would
-  otherwise be attached to the wrong point. A subset carries over the shapes
+  the plan is run, its longitude, latitude and time columns (and Z and M,
+  where the points have them) are read again and compared with those stored,
+  and a `ValueError` is raised if they differ, since a plan can give its rows
+  back in another order on a later run (`unique`, `group_by` or a join without
+  `maintain_order`, or a file rewritten since it was read) and data would
+  otherwise be attached to the wrong point. Comparing times too catches rows
+  reordered where points repeat, as those of a device that does not move do. A subset carries over the shapes
   its rows already had, but a shape created from a subset is no longer shared
   with the collection it came from (they are equal, not the same object). On
   11 million points from Parquet, `from_polars` on a `LazyFrame` went from
@@ -1021,7 +1010,7 @@ to [Semantic Versioning](https://semver.org/).
   object array of the values as they came for nested or mixed values. A key
   some rows lack is a missing value plus a presence mask, so each row read
   back as a dict is exactly the one it was built from: a missing key is
-  absent, and an explicit `null` is `None`. No reader uses it yet. On 1
+  absent, and an explicit `null` is `None`. On 1
   million GeoJSON-like property dicts it holds 140 bytes a row against 366
   for the dicts, and is built in 1.8 s.
 

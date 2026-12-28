@@ -481,12 +481,12 @@ before, with the same `dt` and `properties`, values and types.
 | `from_shapely`, `from_ragged_array`, all points | the coordinates alone (they carry no data) | no |
 | `from_fastkml_folder`, `parse_kml` | the list of shapes | no |
 | `from_geojson`, `from_shapefile`, `from_fastkml_folder`, given lines, polygons or a mix | the list of shapes, read shape by shape as before | no |
-| `from_ragged_array`, given lines, polygons or multi-shapes | the coordinates alone, as one array | no |
+| `from_ragged_array`, given lines, polygons or multi-shapes | the coordinates alone, as arrays ([below](#how-a-collection-holds-its-shapes)) | no |
 | `from_geopandas`, `from_shapely`, given any shapes not above or a mix | the source's geometries, each shape built when first asked for, as before | no |
 
 "All points" is decided per file (per archive for a shapefile): every feature a point, all with
 Z or all without (and the same for M in a shapefile). One line or polygon anywhere and the whole
-source is read exactly as before; that changes in step 4a. A `from_geopandas`
+source is read exactly as before. A `from_geopandas`
 frame with all points also takes pandas code through `pipe`, and `fc['speed']`;
 a later change to the GeoDataFrame never reaches the collection, and a `pipe` on the
 collection never changes the GeoDataFrame.
@@ -555,11 +555,89 @@ What a format can't hold is lost on the way through it, as before: KML gives eve
 back as text, and shapely and ragged arrays keep no properties or times. A property some shapes lack is `None` once the
 data is in a frame, and absent in the light table.
 
-**Speed.** On the test machine, reading 1M points is 3 to 7 times faster than before step 3
+**Speed.** On the test machine, reading 1M points is 3 to 7 times faster than building each as it is read
 (`from_geojson` 22 s to 7 s, `from_shapefile` 39 s to 8 s, `from_geopandas` 2.2 s to 0.3 s),
 and the collection takes about 15 % of the memory. `to_polars()` on 11M Polars-held points
 takes a few milliseconds instead of over a minute, because Polars shares the held columns
 rather than copying them; pandas-held, it takes under a second.
+
+#### How a collection holds its shapes
+A collection can hold every type of shape at once, and each stays what it is: a circle is a centre
+and a radius, never a polygon. Shapes read as arrays are held as arrays. A shape object is built only when
+something needs it, and equals the one its constructor gives.
+
+`from_ragged_array` holds lines, polygons and multi-shapes this way, and most readers a source of only
+points (the table above says which). **In this version no reader gives boxes, circles, ellipses, rings or a mix
+as arrays**: those are held so once you add them to a collection already held as arrays. Reading them,
+and lines and polygons from the other readers, is to follow. `FeatureCollection([...])` keeps the
+shapes you give it.
+
+| Shape | Held as | Bytes a shape in arrays | As an object |
+|---|---|---|---|
+| Point | longitude, latitude | 16 | 353 |
+| Line of 20 vertices | its vertices, in one array for all lines | 328 | 2,833 |
+| Polygon of 20 vertices | its rings, in one array for all polygons | 352 | 2,849 |
+| The same with a hole of 20 vertices | the hole is one more ring | 696 | 5,737 |
+| Box | two corners | 32 | 489 |
+| Circle | centre, radius | 24 | 369 |
+| Ellipse | centre, two axes, rotation | 40 | 385 |
+| Ring or wedge | centre, two radii, two angles | 48 | 401 |
+| Multi-shape | its parts, as above | its parts, and 8 to 16 more (a multipolygon of different shapes: 8, and 9 a part) | its parts, and more |
+
+Z and M add 8 bytes each to a coordinate. A collection of several types adds 9 bytes a shape, to say
+where each one is. A hole of another type than its polygon's (a circle in a box, say) is held in its own form
+too. Times and properties come on top. A shape you have asked for, or added, is kept as an object as well.
+
+**Some outputs build every shape.** `to_fastkml_folder`, `centroid` and `convex_hull` build them all, and
+so do `to_geojson`, `to_pandas`, `to_polars(geometry_as='wkt')` and `to_shapefile` for shapes other than
+points. The collection keeps them, so it can then take ten times the memory (lines of 20 vertices, after `to_geojson`).
+`to_shapely` and `to_ragged_array` build none, and `to_geopandas` only
+points, lines and polygons with M values.
+
+**Some shapes are kept as the object itself,** because an array would not give the same shape back:
+
+- one of your own subclasses of a shape class;
+- one with a NaN Z or M, or with Z or M on only some of its vertices;
+- one with a NaN or infinite radius or angle, or with no vertices or parts;
+- a polygon of only two distinct vertices;
+- one with a hole or part that is any of these, or that has a time or properties of its own.
+
+They sit beside the others in the same collection, and nothing is refused or converted for it.
+
+**`bounds` and the filters work on the arrays.** A filter builds only the shapes it has to test exactly,
+which are those whose bounding box meets the query's.
+
+**A subset shares its parent's coordinates, unless it is of points alone.** A filter or a slice of a
+collection of only points copies the coordinates it keeps. For any other, a mix included, it copies none, so a
+small subset keeps the whole of its parent's arrays in memory; `copy()` gives one that holds only its own.
+Whatever leaves the collection carries only the collection's own shapes: every `to_` method, a pickle and
+a copy.
+
+```python
+import numpy as np
+from geostructures import Coordinate, FeatureCollection, GeoCircle
+
+rng = np.random.default_rng(0)
+coords = rng.uniform((-1, 50), (1, 52), (20_000, 2))        # 10,000 lines of two vertices
+lines = FeatureCollection.from_ragged_array(1, coords, (np.arange(0, 20_001, 2),))   # 1: LINESTRING
+first = lines[:100]                                         # shares the coordinates of all 10,000
+len(first.to_ragged_array()[1])                             # 200: its own vertices only
+own = first.copy()                                          # holds those 200 alone
+
+lines.append(GeoCircle(Coordinate(0, 51), 500))
+lines[-1]                                                   # <GeoCircle at (0.0, 51.0); radius 500.0 meters>
+```
+
+**In-place methods change the arrays.** `append`, `extend`, `insert`, `pop`, `remove`, `clear`,
+`del fc[i]`, `fc[i] = shape`, `+=` and `+` build no shape for the rows already there. Adding a shape, or
+removing one from the middle, copies a few numbers for every row. So add many shapes with one `extend`
+rather than an `append` each, and remove many with one `del fc[a:b]` rather than a `del` or `remove` each.
+Removing from either end (`pop()`, `del fc[0]`) copies nothing until less than half of the arrays is in use.
+A collection read by `from_shapely`, or by `from_geopandas`, that is not all points still builds every shape
+at its first change.
+
+**`pipe` and `as_frame('polars' | 'pandas')` take points only in this version.** Lines, polygons and the
+rest are to follow. For a table of any collection use `to_polars(geometry_as='wkt')` or `to_pandas()`.
 
 #### Coordinate reference systems
 Inside geostructures every coordinate is WGS84 longitude and latitude. The converters take a
@@ -777,11 +855,9 @@ collection keeps its frame. An added point's properties are matched to the frame
 name. Adding a shape that is not a plain `GeoPoint` builds every shape and drops the frame, with a
 `FrameDroppedWarning`.
 
-A collection that holds no frame and was read from arrays (by `from_ragged_array`, of any type of
-shape, or as points by any reader) changes those arrays too, and builds no shape for the rows
-already there. Adding a shape, or removing one from the middle, copies a few numbers for every row,
-so add many shapes with one `extend` rather than an `append` each, and remove many rows with one
-`del fc[a:b]` rather than a `del` or `remove` each.
+One held as arrays without a frame changes those: see
+[How a collection holds its shapes](#how-a-collection-holds-its-shapes), which also says to add many
+shapes with one `extend` and remove many with one `del fc[a:b]`.
 
 ```python
 fc[0] = GeoPoint(Coordinate(-0.13, 51.50), dt=fc[0].dt, properties=fc[0].properties)

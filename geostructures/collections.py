@@ -130,6 +130,17 @@ class CollectionBase:
                                        from_ragged_array reads) as arrays
 
     as_frame moves the data between the light table, Polars and pandas.
+
+    Shapes held as arrays keep their own form: a line or polygon its
+    vertices, a box its corners, a curved shape its centre and sizes. A shape
+    an array would not give back exactly (a subclass, or one with a NaN Z,
+    say) is held as itself beside them. A subset shares the coordinates of the
+    collection it was taken from, except that one of only points copies those
+    it keeps; copy, pickles and every to_ method carry only the collection's
+    own shapes. to_fastkml_folder, centroid and convex_hull create every
+    shape, and so do to_geojson, to_pandas, to_polars(geometry_as='wkt') and
+    to_shapefile for shapes other than points; the collection keeps them.
+
     Indexing, iterating, filtering and exporting create only the shapes they
     need, and so does modifying the collection, unless it holds geometries of
     from_shapely or from_geopandas that are not all points, when it creates
@@ -494,9 +505,10 @@ class CollectionBase:
         Held by Polars or pandas, the collection takes pipe, and a shape it
         hands out carries its row's properties as the frame has them then: a
         column added in a pipe shows in fc[i].properties. Held in the light
-        table, or as a list of shapes, it does not. A collection holding a LazyFrame is collected first (with
-        the check that its rows are still its points, in order) for 'light'
-        or 'pandas'; for 'polars' it is itself.
+        table, as a list of shapes or as arrays alone, it does not. A
+        collection holding a LazyFrame is collected first (with the check that
+        its rows are still its points, in order) for 'light' or 'pandas'; for
+        'polars' it is itself.
 
         Frames hold points only in this version: a collection holding any
         other shape raises ValueError for 'polars' or 'pandas' (to_polars()
@@ -779,10 +791,11 @@ class CollectionBase:
         see CollectionBase. A dataframe whose every geometry is a point is
         held as from_pandas holds a frame: the attribute columns (other than
         the times) as a pandas DataFrame, the points' coordinates and the
-        times as arrays, so pipe runs pandas code on the collection. The attribute columns share the dataframe's memory
-        where pandas copies on write, and are copied where it does not
-        (pandas 2 by default), so a later change to either leaves the other
-        as it was. Any other dataframe keeps one dict of properties per row.
+        times as arrays, so pipe runs pandas code on the collection. The
+        attribute columns share the dataframe's memory where pandas copies on
+        write, and are copied where it does not (pandas 2 by default), so a
+        later change to either leaves the other as it was. Any other dataframe
+        keeps one dict of properties per row.
 
         Args:
             df:
@@ -1011,10 +1024,10 @@ class CollectionBase:
 
         Lines (LINESTRING), polygons (POLYGON) and the three multi-shapes are
         held as the arrays themselves, but for any with a NaN Z value, which
-        is created at once. The arrays are copied, so changing them later leaves the
-        collection as it is; read-only arrays (float64 coordinates, int64
-        offsets) are shared instead, unless the rings of (multi)polygons need
-        changing: as GeoPolygon does, open rings are closed, and clockwise
+        is created at once and held as itself. The arrays are copied, so
+        changing them later leaves the collection as it is; read-only arrays
+        (float64 coordinates, int64 offsets) are shared instead, unless the
+        rings of (multi)polygons need changing: as GeoPolygon does, open rings are closed, and clockwise
         ones reversed. Holes are held counter-clockwise too, and
         to_ragged_array gives them clockwise.
 
@@ -1455,9 +1468,10 @@ class CollectionBase:
         to the same shapely geometry type.
 
         Lines, polygons and multi-shapes read by from_ragged_array are
-        written from the arrays the collection holds, without Shapely. Their
-        coordinates are read-only and may be the collection's own; copy them
-        to change them.
+        written from the arrays the collection holds, without Shapely (unless
+        one has a NaN Z value). Their coordinates are read-only and may be the
+        collection's own; copy them to change them. Those of a subset are the
+        subset's alone.
 
         Args:
             include_z: (Optional)
@@ -1562,14 +1576,17 @@ class FeatureCollection(CollectionBase):
         self._modify()[index] = value
 
     def append(self, shape: BaseShape):
-        """Add a shape to the end of the collection"""
+        """Add a shape to the end of the collection (for many, use extend)"""
         _check_shapes([shape])
         if frame_extend(self, [shape]):
             return
         self._modify().append(shape)
 
     def extend(self, shapes: Iterable[BaseShape]):
-        """Add shapes to the end of the collection"""
+        """
+        Add shapes to the end of the collection. Where it is held as arrays or
+        a frame, each call copies some of them, so add many shapes in one call
+        """
         if isinstance(shapes, CollectionBase) and frame_extend(self, shapes):
             return
         shapes = list(shapes)
@@ -1618,7 +1635,10 @@ class FeatureCollection(CollectionBase):
         return f'<FeatureCollection with {len(self)} shapes>'
 
     def copy(self):
-        """Returns a shallow copy of self"""
+        """
+        Returns a shallow copy of self. Where self is a subset holding arrays
+        it shares with a larger collection, the copy holds only its own rows'
+        """
         return self._subset(np.arange(len(self)), compact=True)
 
 
@@ -1885,7 +1905,10 @@ class Track(CollectionBase):
         ])
 
     def copy(self):
-        """Returns a shallow copy of self"""
+        """
+        Returns a shallow copy of self. Where self is a subset holding arrays
+        it shares with a larger collection, the copy holds only its own rows'
+        """
         return self._subset(np.arange(len(self)), compact=True)
 
     def convolve_duplicate_timestamps(self):
