@@ -38,6 +38,7 @@ from geostructures._frame_calls import _NAIVE, _state, _zone_name
 from geostructures._light_table import LightTable
 from geostructures._list_table import table_of
 from geostructures._shapely_io import LazyPoints, LazyShapes, _Source, _shapely
+from geostructures._stored_in_place import followed
 from geostructures._stored_shapes import LazyStored
 from geostructures.errors import ColumnRenamedWarning
 from geostructures.structures import GeoPoint
@@ -379,7 +380,7 @@ def table(  # pylint: disable=too-many-arguments,too-many-locals
         points = _Points(store.longitudes, store.latitudes, store.z, None, store.m, None)
         n = len(store)
     else:
-        shapes = fc._shapes  # pylint: disable=protected-access
+        shapes = followed(fc)
         if isinstance(shapes, LazyPoints):
             source_rows = shapes._source  # pylint: disable=protected-access
             store = source_rows.geometries
@@ -407,10 +408,14 @@ def table(  # pylint: disable=too-many-arguments,too-many-locals
                 )
         else:
             rows, times = _data_rows(shapes)  # type: ignore[arg-type]
+            if isinstance(shapes, LazyStored):
+                # Of the types a list's table has
+                light = LightTable.from_rows(rows)
             if not rows:
                 # No row has a time
                 times = _TimeColumns.untimed(0)
             roles = {}
+            rows = rows if light is None else None
             if return_geometry:
                 points = _of_shapes(shapes)
         names = (

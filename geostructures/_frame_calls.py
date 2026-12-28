@@ -20,7 +20,7 @@ import inspect
 from typing import Any, Dict, Optional, Sequence
 
 from geostructures._base import _cached_property_names
-from geostructures._shapely_io import LazyPoints, _Source
+from geostructures._shapely_io import LazyPoints, LazyShapes, _Source
 
 
 # The key in _Source.columns marking an endpoint whose source column had no
@@ -156,7 +156,7 @@ def collected(fc: Any) -> Any:
     return frame_kind(fc, 'collect')
 
 
-def _replace(fc: Any, points: LazyPoints) -> None:
+def _replace(fc: Any, points: LazyShapes) -> None:
     """fc holds points from now on, forgetting what it worked out from the old ones"""
     for name in _cached_property_names(type(fc)):  # type: ignore[arg-type]
         fc.__dict__.pop(name, None)

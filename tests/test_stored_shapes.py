@@ -324,7 +324,7 @@ def test_track():
         _stored(_lines(10), Track)
 
 
-# ------------------------------------------------ in place: by creating the shapes
+# ------------------------------------------- in place (see test_stored_in_place)
 
 def _change(fc, name, extra):
     if name == 'append':

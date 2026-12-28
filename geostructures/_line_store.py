@@ -13,7 +13,7 @@ from typing import Any, Dict, Optional, Tuple, Type, TypeVar
 import numpy as np
 
 from geostructures._base import BaseShape
-from geostructures._point_store import _read_only
+from geostructures._point_store import _joined, _read_only
 from geostructures._shapely_io import _shapely
 from geostructures._vertex_storage import checked_array, position_view
 from geostructures.geodesic import _active_algorithm
@@ -236,8 +236,8 @@ class LineStore:
         if self._layout != other._layout:
             raise ValueError('Only line stores with the same layout can be joined')
         return type(self)(
-            np.concatenate([self._coords, other._coords]),
-            np.concatenate([self._offsets, other._offsets[1:] + len(self._coords)]),
+            _joined(self._coords, other._coords),
+            _joined(self._offsets, other._offsets[1:] + len(self._coords)),
             self._layout,
         )
 

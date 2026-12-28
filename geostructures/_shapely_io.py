@@ -10,22 +10,22 @@ float.
 """
 
 __all__ = [
-    'LazyPoints', 'LazyShapes', 'as_geometry_array', 'checked_coordinates', 'shape_from_shapely', 'shapes_to_shapely',
-    'stored_coordinates',
+    'LazyPoints', 'LazyShapes', 'ShapesRun', 'as_geometry_array', 'checked_coordinates', 'index_among',
+    'shape_from_shapely', 'shapes_to_shapely', 'stored_coordinates', 'times_followed',
 ]
 
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union, cast
+from typing import Any, Dict, Iterator, List, MutableMapping, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 
-from geostructures._base import BaseShape
+from geostructures._base import BaseShape, in_place_changes
 from geostructures._point_store import PointStore
 from geostructures.coordinates import Coordinate
 from geostructures.multistructures import MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon
 from geostructures.structures import (
     GeoBox, GeoCircle, GeoEllipse, GeoLineString, GeoPoint, GeoPolygon, GeoRing, PolygonBase
 )
-from geostructures.time import GEOTIME_TYPE, _TimeColumns
+from geostructures.time import GEOTIME_TYPE, TimeInterval, _TimeColumns
 from geostructures._vertex_storage import read_geometry
 from geostructures.utils.conditional_imports import import_optional
 
@@ -246,12 +246,99 @@ def stored_coordinates(
     return lons, lats, True
 
 
-def _carried_shapes(shapes: Dict[int, BaseShape], idx: np.ndarray) -> Dict[int, BaseShape]:
+def _carried_shapes(shapes: MutableMapping[int, BaseShape], idx: np.ndarray) -> Dict[int, BaseShape]:
     """The shapes already created for the rows idx takes, keyed by their new positions"""
     if not shapes:
         return {}
     made = np.fromiter(shapes, dtype=np.intp, count=len(shapes))
     return {int(i): shapes[int(idx[i])] for i in np.flatnonzero(np.isin(idx, made))}
+
+
+def index_among(
+    shapes: Sequence[BaseShape], value: Any, maybe: np.ndarray, start: int = 0, stop: Optional[int] = None
+) -> int:
+    """shapes.index(value, start, stop), comparing only the shapes that may equal it (maybe, a mask)"""
+    for i in np.arange(len(shapes))[start:stop][maybe[start:stop]].tolist():
+        shape = shapes[i]
+        if shape is value or shape == value:
+            return i
+    raise ValueError(f'{value!r} is not in the collection')
+
+
+def times_followed(times: _TimeColumns, shapes: Dict[int, BaseShape]) -> _TimeColumns:
+    """times, with the time each of shapes (by row) has now where that is another"""
+    rows, dts = [], []
+    for row, shape in shapes.items():
+        # (One given something else, a datetime say, has no interval to hold)
+        if (shape.dt is None or isinstance(shape.dt, TimeInterval)) and not times.holds(row, shape.dt):
+            rows.append(row)
+            dts.append(shape.dt)
+    if not rows:
+        return times
+    order = np.arange(len(times))
+    order[rows] = len(times) + np.arange(len(rows))
+    return times.concat(_TimeColumns.from_intervals(dts)).take(order)
+
+
+def _same_values(first: Dict, second: Dict) -> bool:
+    """Whether two rows' properties are the same, types and all, a NaN being the same as another"""
+    try:
+        return first.keys() == second.keys() and all(
+            x is y or (type(x) is type(y) and (bool(x == y) or (x != x and y != y)))  # pylint: disable=comparison-with-itself
+            for x, y in ((x, second[name]) for name, x in first.items())
+        )
+    except ValueError:
+        # Values that do not compare as one (arrays)
+        return False
+
+
+class ShapesRun(MutableMapping[int, BaseShape]):
+    """
+    The shapes created for one run of rows (first up to last) of a larger
+    mapping, by their position in the run. Rows removed from either end of a
+    collection leave such a run, so no shape is looked at for them. size is
+    the number of rows in the arrays the run's are views of.
+    """
+
+    __slots__ = ('_shapes', '_first', '_last', '_size')
+
+    def __init__(self, shapes: MutableMapping[int, BaseShape], first: int, last: int, size: int):
+        self._shapes, self._first, self._last, self._size = shapes, first, last, size
+
+    def __delitem__(self, row: int) -> None:
+        del self._shapes[row + self._first]
+
+    def __getitem__(self, row: int) -> BaseShape:
+        if not 0 <= row < self._last - self._first:
+            raise KeyError(row)
+        return self._shapes[row + self._first]
+
+    def __iter__(self) -> Iterator[int]:
+        first, last = self._first, self._last
+        return iter([row - first for row in self._shapes if first <= row < last])
+
+    def __len__(self) -> int:
+        return sum(self._first <= row < self._last for row in self._shapes)
+
+    def __reduce__(self) -> Tuple[type, Tuple[Dict[int, BaseShape]]]:
+        # (The run's own, and none of the rows beside it)
+        return dict, (dict(self),)
+
+    def __setitem__(self, row: int, shape: BaseShape) -> None:
+        self._shapes[row + self._first] = shape
+
+    @classmethod
+    def of(
+        cls, shapes: MutableMapping[int, BaseShape], n: int, first: int, last: int
+    ) -> Optional['ShapesRun']:
+        """
+        The run first up to last of the shapes of n rows; None where it is
+        under half of the rows the arrays have, which are then to be copied
+        """
+        base, start, size = (
+            (shapes._shapes, shapes._first, shapes._size) if isinstance(shapes, cls) else (shapes, 0, n)
+        )
+        return cls(base, start + first, start + last, size) if 2 * (last - first) >= size else None
 
 
 class _Source:  # pylint: disable=too-few-public-methods
@@ -279,7 +366,7 @@ class _Source:  # pylint: disable=too-few-public-methods
         self.geometries = geometries
         self.times = times
         self.properties = properties
-        self.shapes: Dict[int, BaseShape] = {}
+        self.shapes: MutableMapping[int, BaseShape] = {}
         self.columns = columns
         self.series = series
         self.crs = crs
@@ -556,6 +643,10 @@ class LazyPoints(LazyShapes):
         )
         return new
 
+    def __getstate__(self) -> Dict[str, Any]:
+        # The count of changes is this process's own, so another looks again
+        return {**self.__dict__, '_changed': [], '_looked': None}
+
     def __iter__(self) -> Iterator[BaseShape]:
         # Where the data can give many rows at once (rows(idx)), the shapes
         # not yet created are made a batch at a time, their rows taken together
@@ -587,6 +678,19 @@ class LazyPoints(LazyShapes):
         if match is not None:
             points = source.geometries
             match(points.longitudes, points.latitudes)
+        # Rows whose point was changed in place, and in_place_changes() when
+        # they were looked for; None to look the next time they are needed
+        self._changed: List[int] = []
+        self._looked: Optional[int] = in_place_changes()
+
+    def _differs(self, row: int, shape: Any) -> bool:
+        """Whether shape, created for row, has been given another place, time or properties since"""
+        source = self._source
+        return (
+            shape.coordinate != source.geometries.coordinate(row)
+            or (isinstance(shape.dt, (TimeInterval, type(None))) and not source.times.holds(row, shape.dt))
+            or not _same_values(shape._properties, source.properties[row] or {})
+        )
 
     def _shape(self, row: int) -> BaseShape:
         source = self._source
@@ -617,6 +721,7 @@ class LazyPoints(LazyShapes):
         n = len(idx)
         if n == self._n and bool((idx == np.arange(n)).all()):
             new._set_source(source, n)
+            new._changed, new._looked = self._changed, self._looked
             return new
 
         properties = source.properties
@@ -630,7 +735,25 @@ class LazyPoints(LazyShapes):
         )
         new_source.shapes = _carried_shapes(source.shapes, idx)
         new._set_source(new_source, n)
+        new._looked = None if self._changed else self._looked
         return new
+
+    def changed(self) -> List[int]:
+        """
+        The rows whose point has been changed in place (which is deprecated),
+        so the arrays and the table no longer say what it holds. Looked for
+        once after each change of any shape. None beside a frame, which has
+        the data whatever is done to a point.
+        """
+        count = in_place_changes()
+        if self._looked != count:
+            source = self._source
+            # pylint: disable=attribute-defined-outside-init
+            self._changed = [] if hasattr(source.properties, 'frame_calls') else [
+                row for row, shape in source.shapes.items() if self._differs(row, shape)
+            ]
+            self._looked = count
+        return self._changed
 
     @property
     def geometries(self) -> np.ndarray:
@@ -652,20 +775,36 @@ class LazyPoints(LazyShapes):
         """The point store: every point's coordinates, in order"""
         return self._source.geometries
 
+    def index(self, value: Any, start: int = 0, stop: Optional[int] = None) -> int:
+        """As a list's index, creating only the points where value is"""
+        if type(value) is not GeoPoint:  # pylint: disable=unidiomatic-typecheck
+            return super().index(value, start, stop)  # type: ignore[arg-type]
+        points, coordinate = self._source.geometries, value.coordinate
+        maybe = (points.longitudes == coordinate.longitude) & (points.latitudes == coordinate.latitude)
+        # A point created may have been given another place since
+        return index_among(self, value, maybe | self.created(), start, stop)
+
     def type_names(self) -> List[str]:
         return ['GeoPoint'] * len(self)
 
     def point_columns(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        points = self._source.geometries
-        return (
-            np.ones(len(self), dtype=bool),
-            self._taken(points.longitudes),
-            self._taken(points.latitudes),
-        )
+        points, changed = self._source.geometries, self.changed()
+        lons, lats = points.longitudes, points.latitudes
+        if changed:
+            places = [cast(GeoPoint, self[row]).coordinate for row in changed]
+            lons, lats = lons.copy(), lats.copy()
+            lons[changed], lats[changed] = [x.longitude for x in places], [x.latitude for x in places]
+        return np.ones(len(self), dtype=bool), lons, lats
+
+    def time_columns(self) -> _TimeColumns:
+        return times_followed(self._source.times, {row: self[row] for row in self.changed()})
 
     def unchanged_geometries(self) -> np.ndarray:
-        # The coordinates are stored as the shapes store them, without M values
-        return np.ones(len(self), dtype=bool)
+        # The coordinates are stored as the shapes store them, without M
+        # values, unless changed in place
+        unchanged = np.ones(len(self), dtype=bool)
+        unchanged[self.changed()] = False
+        return unchanged
 
 
 def _positions(coords: Sequence[Coordinate]) -> Optional[Tuple[List[List[float]], int]]:

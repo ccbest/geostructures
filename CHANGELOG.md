@@ -674,6 +674,25 @@ to [Semantic Versioning](https://semver.org/).
   value. A NaN or infinite longitude or latitude of a point is named in the
   error, and a geometry type that is not one of the six always raises
   `ValueError`.
+- **In-place methods no longer build every shape.** `append`, `extend`,
+  `insert`, `pop`, `remove`, `clear`, `del fc[i]`, `fc[i] = shape`, `+=` and
+  `+` on a collection read from arrays (any `from_ragged_array` gives, and
+  points held without a frame) change the arrays, for shapes of every type,
+  and build no shape for the rows already there: before, the first change to
+  a million polygons built them all. An added shape is still the one you get
+  back. Each call copies a few numbers for every row, so add many shapes with
+  one `extend`, and remove many with one `del fc[a:b]`; removing from either
+  end, as `pop()` and `del fc[0]` do, copies nothing. A property first seen on
+  an added shape is the last column of `to_polars` and `to_pandas`. Points
+  taken out of a frame with `as_frame('light')` keep the frame's time,
+  longitude and latitude names after such a change. `fc + shape` gives a
+  collection that creates shapes of its own for the rows `fc` has not created
+  yet, equal to those `fc` then creates.
+- **`bounds`, the filters and every output follow a shape changed in place**
+  (deprecated) in a collection held as arrays, of points too, and its time as
+  its coordinates and properties.
+- **An empty part of a shape is named in the error `from_ragged_array`
+  raises**: "Empty lines cannot be part of multilinestrings".
 - **`FeatureCollection.from_polars(df, time_start_field, time_end_field,
   lon_field, lat_field)`**, and the same on `Track`, reads a Polars `DataFrame`
   or `LazyFrame` into a collection, the way back from `to_polars()`. Each row

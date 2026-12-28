@@ -23,7 +23,7 @@ __all__ = ['LightTable']
 
 import math
 from datetime import datetime
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -130,6 +130,47 @@ class LightTable(Sequence[Dict]):
     def __len__(self) -> int:
         return self._n
 
+    def _has(self, name: str) -> np.ndarray:
+        """Which rows have the key name"""
+        present = self._present.get(name)
+        return np.full(self._n, name in self._columns) if present is None else present
+
+    def _joined(self, other: 'LightTable', name: str) -> Tuple[np.ndarray, bool]:
+        """
+        Column name of these rows followed by other's, and whether NaN stands
+        for None in it: of the type both have, where that can hold every
+        value and the rows without one, and otherwise of objects
+        """
+        given = [x for x in (self, other) if name in x._columns]
+        columns = [x._columns[name] for x in given]
+        kind = columns[0].dtype.kind
+        nan_is_none = [name in x._nan_is_none for x in given]
+        if any(x.dtype != columns[0].dtype for x in columns) or (len(given) == 1 and kind in 'bi') or (
+            # NaN is None in one, and a value in the other
+            len(set(nan_is_none)) == 2 and any(
+                np.isnan(x._columns[name][x._has(name)]).any()
+                for x, flag in zip(given, nan_is_none) if not flag
+            )
+        ):
+            return np.concatenate([self._objects(name), other._objects(name)]), False
+        if len(given) == 1:
+            missing = np.full(
+                len(self) + len(other) - len(columns[0]), np.nan if kind == 'f' else None, dtype=columns[0].dtype
+            )
+            columns.insert(0 if given[0] is other else 1, missing)
+        return np.concatenate(columns), any(nan_is_none)
+
+    def _objects(self, name: str) -> np.ndarray:
+        """Column name as Python objects, None in the rows without the key"""
+        if name not in self._columns:
+            return np.full(self._n, None, dtype=object)
+        values = self._columns[name]
+        out = values.astype(object)
+        if name in self._nan_is_none:
+            out[np.isnan(values)] = None
+        out[~self._has(name)] = None
+        return out
+
     @property
     def columns(self) -> List[str]:
         """The data's column names, in the order their keys were first seen"""
@@ -139,6 +180,24 @@ class LightTable(Sequence[Dict]):
     def frame(self) -> Dict[str, np.ndarray]:
         """The data, as a dict of numpy arrays, one per column"""
         return dict(self._columns)
+
+    def concat(self, other: 'LightTable') -> 'LightTable':
+        """
+        These rows followed by other's, each still the dict it was. A column
+        only one table has is absent from the other's rows, and other's new
+        columns come last.
+        """
+        if not len(self) or not len(other):  # pylint: disable=use-implicit-booleaness-not-len
+            return self if len(self) else other
+        columns, present, nan_is_none = {}, {}, set()
+        for name in dict.fromkeys([*self._columns, *other._columns]):
+            columns[name], nan_none = self._joined(other, name)
+            has = np.concatenate([self._has(name), other._has(name)])
+            if not has.all():
+                present[name] = has
+            if nan_none:
+                nan_is_none.add(name)
+        return LightTable(columns, present, len(self) + len(other), frozenset(nan_is_none))
 
     @classmethod
     def from_rows(cls, rows: Iterable[Mapping[str, Any]]) -> 'LightTable':
@@ -170,6 +229,20 @@ class LightTable(Sequence[Dict]):
             if nan_none:
                 nan_is_none.add(name)
         return cls(columns, present, len(rows), frozenset(nan_is_none))
+
+    def narrowed(self) -> 'LightTable':
+        """
+        This table with each column of objects made again from its values, of
+        the type from_rows gives it: joining tables may have left it wider
+        """
+        columns, present, nan_is_none = dict(self._columns), dict(self._present), set(self._nan_is_none)
+        for name, held in self._columns.items():
+            if held.dtype.kind == 'O':
+                has = self._has(name).tolist()
+                columns[name], _, nan_none = _column([x if y else _MISSING for x, y in zip(held, has)])
+                if nan_none:
+                    nan_is_none.add(name)
+        return LightTable(columns, present, self._n, frozenset(nan_is_none))
 
     def rows(self, idx: Sequence[int]) -> List[Dict]:
         """
@@ -204,8 +277,8 @@ class LightTable(Sequence[Dict]):
             frozenset(x for x in self._nan_is_none if x in names),
         )
 
-    def take(self, idx: np.ndarray) -> 'LightTable':
-        """The rows idx selects, in its order"""
+    def take(self, idx: Union[np.ndarray, slice]) -> 'LightTable':
+        """The rows idx selects, in its order (for a slice, as views of these)"""
         present = {}
         for name, mask in self._present.items():
             taken = mask[idx]
@@ -214,6 +287,11 @@ class LightTable(Sequence[Dict]):
         return LightTable(
             {name: values[idx] for name, values in self._columns.items()},
             present,
-            len(idx),
+            len(range(self._n)[idx]) if isinstance(idx, slice) else len(idx),
             self._nan_is_none,
         )
+
+    def used(self) -> 'LightTable':
+        """This table without the columns no row has; itself where there are none"""
+        names = [x for x in self._columns if x not in self._present or self._present[x].any()]
+        return self if len(names) == len(self._columns) else self.select(names)

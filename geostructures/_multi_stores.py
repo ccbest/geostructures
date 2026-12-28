@@ -13,7 +13,7 @@ from typing import Any, Dict, Optional, Tuple, Type, TypeVar, Union
 import numpy as np
 
 from geostructures._line_store import _FEW, LineStore, _joined_bounds, _rows_of
-from geostructures._point_store import _read_only
+from geostructures._point_store import _joined, _read_only
 from geostructures._polygon_store import PolygonStore
 from geostructures._shape_table import ShapeTable, polygon_geometries
 from geostructures._shapely_io import _shapely
@@ -167,7 +167,7 @@ class _MultiStore:
         """This store's multi-shapes followed by other's. Both must have the same layout."""
         return self._of(
             self._parts.concat(other._parts),
-            np.concatenate([self._offsets, other._offsets[1:] + len(self._parts)]),
+            _joined(self._offsets, other._offsets[1:] + len(self._parts)),
         )
 
     def envelopes(self, positions: Optional[np.ndarray] = None) -> np.ndarray:

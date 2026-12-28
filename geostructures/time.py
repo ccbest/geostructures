@@ -471,7 +471,7 @@ class _Zones:
         ])
         return _Zones(codes=codes, zones=self.zones)
 
-    def take(self, idx: np.ndarray) -> _Zones:
+    def take(self, idx: Union[np.ndarray, slice]) -> _Zones:
         if self.codes is None:
             return self
         return _Zones(codes=self.codes[idx], zones=self.zones)
@@ -643,7 +643,7 @@ class _TimeColumns:
         used = [zones.zones[i] for i in np.flatnonzero(np.bincount(codes)).tolist()]
         return used[0] if len({_zone_key(x) for x in used}) == 1 else None
 
-    def take(self, idx: np.ndarray) -> _TimeColumns:
+    def take(self, idx: Union[np.ndarray, slice]) -> _TimeColumns:
         starts = self.starts[idx]
         return _TimeColumns(
             starts,
@@ -651,6 +651,16 @@ class _TimeColumns:
             None if self._has is None else self._has[idx],
             self._start_zones.take(idx),
             self._end_zones.take(idx),
+        )
+
+    def holds(self, row: int, dt: Optional[TimeInterval]) -> bool:
+        """Whether dt is the time of a row, zones and all"""
+        # pylint: disable=protected-access
+        if dt is None or (self._has is not None and not self._has[row]):
+            return dt is None and self._has is not None and not self._has[row]
+        return (
+            dt._start == self.starts[row] and dt._end == self.ends[row]
+            and dt._start_tz is self._start_zones.at(row) and dt._end_tz is self._end_zones.at(row)
         )
 
     def interval(self, row: int) -> Optional[TimeInterval]:
