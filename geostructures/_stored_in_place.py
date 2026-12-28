@@ -77,7 +77,7 @@ def _of_shapes(added: List[BaseShape], held: LazyShapes) -> LazyShapes:
     ):
         # Points alone may have a NaN Z (or M) in their store
         rows = np.array(
-            [x.coordinate.to_float() for x in added], dtype=np.float64  # type: ignore[attr-defined]
+            [x.coordinate.to_float() for x in added], dtype=np.float64  # type: ignore[attr-defined,arg-type]
         ).reshape(len(added), len(points.layout))
         new: LazyShapes = LazyPoints._from_stores(
             PointStore(*rows.T),

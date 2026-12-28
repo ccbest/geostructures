@@ -391,7 +391,7 @@ def _circumcircle(
         # antimeridian - than reordering the coordinates by a planar orientation test.
         cc_num = -cc_num
 
-    center = Coordinate._from_xyz([i / cc_norm for i in cc_num])
+    center = Coordinate._from_xyz(cast(List[float], [i / cc_norm for i in cc_num]))
     # The radius has to be measured the same way _circle_contains measures distance,
     # or the three coordinates defining this circle can test as falling outside it
     return center, dist_xyz_meters(center, coord1)
