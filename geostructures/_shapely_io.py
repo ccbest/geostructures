@@ -12,11 +12,12 @@ float.
 """
 
 __all__ = [
-    'LazyPoints', 'LazyShapes', 'ShapesRun', 'as_geometry_array', 'checked_coordinates', 'index_among',
+    'LazyPoints', 'LazyShapes', 'ShapesRun', 'as_geometry_array', 'checked_coordinates', 'in_batches',
+    'index_among',
     'shape_from_shapely', 'shapes_to_shapely', 'stored_coordinates', 'times_followed',
 ]
 
-from typing import Any, Dict, Iterator, List, MutableMapping, Optional, Sequence, Tuple, Union, cast
+from typing import Any, Callable, Dict, Iterator, List, MutableMapping, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 
@@ -292,6 +293,21 @@ def _same_values(first: Dict, second: Dict) -> bool:
     except ValueError:
         # Values that do not compare as one (arrays)
         return False
+
+
+def in_batches(shapes: Any, bulk: Callable[[List[int]], List[Dict]]) -> Iterator[BaseShape]:
+    """
+    Every one of shapes (a LazyPoints or LazyStored), those not created yet
+    created a batch at a time from the properties bulk gives for some rows
+    """
+    created = shapes._source.shapes
+    for first in range(0, len(shapes), _BATCH):
+        batch = range(first, min(first + _BATCH, len(shapes)))
+        missing = [row for row in batch if row not in created]
+        if missing:
+            shapes._create(missing, bulk(missing))
+        for row in batch:
+            yield created[row]
 
 
 class ShapesRun(MutableMapping[int, BaseShape]):
@@ -656,14 +672,7 @@ class LazyPoints(LazyShapes):
         if bulk is None:
             yield from super().__iter__()
             return
-        shapes = self._source.shapes
-        for first in range(0, self._n, _BATCH):
-            batch = range(first, min(first + _BATCH, self._n))
-            missing = [row for row in batch if row not in shapes]
-            if missing:
-                self._create(missing, bulk(missing))
-            for row in batch:
-                yield shapes[row]
+        yield from in_batches(self, bulk)
 
     def _create(self, rows: List[int], properties: List[Dict]) -> None:
         """Creates the shapes of the source rows given, with their properties"""

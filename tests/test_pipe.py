@@ -984,7 +984,8 @@ def test_a_collection_of_other_shapes_says_so():
     for fc in (stored, FeatureCollection([line]), FeatureCollection([line, GeoPoint(Coordinate(1.0, 2.0))])):
         with pytest.raises(AttributeError, match=(
             r'^pipe\(\) needs a frame, and this FeatureCollection holds none; pipe takes points only in this version, '
-            r'and it holds other shapes \(lines, polygons and the rest are to follow\); use to_polars\(\) or to_pandas\(\)'
+            r'and it holds other shapes \(lines, polygons and the rest are to follow\); use '
+            r"to_polars\(geometry_as='wkt'\) or to_pandas\(\) for a table of it$"
         )):
             fc.pipe(lambda d: d)
     with pytest.raises(AttributeError, match=r"use fc\.as_frame\('polars'\) or fc\.as_frame\('pandas'\) first$"):

@@ -27,7 +27,8 @@ class ColumnRenamedWarning(UserWarning):
 
 class FrameDroppedWarning(UserWarning):
     """
-    A shape the frame's points cannot hold was added to a collection holding a
-    frame, so the collection no longer holds a frame: it builds every shape,
-    holds a list of shapes from then on, and pipe does not run on it
+    A shape was added to a collection holding a frame that cannot take it (its
+    points cannot hold it, or it holds other shapes than points), so the
+    collection no longer holds a frame: it builds every shape, holds a list of
+    shapes from then on, and pipe does not run on it
     """

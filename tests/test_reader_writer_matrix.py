@@ -479,11 +479,6 @@ def test_reader_into_writer(kind, cls, reader, holder, writer, tmp_path):
 
     collection, expected = _read(reader, kind, tmp_path, CLASSES[cls])
     assert type(collection) is CLASSES[cls] or reader.endswith('(shapes)')
-    if kind == 'polygons' and holder in ('polars', 'pandas'):
-        with pytest.raises(ValueError, match='frames hold points only'):
-            _hold(collection, holder)
-        return
-
     collection = _hold(collection, holder)
     # The reader gives the shapes its source holds, in each holder
     _assert_same_shapes(list(collection), list(expected))

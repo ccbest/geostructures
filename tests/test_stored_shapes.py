@@ -431,12 +431,10 @@ def test_rows_with_m():
     assert _stored(_lines(3))._rows_with_m() == []
 
 
-def test_frames_are_refused_as_for_any_lines():
+def test_a_frames_method_is_refused_as_for_any_lines():
     pytest.importorskip('polars')
     fc = _stored(_lines(5))
-    with pytest.raises(ValueError, match='frames hold points only'):
-        fc.as_frame('polars')
-    with pytest.raises(AttributeError, match='frames hold points only'):
+    with pytest.raises(AttributeError, match='pipe takes points only'):
         fc.sort  # pylint: disable=pointless-statement
 
 

@@ -13,11 +13,11 @@ becomes a new column, missing in every other row. A value a column's type
 cannot hold raises the tool's own error, and the collection is unchanged.
 
 A shape the points cannot hold (anything but a GeoPoint with Z and M where
-the points have them, and only there) is not added this way: with a
-FrameDroppedWarning, the collection builds every shape and becomes a list of
-shapes, as one built from shapes is, and holds no frame. A collection
-holding a lazy frame refuses every one of these (TypeError), as its rows are
-not known until the plan runs.
+the points have them, and only there), and any shape added beside shapes that
+are not points alone, is not added this way: with a FrameDroppedWarning, the
+collection builds every shape and becomes a list of shapes, as one built from
+shapes is, and holds no frame. A collection holding a lazy frame refuses every
+one of these (TypeError), as its rows are not known until the plan runs.
 
 Each function returns False (or None) for a collection that holds neither, a
 list of shapes say, which then changes its list.
@@ -40,6 +40,7 @@ from geostructures._pipe import handed
 from geostructures._point_store import PointStore
 from geostructures._shapely_io import LazyPoints, LazyShapes, _Source
 from geostructures._stored_in_place import stored_joined, stored_rows, stored_shapes
+from geostructures._stored_shapes import LazyStored, StoredGeometry
 from geostructures.errors import FrameDroppedWarning
 from geostructures.structures import GeoPoint
 from geostructures.time import _TimeColumns
@@ -60,6 +61,21 @@ def _held(fc: Any) -> Optional[_Source]:
     return source
 
 
+def _refused(points: Union[PointStore, StoredGeometry]) -> str:
+    """The warning for a shape that cannot be added"""
+    built = 'Every shape has been built and the collection holds a list of shapes from now on'
+    if isinstance(points, StoredGeometry):
+        return (
+            'A shape was added to a collection that holds a frame beside shapes other than points '
+            '(or points of which only some have Z or M), which takes no more shapes in this version. '
+            f'{built}, and no frame.'
+        )
+    return (
+        f"A shape was added that the collection's points cannot hold: they hold "
+        f'GeoPoints {_dimensions(points)} only, and the shape is not one. {built}, so pipe no longer runs on it.'
+    )
+
+
 def _dimensions(points: PointStore) -> str:
     """What the points hold besides longitude and latitude, as the warning says it"""
     if points.has_z and points.has_m:
@@ -71,10 +87,11 @@ def _dimensions(points: PointStore) -> str:
     return 'without Z or M'
 
 
-def _holdable(shape: BaseShape, points: PointStore) -> bool:
+def _holdable(shape: BaseShape, points: Union[PointStore, StoredGeometry]) -> bool:
     """Whether points can hold shape: a GeoPoint with Z and M where the points have them, and only there"""
     return (
-        type(shape) is GeoPoint  # pylint: disable=unidiomatic-typecheck
+        isinstance(points, PointStore)
+        and type(shape) is GeoPoint  # pylint: disable=unidiomatic-typecheck
         and shape.has_z == points.has_z
         and shape.has_m == points.has_m
     )
@@ -128,20 +145,25 @@ def _own(source: _Source, columns: List[str], shape: BaseShape) -> dict:
     }
 
 
-def _added(source: _Source, other: Any, stacklevel: int) -> Optional[_Rows]:
+def _added(
+    source: _Source, other: Any, place: Callable[[int, int], np.ndarray], stacklevel: int
+) -> Optional[_Rows]:
     """
     The rows other adds to the collection source belongs to: another
     collection holding a frame of the same tool gives its own rows as they
     are; shapes give a row each. None, after a FrameDroppedWarning, where a
-    shape cannot be held
+    shape cannot be held; but a place that raises, as a list would, does so
+    before that, while the collection still holds its frame
     """
     calls = _calls(source)
     from geostructures.collections import CollectionBase  # pylint: disable=import-outside-toplevel,cyclic-import
 
-    points: PointStore = source.geometries
+    points: Union[PointStore, StoredGeometry] = source.geometries
     theirs = _state(other) if isinstance(other, CollectionBase) else None
     if (
         theirs is not None
+        and isinstance(theirs.geometries, PointStore)
+        and isinstance(points, PointStore)
         and type(_calls(theirs)) is type(calls)
         and (theirs.geometries.has_z, theirs.geometries.has_m) == (points.has_z, points.has_m)
     ):
@@ -149,15 +171,14 @@ def _added(source: _Source, other: Any, stacklevel: int) -> Optional[_Rows]:
 
     shapes: List[BaseShape] = list(other)
     if not all(_holdable(x, points) for x in shapes):
+        place(len(points), len(shapes))
         warnings.warn(
-            f"A shape was added that the collection's points cannot hold: they hold "
-            f'GeoPoints {_dimensions(points)} only, and the shape is not one. Every shape '
-            'has been built and the collection holds a list of shapes from now on, so '
-            'pipe no longer runs on it.',
+            _refused(points),
             FrameDroppedWarning,
             stacklevel=stacklevel + 1,
         )
         return None
+    assert isinstance(points, PointStore)
 
     coords = [x.coordinate for x in shapes]  # type: ignore[attr-defined]
     added = PointStore(
@@ -195,7 +216,14 @@ def _add(
         joined = stored_joined(held, other)
         _settle(fc, joined, place(len(held), len(joined) - len(held)), stored_rows)
         return True
-    added = _added(source, other, stacklevel + 1)
+    if isinstance(source.geometries, StoredGeometry):
+        other = list(other)
+        if not other:
+            # No shape is added, so none is refused: rows may only be taken away
+            n = len(source.geometries)
+            _settle(fc, fc._shapes, place(n, 0), lambda shapes, order: shapes.take(order))
+            return True
+    added = _added(source, other, place, stacklevel + 1)
     if added is None:
         return False
 
@@ -234,9 +262,10 @@ def _remove(fc: Any, keep: Callable[[int], Union[np.ndarray, slice]]) -> bool:
             return False
         _replace(fc, stored_rows(held, keep(len(held))))
         return True
-    points = fc._shapes  # pylint: disable=protected-access
-    rows = keep(len(points))
-    _replace(fc, points.take(np.arange(len(points))[rows] if isinstance(rows, slice) else rows))
+    shapes = fc._shapes  # pylint: disable=protected-access
+    rows = keep(len(shapes))
+    left = shapes.take(np.arange(len(shapes))[rows] if isinstance(rows, slice) else rows)
+    _replace(fc, left.tidied() if isinstance(left, LazyStored) else left)
     return True
 
 

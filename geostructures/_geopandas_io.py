@@ -317,7 +317,8 @@ def _time_column(pd: Any, name: str, times: _TimeColumns, end: bool) -> Any:
 def data_to_geopandas(fc: Any, include_properties: Optional[List[str]]) -> Optional[Any]:
     """
     The data and time columns of to_geopandas, in bulk, for a collection of
-    points whose data is held (a pandas or Polars frame, or a light table): a
+    points whose data is held (a pandas or Polars frame, or a light table),
+    or of any shapes beside a frame: a
     pandas DataFrame with a RangeIndex, equal (columns, values and types) to
     the one built from the rows' properties, DataFrame(rows), with its
     columns in order: the data columns, then the times (or include_properties'
@@ -329,15 +330,15 @@ def data_to_geopandas(fc: Any, include_properties: Optional[List[str]]) -> Optio
     source = _state(fc)
     if source is not None and _calls(source).lazy:
         fc = collected(fc)
-    points = followed(fc)
-    if not isinstance(points, LazyPoints) or len(points) == 0:
+    shapes = followed(fc)
+    if not (isinstance(shapes, LazyPoints) or source is not None) or len(shapes) == 0:
         return None
-    source = points._source  # pylint: disable=protected-access
+    source = shapes._source  # pylint: disable=protected-access
     held = _held_columns(pd, source.properties)
     if held is None or {_START, _END, 'geometry'} & set(held):
         return None
 
-    times = source.times
+    times = shapes.time_columns()
     timed = bool(times.has_dt.any())
     names = [*held, *((_START, _END) if timed else ())]
     columns = {}
@@ -348,8 +349,8 @@ def data_to_geopandas(fc: Any, include_properties: Optional[List[str]]) -> Optio
             columns[name] = _time_column(pd, name, times, name == _END)
         else:
             # No row's properties have it
-            columns[name] = _inferred(pd, name, [None] * len(points))
-    index = pd.RangeIndex(len(points))
+            columns[name] = _inferred(pd, name, [None] * len(shapes))
+    index = pd.RangeIndex(len(shapes))
     if not columns:
         return pd.DataFrame(index=index)
     # Copied where pandas does not copy on write, so a change to the output

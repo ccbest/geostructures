@@ -477,7 +477,7 @@ to [Semantic Versioning](https://semver.org/).
   and `from_fastkml_folder(..., as_frame=...)`**, new last keywords.
   `as_frame` holds the data read in `'light'` (the default: geostructures' own
   table for a shapefile of points, the shapes for anything else), `'polars'`
-  or `'pandas'`, as `as_frame()` does; frames hold points only for now.
+  or `'pandas'`, as `as_frame()` does.
   `from_shapefile`'s `crs` names the CRS of a layer whose `.prj` is missing
   or can't be read (one that can be read wins). `to_shapefile`'s `crs`
   projects the coordinates and writes that CRS's `.prj` as Esri WKT, which
@@ -487,9 +487,8 @@ to [Semantic Versioning](https://semver.org/).
   that tool's frame, ready for `pipe`
   (`FeatureCollection.from_geojson(gj, as_frame='polars').pipe(lambda d: d.filter(pl.col('speed') > 5))`),
   as `from_geojson(gj).as_frame('polars')` does; the default, `'light'`, holds
-  it in geostructures' own light table. Frames hold points only for now, so
-  `'polars'` and `'pandas'` raise `ValueError` for a file holding other
-  shapes. `crs` names the CRS the file's coordinates are in (for instance
+  points in geostructures' own light table and other shapes as a list. `crs`
+  names the CRS the file's coordinates are in (for instance
   `crs='EPSG:3857'`); they are projected to WGS84 as they are read, Z values
   passing through. A CRS named in the file's own `crs` member wins over the
   keyword. Without either, nothing is projected and pyproj is not imported.
@@ -598,8 +597,8 @@ to [Semantic Versioning](https://semver.org/).
   or geostructures' own light table.** `tool` is `'polars'`, `'pandas'` or
   `'light'`; the result is a new collection of the same class (a `Track`
   stays a `Track`, in its order), and the original is unchanged. Only the
-  data changes holder: every point and time stays exactly as it was. Moved
-  into Polars or pandas, a collection takes `pipe`, so
+  data changes holder: every shape and time stays exactly as it was. Moved
+  into Polars or pandas, a collection of points takes `pipe`, so
   `FeatureCollection(shapes).as_frame('polars').pipe(lambda d: d.filter(pl.col('speed') > 5))`
   works, and a shape it hands out carries its row as the frame has it then (a
   column added in a `pipe` shows in `fc[i].properties`). Between Polars
@@ -609,12 +608,22 @@ to [Semantic Versioning](https://semver.org/).
   `'pandas'` or `'light'`, with the same row-order check as `collect()`. A
   collection already held by the tool asked for is returned itself, and
   `'light'` on a collection built from shapes is that collection. Moved into
-  the light table, a collection takes no `pipe`. Frames hold points only
-  for now: a collection holding other shapes raises `ValueError` for
-  `'polars'` or `'pandas'` (`to_polars()` and `to_pandas()` still give a table
-  of it). A property some shapes lack is a missing value in a frame, so it
-  comes back as `None` in those rows. Another name raises `ValueError`, and a
+  the light table, a collection takes no `pipe`. A property some shapes lack
+  is a missing value in a frame, so it comes back as `None` in those rows (in
+  a pandas frame as `NaN` from a column of floats or of categories, `NaT`
+  from one of times, and `NaN` where a shape added later lacks it). Another name raises `ValueError`, and a
   tool that is not installed raises `ImportError` naming the extra to install.
+  - **It takes shapes of every type, in any mix**, and points of which only
+    some have Z or M, and creates none of them: they are kept as arrays
+    beside the frame. Filters, slices, `copy`, pickles, `fc['speed']`,
+    `collect()`, `lazy()` and every `to_` method then give what they give for
+    the same shapes in a list. A shape an array would not give back exactly
+    (of a class of your own, or with a NaN Z) is held as itself, with its own
+    properties.
+  - `pipe` takes points only for now, and raises `ValueError` on a
+    collection holding anything else. Removing shapes from one keeps its
+    frame; adding one leaves a list of shapes and no frame, with a
+    `FrameDroppedWarning`.
 - **`FeatureCollection(shapes, as_frame='polars')` and
   `Track(shapes, as_frame=...)`**, a new last keyword, give the same
   collection as `FeatureCollection(shapes).as_frame(...)`. The default,
@@ -726,7 +735,7 @@ to [Semantic Versioning](https://semver.org/).
       filter or an in-place change still raises an `IndexError`.
     - M values are kept with shapely 2.1 and later.
   - The other readers still give lines, polygons and mixes as before, and
-    `pipe` and `as_frame('polars' | 'pandas')` take points only for now.
+    `pipe` takes points only for now.
 - **In-place methods no longer build every shape.** `append`, `extend`,
   `insert`, `pop`, `remove`, `clear`, `del fc[i]`, `fc[i] = shape`, `+=` and
   `+` on a collection held as arrays (any `from_ragged_array` or
@@ -829,7 +838,7 @@ to [Semantic Versioning](https://semver.org/).
   - `fc['speed']` reads one column. `pipe` on a collection that holds no frame
     raises `AttributeError` saying to call `as_frame` first, or, where it
     holds shapes other than points, that `pipe` takes points only for now and
-    `to_polars()` or `to_pandas()` give a table.
+    `to_polars(geometry_as='wkt')` or `to_pandas()` give a table.
 - **The frame's methods are not methods of the collection.** Earlier
   development versions handed `fc.sort(...)`, `fc.with_columns(...)`,
   `fc.query(...)`, `fc.loc[...]`, `fc[mask]` and `fc['x'] = ...` to the frame.

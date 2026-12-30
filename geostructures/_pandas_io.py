@@ -750,6 +750,25 @@ def _from_polars(pd: Any, frame: Any) -> Any:
     return pd.concat([_polars_series(pd, x, index) for x in frame.get_columns()], axis=1)
 
 
+def _text_missing_as_none(pd: Any, frame: Any) -> Any:
+    """
+    A frame as_frame has just made, a text column with a missing value held as
+    object with None in its place, as pandas 2 holds it. pandas 3's str type
+    gives NaN for it, which a shape's properties would then hold. (A frame
+    read by from_pandas or from_geopandas keeps the types it came with)
+    """
+    index, columns = frame.index, {}
+    for name in frame.columns:
+        column = frame[name]
+        if isinstance(column.dtype, pd.StringDtype) and column.hasnans:
+            values = np.array(column, dtype=object)
+            values[column.isna().to_numpy()] = None
+            columns[name] = pd.Series(values, index=index, dtype=object, copy=False)
+    if not columns:
+        return frame
+    return pd.DataFrame({x: columns.get(x, frame[x]) for x in frame.columns}, index=index, copy=False)
+
+
 def frame_has(name: str) -> bool:
     """Whether pandas is installed and its DataFrame has the attribute name"""
     try:
@@ -774,7 +793,7 @@ def held_from_frame(rows: Any) -> _PandasRows:
     frame = rows.frame
     if not frame.width:
         return _PandasRows(pd.DataFrame(index=pd.RangeIndex(len(rows))))
-    converted = _from_polars(pd, frame)
+    converted = _text_missing_as_none(pd, _from_polars(pd, frame))
     return _PandasRows(converted if _copy_on_write(pd) else converted.copy(deep=True))
 
 
@@ -788,7 +807,7 @@ def held_from_light(table: LightTable, converted: Any = None) -> _PandasRows:  #
     import pandas as pd
 
     _warn_old(pd)
-    return _PandasRows(light_to_pandas(table))
+    return _PandasRows(_text_missing_as_none(pd, light_to_pandas(table)))
 
 
 def light_from_held(rows: _PandasRows) -> LightTable:

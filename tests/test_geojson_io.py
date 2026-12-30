@@ -599,10 +599,11 @@ def test_as_frame_then_a_frame_call(tool, cls):
 
 
 @pytest.mark.parametrize('tool', ['polars', 'pandas'])
-def test_as_frame_on_another_file_raises_points_only(tool):
+def test_as_frame_on_another_file(tool):
     pytest.importorskip(tool)
-    with pytest.raises(ValueError, match='frames hold points only'):
-        FeatureCollection.from_geojson(_file('mixed.geojson'), as_frame=tool)
+    held = FeatureCollection.from_geojson(_file('mixed.geojson'), as_frame=tool)
+    assert held._shapes._source.properties.frame_calls.tool.lower() == tool
+    assert list(held) == list(FeatureCollection.from_geojson(_file('mixed.geojson')))
 
 
 def test_as_frame_light_is_the_default():

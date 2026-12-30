@@ -409,8 +409,6 @@ def test_outputs_equal_the_list(tmp_path):
     assert [x.to_wkt() for x in fc] == [x.to_wkt() for x in shapes]
     assert fc._rows_with_m() == [i for i, x in enumerate(shapes) if x.has_m]
     assert _wkb(fc.to_shapely('EPSG:3857')) == _wkb(FeatureCollection(shapes).to_shapely('EPSG:3857'))
-    with pytest.raises(ValueError, match='frames hold points only'):
-        fc.as_frame('polars')
 
 
 def test_shapefile(pyshp_round_trip):
@@ -483,8 +481,10 @@ def test_the_points_of_a_mix(layouts):
         _exact(fc.as_frame('polars').pipe(lambda d: d.filter(kept)), listed.as_frame('polars').pipe(lambda d: d.filter(kept)).geoshapes)
     else:
         for each in (fc, listed):
-            with pytest.raises(ValueError, match='some of the points have Z'):
-                each.as_frame('polars')
+            held = each.as_frame('polars')
+            assert held.to_polars().equals(listed.to_polars())
+            with pytest.raises(ValueError, match='only some of its points have it'):
+                held.pipe(lambda d: d)
 
 
 @pytest.mark.parametrize('share', [.01, .5])
