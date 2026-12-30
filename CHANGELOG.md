@@ -176,9 +176,22 @@ to [Semantic Versioning](https://semver.org/).
     `shapes_xy`, and one with M on its outline and Z on its hole in
     `shapes_xym` (both were in `shapes_xyz`).
 
-  The shape records are as before. A shape that moves shares the attribute
-  fields of its new layer, so a value can read back as another type where the
-  layer mixes types.
+  The shape records are as before, apart from the Z and M values below. A
+  shape that moves shares the attribute fields of its new layer, so a value
+  can read back as another type where the layer mixes types.
+- **`to_shapefile()` writes the right Z for circles, ellipses, rings and
+  holes.** Files holding these shapes change:
+  - A circle, ellipse or full ring whose center has Z was written with a Z of
+    0 on every vertex. Each vertex, a ring's inner circle included, now has
+    the center's Z. So does one used as a hole or as a part of a
+    multipolygon, with its own center's Z. A center's M is still not written,
+    nor any Z of a wedge.
+  - A polygon's hole with M and no Z had its M written as its Z where the
+    outline has Z. Its M is now written as M, and its Z as 0. In a record with
+    M only, a hole's Z was written as its M; the hole's own M is now written,
+    or none where it has none.
+  - The same happened to a polygon or box with Z on some vertices and only M
+    on others, and to the parts of a multipolygon.
 - **`from_shapefile()` gives each ring of a polygon its own Z and M values.**
   Where a file listed a polygon's rings in another order than each outline
   followed by its holes (a hole before its outline, say, or two outlines and

@@ -119,6 +119,40 @@ def _pyshp_polygons(shape: shapefile.Shape, polygons: List[Any]) -> List[List[Li
     return [[ring_coordinates(ring) for ring in polygon] for polygon in polygons]
 
 
+def _pyshp_rings(shape: PolygonLikeMixin, has_z: bool, has_m: bool) -> List[List[List[float]]]:
+    """
+    The rings of a polygon-like shape as pyshp's poly (neither has_z nor
+    has_m), polym (has_m only) and polyz take them: each vertex's Z and M in
+    the place the record has for it, and left out where it has none.
+
+    A vertex without a Z is given 0 in a record with Z, as pyshp would. The
+    vertices drawn around a circle, ellipse or full ring carry no Z, so they
+    are given its center's, also where that shape is a hole.
+    """
+    def missing_z(polygon: PolygonLikeMixin) -> float:
+        if not has_z or not isinstance(polygon, (GeoCircle, GeoEllipse, GeoRing)):
+            return 0.
+        z = polygon.centroid.z
+        return 0. if z is None else z
+
+    def vertex(coord: Coordinate, no_z: float) -> List[float]:
+        out = [coord.longitude, coord.latitude]
+        if has_z:
+            out.append(no_z if coord.z is None else coord.z)
+        if (has_z or has_m) and coord.m is not None:
+            out.append(coord.m)
+        return out
+
+    rings = shape.linear_rings()
+    # A full ring's inner circle comes between its outline and its holes
+    owners = [shape] * (len(rings) - len(shape.holes)) + list(shape.holes)
+    # Note: ESRI defines right hand rule as opposite of GeoJSON
+    return [
+        [vertex(coord, no_z) for coord in ring[::-1]]
+        for ring, no_z in zip(rings, map(missing_z, owners))
+    ]
+
+
 def _outline_array(
     center: Coordinate, bearings: List[float], distances: List[float], closed: bool = False
 ) -> np.ndarray:
@@ -369,14 +403,11 @@ class PolygonBase(SingleShapeBase, PolygonLikeMixin, ABC):
         }
 
     def to_pyshp(self, writer):
-        # Note: ESRI defines right hand rule as opposite of GeoJSON
-        formatted = [
-            [list(coord.to_float()) for coord in ring[::-1]]
-            for ring in self.linear_rings()
-        ]
-        if self.has_m and not self.has_z:
+        has_z, has_m = self.has_z, self.has_m
+        formatted = _pyshp_rings(self, has_z, has_m)
+        if has_m and not has_z:
             return writer.polym(formatted)
-        if self.has_z:
+        if has_z:
             return writer.polyz(formatted)
         return writer.poly(formatted)
 
