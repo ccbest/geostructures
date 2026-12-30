@@ -157,6 +157,12 @@ to [Semantic Versioning](https://semver.org/).
   A NaN failed the write with a misleading pyshp error about the number of
   records, and a `None` could turn the whole column into text; both now read
   back as `None`.
+- **`from_shapefile()` gives each ring of a polygon its own Z and M values.**
+  Where a file listed a polygon's rings in another order than each outline
+  followed by its holes (a hole before its outline, say, or two outlines and
+  then a hole in the first), the Z and M values went to the wrong rings, with
+  no error. Longitudes and latitudes were right. `GeoPolygon.from_pyshp()` and
+  `MultiGeoPolygon.from_pyshp()` had the same fault.
 - **`from_shapefile()` raises for a coordinate that is NaN or infinite**,
   naming the layer and record, where it hung.
 - **`from_geojson()` raises for a NaN or infinite coordinate instead of

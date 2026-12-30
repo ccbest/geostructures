@@ -644,6 +644,112 @@ def test_an_outer_ring_drawn_counter_clockwise_reads_as_one_drawn_clockwise(tmp_
     assert RIGHT_HAND_RULE not in logged()
 
 
+def _ring(x, y, size, hole=False):
+    """A closed ring as a shapefile holds it: an outline clockwise, a hole counter-clockwise"""
+    ring = [(x, y), (x, y + size), (x + size, y + size), (x + size, y), (x, y)]
+    return ring[::-1] if hole else ring
+
+
+_A, _B = _ring(0., 0., 10.), _ring(20., 0., 10.)
+_HOLE_A, _HOLE_A2, _HOLE_B = _ring(2., 2., 2., True), _ring(6., 6., 2., True), _ring(22., 2., 2., True)
+_ORPHAN = _ring(50., 50., 2., True)
+
+# The rings in the order of the file, and each polygon's rings by their place in it
+RING_ORDERS = {
+    'usual': ([_A, _HOLE_A, _B, _HOLE_B], [[0, 1], [2, 3]]),
+    'hole_first': ([_HOLE_A, _A], [[1, 0]]),
+    'hole_between_holes': ([_HOLE_A, _A, _HOLE_A2], [[1, 0, 2]]),
+    'outlines_then_hole': ([_A, _B, _HOLE_A], [[0, 2], [1]]),
+    'holes_then_outlines': ([_HOLE_B, _HOLE_A, _A, _B], [[2, 1], [3, 0]]),
+    'orphan_hole_first': ([_ORPHAN, _A, _HOLE_B, _B], [[1], [3, 2], [0]]),
+    'only_holes': ([_HOLE_A, _HOLE_B], [[0], [1]]),
+    'same_outline_twice': ([_HOLE_B, _A, _A, _B], [[1], [2], [3, 0]]),
+    'same_hole_twice': ([_HOLE_A, _HOLE_A, _A, _B], [[2, 0, 1], [3]]),
+}
+
+
+def _write_rings(path, rings, has_z, has_m, prj=None):
+    """An archive of one polygon, whose every vertex has a Z and M of its own"""
+    shp, shx, dbf = io.BytesIO(), io.BytesIO(), io.BytesIO()
+    w = shapefile.Writer(
+        shp=shp, shx=shx, dbf=dbf, shapeType=shapefile.POLYGONZ if has_z else shapefile.POLYGONM
+    )
+    w.field('a', 'N', 5, 0)
+    parts = []
+    for i, ring in enumerate(rings):
+        zs, ms = _ring_values(i, len(ring), has_z, has_m)
+        parts.append([
+            [*xy, *([z] if has_z else []), *([m] if has_m else [])] for xy, z, m in zip(ring, zs, ms)
+        ])
+    (w.polyz if has_z else w.polym)(parts)
+    w.record(1)
+    w.close()
+    with ZipFile(path, 'w') as archive:
+        for ext, data in (('shp', shp), ('shx', shx), ('dbf', dbf)):
+            archive.writestr(f'p.{ext}', data.getvalue())
+        if prj:
+            archive.writestr('p.prj', prj)
+
+
+def _ring_values(i, count, has_z, has_m):
+    """The Z and M of the file's ring i, no two alike but the closing vertex's"""
+    zs = [100. * (i + 1) + j % (count - 1) for j in range(count)]
+    return zs if has_z else [None] * count, [z + 5000. for z in zs] if has_m else [None] * count
+
+
+def _rings_read(shape):
+    """Each polygon's rings as (longitude, latitude, z, m), an outline first"""
+    polygons = shape.geoshapes if isinstance(shape, MultiGeoPolygon) else [shape]
+    return [
+        [[(c.longitude, c.latitude, c.z, c.m) for c in ring] for ring in [p.outline, *(h.outline for h in p.holes)]]
+        for p in polygons
+    ]
+
+
+def _rings_expected(rings, polygons, has_z, has_m):
+    def ring(i):
+        out = [(*xy, z, m) for xy, z, m in zip(rings[i], *_ring_values(i, len(rings[i]), has_z, has_m))]
+        # geostructures holds every ring counter-clockwise
+        return out[::-1] if rings[i][1][0] == rings[i][0][0] else out
+    return [[ring(i) for i in polygon] for polygon in polygons]
+
+
+@pytest.mark.parametrize('has_z, has_m', [(True, False), (False, True), (True, True)], ids=['z', 'm', 'zm'])
+@pytest.mark.parametrize('order', RING_ORDERS)
+def test_each_ring_keeps_its_own_z_and_m(order, has_z, has_m, tmp_path):
+    rings, polygons = RING_ORDERS[order]
+    _write_rings(tmp_path / 'p.zip', rings, has_z, has_m)
+    shape = FeatureCollection.from_shapefile(tmp_path / 'p.zip')[0]
+    assert _rings_read(shape) == _rings_expected(rings, polygons, has_z, has_m)
+
+
+def test_each_ring_keeps_its_own_z_and_m_in_another_crs(tmp_path):
+    rings, polygons = RING_ORDERS['outlines_then_hole']
+    to_mercator = pyproj.Transformer.from_crs('EPSG:4326', 'EPSG:3857', always_xy=True).transform
+    _write_rings(
+        tmp_path / 'p.zip', [[to_mercator(*xy) for xy in ring] for ring in rings], True, True,
+        prj=pyproj.CRS('EPSG:3857').to_wkt('WKT1_ESRI'),
+    )
+    got = _rings_read(FeatureCollection.from_shapefile(tmp_path / 'p.zip')[0])
+    expected = _rings_expected(rings, polygons, True, True)
+    assert [[len(r) for r in p] for p in got] == [[len(r) for r in p] for p in expected]
+    for got_polygon, expected_polygon in zip(got, expected):
+        for got_ring, expected_ring in zip(got_polygon, expected_polygon):
+            assert np.allclose(got_ring, expected_ring, rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize('order, cls', [('hole_first', GeoPolygon), ('outlines_then_hole', MultiGeoPolygon)])
+def test_from_pyshp_leaves_the_callers_shape_as_it_was(order, cls, tmp_path):
+    rings, polygons = RING_ORDERS[order]
+    _write_rings(tmp_path / 'p.zip', rings, True, True)
+    with shapefile.Reader(str(tmp_path / 'p.zip')) as reader:
+        shape = reader.shape(0)
+    before = [list(x) for x in (shape.points, shape.parts, shape.z, shape.m)]
+    for _ in range(2):
+        assert _rings_read(cls.from_pyshp(shape)) == _rings_expected(rings, polygons, True, True)
+    assert [list(x) for x in (shape.points, shape.parts, shape.z, shape.m)] == before
+
+
 # ---------------------------------------------------------------- writing
 
 
