@@ -157,6 +157,28 @@ to [Semantic Versioning](https://semver.org/).
   A NaN failed the write with a misleading pyshp error about the number of
   records, and a `None` could turn the whole column into text; both now read
   back as `None`.
+- **`to_shapefile()` writes mixed collections with Z or M.** Some shapes went
+  to a layer of another type, and the write raised pyshp's "The shape's type
+  (15) must match the type of the shapefile (5)": multipolygons with Z or M,
+  circles, ellipses and full rings whose center has Z, boxes with M and no Z,
+  and shapes with other Z or M on a hole than on their outline. Each shape now
+  goes to the layer that matches its record. Where such shapes were written
+  before, their layer's name changes, and code that names layers in
+  `read_layers` needs the new names:
+  - multipolygons with Z are in `shapes_xyz`, and those with M and no Z in
+    `shapes_xym` (were in `shapes_xy`);
+  - circles, ellipses and full rings whose center has Z are in `shapes_xyz`
+    (were in `shapes_xy`, or `shapes_xym` with M on a hole);
+  - boxes with M and no Z are in `shapes_xy` (were in `shapes_xym`). As
+    before, that M is not written;
+  - Z or M on a hole no longer counts. The outline decides, or the center of a
+    circle, ellipse or full ring: a polygon with Z on its hole only is in
+    `shapes_xy`, and one with M on its outline and Z on its hole in
+    `shapes_xym` (both were in `shapes_xyz`).
+
+  The shape records are as before. A shape that moves shares the attribute
+  fields of its new layer, so a value can read back as another type where the
+  layer mixes types.
 - **`from_shapefile()` gives each ring of a polygon its own Z and M values.**
   Where a file listed a polygon's rings in another order than each outline
   followed by its holes (a hole before its outline, say, or two outlines and

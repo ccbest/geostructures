@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 import tempfile
 from typing import (
-    Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Union, cast,
+    Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Union, cast,
 )
 from zipfile import ZipFile
 
@@ -34,7 +34,6 @@ from geostructures._crs import WGS84, is_wgs84, project_xy
 from geostructures._light_table import _MISSING, LightTable, _fast_column
 from geostructures._shapely_io import LazyPoints
 from geostructures._stored_in_place import followed
-from geostructures.coordinates import Coordinate
 from geostructures.multistructures import (
     MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon,
 )
@@ -585,42 +584,15 @@ def read_shapefile(  # pylint: disable=too-many-arguments
 # ------------------------------------------------------------------ writing
 
 
-def _iter_coords(geom) -> Iterable[Coordinate]:
-    """Yield every Coordinate contained in *geom* (recursively)."""
-    if isinstance(geom, GeoPoint):
-        yield geom.centroid
-
-    elif isinstance(geom, MultiGeoPoint):
-        for pt in geom.geoshapes:
-            yield pt.centroid
-
-    elif isinstance(geom, GeoLineString):
-        yield from geom.vertices
-
-    elif isinstance(geom, MultiGeoLineString):
-        for line in geom.geoshapes:
-            yield from line.vertices
-
-    elif isinstance(geom, PolygonLikeMixin):
-        for ring in geom.linear_rings():
-            yield from ring
-
-    # Unrecognized shape types yield nothing
-
-
-def _dimensionality(geom) -> str:
-    """Return 'XYZ' (has Z), 'XYM' (has M, no Z) or 'XY'."""
-    has_z = has_m = False
-    for c in _iter_coords(geom):
-        has_z |= getattr(c, "z", None) is not None
-        has_m |= getattr(c, "m", None) is not None
-        if has_z:  # once True the result cannot change
-            break
-    if has_z:
-        return "XYZ"
-    if has_m:
-        return "XYM"
-    return "XY"
+def _dimensionality(geom: BaseShape) -> str:
+    """
+    The layer a shape is written in: 'XYZ' (has Z), 'XYM' (has M, no Z) or
+    'XY'. Decided by has_z and has_m, as the shapes' to_pyshp decides which
+    record it writes, because a layer holds records of one type only
+    """
+    if geom.has_z:
+        return 'XYZ'
+    return 'XYM' if geom.has_m else 'XY'
 
 
 def _convert_dt(val: Any) -> Any:
