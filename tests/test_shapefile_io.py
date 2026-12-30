@@ -26,13 +26,15 @@ import numpy as np
 import pytest
 
 from geostructures import (
-    Coordinate, FeatureCollection, GeoLineString, GeoPoint, GeoPolygon, MultiGeoPolygon, Track,
+    Coordinate, FeatureCollection, GeoBox, GeoCircle, GeoEllipse, GeoLineString, GeoPoint, GeoPolygon,
+    GeoRing, MultiGeoLineString, MultiGeoPoint, MultiGeoPolygon, Track,
 )
 from geostructures import _shapefile_io
 from geostructures._shapely_io import LazyPoints
 from geostructures.coordinates import Coordinate as _Coordinate
 from geostructures.time import TimeInterval
 from geostructures.utils.logging import _WARNINGS
+from tests.test_stored_shapes import _stored
 
 shapefile = pytest.importorskip('shapefile')
 pyproj = pytest.importorskip('pyproj')
@@ -770,6 +772,132 @@ def test_to_shapefile_writes_mains_output(name):
     with ZipFile(FILES / 'written' / f'{name}.zip') as z:
         main = {x: z.read(x) for x in z.namelist()}
     _same_files(_written(_read(name)), main, exact=False)
+
+
+# The family of layers each type of shape is written in
+FAMILIES = {
+    GeoPoint: 'points', MultiGeoPoint: 'multipoints', GeoLineString: 'lines', MultiGeoLineString: 'lines',
+    **{x: 'shapes' for x in (GeoPolygon, GeoBox, GeoCircle, GeoEllipse, GeoRing, MultiGeoPolygon)},
+}
+CURVED = (GeoCircle, GeoEllipse, GeoRing)
+
+
+def _of_every_type(layout, start=0.):
+    """A shape of each type whose coordinates hold what layout names, each Z and M a value of its own"""
+    values = iter(range(1, 1000))
+
+    def at(x, y):
+        return Coordinate(start + x, y, **{name: float(next(values)) for name in layout[2:]})
+
+    def ring(x, y, size):
+        corners = [at(x, y), at(x + size, y), at(x + size, y + size), at(x, y + size)]
+        return [*corners, corners[0]]
+
+    def polygon(x):
+        return GeoPolygon(ring(x, 0., 4.), holes=[GeoPolygon(ring(x + 1., 1., 1.))])
+
+    return [
+        GeoPoint(at(0., 0.)),
+        MultiGeoPoint([GeoPoint(at(0., 0.)), GeoPoint(at(1., 1.))]),
+        GeoLineString([at(0., 0.), at(1., 1.), at(2., 0.)]),
+        MultiGeoLineString([GeoLineString([at(0., 0.), at(1., 1.)]), GeoLineString([at(3., 0.), at(4., 1.)])]),
+        polygon(0.),
+        MultiGeoPolygon([polygon(0.), polygon(10.)]),
+        GeoBox(at(0., 4.), at(4., 0.)),
+        GeoCircle(at(2., 2.), 5000.),
+        GeoEllipse(at(2., 2.), 5000., 3000., 45.),
+        GeoRing(at(2., 2.), 3000., 5000.),
+    ]
+
+
+def _layer_of(shape, layout):
+    """The layer a shape of layout belongs in: a box has no M of its own, nor a curved shape"""
+    dims = {'xy': 'xy', 'xyz': 'xyz', 'xym': 'xym', 'xyzm': 'xyz'}[layout]
+    if dims == 'xym' and isinstance(shape, (GeoBox, *CURVED)):
+        dims = 'xy'
+    return f'{FAMILIES[type(shape)]}_{dims}'
+
+
+def _parts(shape):
+    """The coordinates of each point, line or ring of a shape"""
+    if isinstance(shape, (MultiGeoPoint, MultiGeoLineString, MultiGeoPolygon)):
+        return [part for x in shape.geoshapes for part in _parts(x)]
+    if isinstance(shape, GeoPoint):
+        return [[shape.centroid]]
+    return [shape.vertices] if isinstance(shape, GeoLineString) else shape.linear_rings()
+
+
+def _vertices(shape, layer=None):
+    """
+    The vertices of each part of a shape, in any order; with layer, as that
+    layer holds them (one with Z holds 0 for a vertex that has none)
+    """
+    def held(c):
+        z, m = c.z, c.m
+        if layer is not None:
+            z = (z or 0.) if layer.endswith('xyz') else None
+            m = None if layer.endswith('xy') else m
+        return c.longitude, c.latitude, z, m
+
+    return [{held(c) for c in part} for part in _parts(shape)]
+
+
+def _check_layers(shapes, layers, path):
+    """Each shape is in its layer, and its record and what is read back hold its vertices' Z and M"""
+    shapes = [x._copy_with(_properties={'n': i}) for i, x in enumerate(shapes)]
+    written = _written(FeatureCollection(shapes))
+    _same_files(_written(_stored(shapes)), written)
+
+    found = {}
+    types = {'xy': '', 'xyz': 'Z', 'xym': 'M'}
+    for name in (x[:-4] for x in written if x.endswith('.shp')):
+        with shapefile.Reader(shp=io.BytesIO(written[f'{name}.shp']), dbf=io.BytesIO(written[f'{name}.dbf'])) as r:
+            kind = {'points': 'POINT', 'multipoints': 'MULTIPOINT', 'lines': 'POLYLINE', 'shapes': 'POLYGON'}
+            family, dims = name.split('_')
+            assert r.shapeTypeName == kind[family] + types[dims]
+            found.update({x['n']: name for x in r.records()})
+    assert found == dict(enumerate(layers))
+
+    with ZipFile(path, 'w') as z:
+        _stored(shapes).to_shapefile(z)
+    back = {x.properties['n']: x for x in FeatureCollection.from_shapefile(path)}
+    assert len(back) == len(shapes)
+    for i, (shape, layer) in enumerate(zip(shapes, layers)):
+        assert _vertices(back[i]) == _vertices(shape, layer), (type(shape), layer)
+
+
+@pytest.mark.parametrize('layout', ['xy', 'xyz', 'xym', 'xyzm'])
+@pytest.mark.parametrize('kind', range(len(FAMILIES)), ids=[type(x).__name__ for x in _of_every_type('xy')])
+def test_each_shape_alone_is_in_the_layer_of_its_record(kind, layout, tmp_path):
+    shape = _of_every_type(layout)[kind]
+    _check_layers([shape], [_layer_of(shape, layout)], tmp_path / 'a.zip')
+
+
+@pytest.mark.parametrize('layouts', [
+    ('xy', 'xyz', 'xym', 'xyzm'), ('xyzm', 'xym', 'xyz', 'xy'), ('xym', 'xy', 'xyzm', 'xyz'),
+], ids='-'.join)
+def test_shapes_of_every_type_and_layout_together_are_each_in_their_layer(layouts, tmp_path):
+    # A layer's type is that of its first record, and pyshp raises for a record of another
+    shapes, layers = [], []
+    for i, layout in enumerate(layouts):
+        for shape in _of_every_type(layout, start=i * 20.):
+            shapes.append(shape)
+            layers.append(_layer_of(shape, layout))
+    _check_layers(shapes, layers, tmp_path / 'a.zip')
+
+
+@pytest.mark.parametrize('zm', [{'z': 5.}, {'m': 7.}], ids=['z', 'm'])
+def test_a_polygon_with_z_or_m_on_its_hole_only_is_in_the_layer_of_its_record(zm, tmp_path):
+    # Its record holds neither, as has_z and has_m look at the outline
+    shapes = [GeoPolygon(_square(0., **zm)), GeoPolygon(_square(10.), holes=[_hole(10., **zm)])]
+    _check_layers(shapes, [f'shapes_xy{next(iter(zm))}', 'shapes_xy'], tmp_path / 'a.zip')
+
+
+def test_a_polygon_with_m_and_a_hole_with_z_is_in_the_layer_with_m():
+    # Its record is an M record, as has_z looks at the outline
+    shapes = [GeoPolygon(_square(0., m=7.)), GeoPolygon(_square(10., m=7.), holes=[_hole(10., z=5., m=7.)])]
+    for fc in (FeatureCollection(shapes), _stored(shapes)):
+        assert [x for x in _written(fc) if x.endswith('.shp')] == ['shapes_xym.shp']
 
 
 def _point_collections():
