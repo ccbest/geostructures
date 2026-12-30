@@ -6,8 +6,9 @@ A GeoDataFrame whose every geometry is a point is held as a pandas-held
 collection: its attribute columns in a pandas frame (no dict per row), its
 time columns in the time store and its points in the point store, so it takes
 pipe. Shapely points (from_shapely, from_ragged_array) are held in the
-point store beside a light table with no columns. Any other source is read
-as it was before (a lazy array of shapely geometries).
+point store beside a light table with no columns. Any other GeoDataFrame is
+read as it was before (a lazy array of shapely geometries); for other shapely
+geometries see _shapely_stores.
 
 to_geopandas takes a collection's data columns from the held data (a pandas
 frame, a Polars frame or the light table) column by column, each with the

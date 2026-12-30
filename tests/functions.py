@@ -383,3 +383,18 @@ def handed_names(fc) -> List[str]:
 
     fc.pipe(_look)
     return seen
+
+
+def built_from_shapely(geometries, crs=None):
+    """
+    A collection of the shapes that shape_from_shapely makes of geometries,
+    each made when first asked for: what from_shapely gives is checked against it
+    """
+    from geostructures import FeatureCollection
+    from geostructures._crs import WGS84, is_wgs84, project_geometries
+    from geostructures._shapely_io import LazyShapes, as_geometry_array
+
+    geometries = as_geometry_array(geometries)
+    if not is_wgs84(crs):
+        geometries = project_geometries(geometries, crs, WGS84)
+    return FeatureCollection._from_lazy(LazyShapes(geometries))  # pylint: disable=protected-access

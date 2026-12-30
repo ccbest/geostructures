@@ -1055,6 +1055,7 @@ def test_to_shapely_crs_projects_every_type():
 
 def test_to_shapely_crs_leaves_lazy_collection_unchanged():
     geometries = _random_geometries(random.Random(3), 100)[:-4]
+    before = shapely.to_wkb(geometries).tolist()
     fcol = FeatureCollection.from_shapely(geometries)
     wgs84 = fcol.to_shapely()
     created = [shape.to_shapely() for shape in list(fcol)[:10]]
@@ -1064,7 +1065,7 @@ def test_to_shapely_crs_leaves_lazy_collection_unchanged():
     _same_geometries(fcol.to_shapely(), wgs84)
     _same_geometries([shape.to_shapely() for shape in list(fcol)[:10]], created)
     # The source geometries the collection was read from are untouched
-    _same_geometries(fcol._shapes.geometries, np.array(geometries, dtype=object))
+    assert shapely.to_wkb(geometries).tolist() == before
 
 
 def test_to_shapely_crs_curved_outlines(geodesic_algorithm):

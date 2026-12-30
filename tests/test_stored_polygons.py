@@ -21,6 +21,7 @@ from geostructures._columnar import ShapeColumns, shape_envelope
 from geostructures._ragged_io import _GeometryType
 from geostructures._stored_shapes import LazyStored
 from geostructures.time import TimeInterval, _TimeColumns
+from tests.functions import built_from_shapely
 from tests.test_line_store import LAYOUTS
 from tests.test_polygon_store import HOLES, assert_same_polygon, public_polygons, random_rings, ring_arrays
 from tests.test_ragged_io import _wkb
@@ -62,7 +63,7 @@ def _read(coords, offsets, crs=None):
 def _before(coords, offsets, crs=None):
     """The collection from_ragged_array gave before this phase"""
     shapely = pytest.importorskip('shapely')
-    return FeatureCollection.from_shapely(
+    return built_from_shapely(
         shapely.from_ragged_array(shapely.GeometryType.POLYGON, coords, offsets), crs=crs
     )
 

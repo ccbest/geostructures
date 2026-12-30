@@ -481,8 +481,8 @@ before, with the same `dt` and `properties`, values and types.
 | `from_shapely`, `from_ragged_array`, all points | the coordinates alone (they carry no data) | no |
 | `from_fastkml_folder`, `parse_kml` | the list of shapes | no |
 | `from_geojson`, `from_shapefile`, `from_fastkml_folder`, given lines, polygons or a mix | the list of shapes, read shape by shape as before | no |
-| `from_ragged_array`, given lines, polygons or multi-shapes | the coordinates alone, as arrays ([below](#how-a-collection-holds-its-shapes)) | no |
-| `from_geopandas`, `from_shapely`, given any shapes not above or a mix | the source's geometries, each shape built when first asked for, as before | no |
+| `from_ragged_array`, `from_shapely`, given any other shapes or a mix | the coordinates alone, as arrays ([below](#how-a-collection-holds-its-shapes)) | no |
+| `from_geopandas`, given any shapes not above or a mix | the source's geometries, each shape built when first asked for, as before | no |
 
 "All points" is decided per file (per archive for a shapefile): every feature a point, all with
 Z or all without (and the same for M in a shapefile). One line or polygon anywhere and the whole
@@ -495,9 +495,10 @@ collection never changes the GeoDataFrame.
 exactly where it did before: a time with no zone still gives its one-time "UTC assumed" warning
 during the read. A GeoJSON, shapefile or KML source with other shapes builds them during the
 read, so a ring closed or flipped ("Polygon violates the right hand rule") still warns during
-the read. `from_geopandas` and `from_shapely` build such shapes when each is first asked for, as
-before, so their warnings appear then. (`from_ragged_array` closes and flips rings as it reads
-them, without a warning.)
+the read. `from_geopandas` builds such shapes when each is first asked for, as
+before, so their warnings appear then. (`from_shapely` and `from_ragged_array` close and flip
+rings as they read them, without a warning, except that `from_shapely` builds a shape with a NaN Z or M
+during the read, so a clockwise ring of one still warns.)
 
 **`as_frame`.** `fc.as_frame('light' | 'polars' | 'pandas')` gives a new collection of the
 same class (a `Track` stays a `Track`) with its data in that holder; the original is unchanged
@@ -566,10 +567,11 @@ A collection can hold every type of shape at once, and each stays what it is: a 
 and a radius, never a polygon. Shapes read as arrays are held as arrays. A shape object is built only when
 something needs it, and equals the one its constructor gives.
 
-`from_ragged_array` holds lines, polygons and multi-shapes this way, and most readers a source of only
-points (the table above says which). **In this version no reader gives boxes, circles, ellipses, rings or a mix
-as arrays**: those are held so once you add them to a collection already held as arrays. Reading them,
-and lines and polygons from the other readers, is to follow. `FeatureCollection([...])` keeps the
+`from_shapely` holds every geometry this way, whatever the mix, and `from_ragged_array` its lines, polygons
+and multi-shapes; most readers do so for a source of only points (the table above says which). **In this
+version no reader gives boxes, circles, ellipses or rings as arrays** (Shapely has only their outlines,
+which are polygons): those are held so once you add them to a collection already held as arrays. Reading
+lines, polygons and mixes as arrays from the other readers is to follow. `FeatureCollection([...])` keeps the
 shapes you give it.
 
 | Shape | Held as | Bytes a shape in arrays | As an object |
@@ -604,6 +606,19 @@ points, lines and polygons with M values.
 
 They sit beside the others in the same collection, and nothing is refused or converted for it.
 
+**`from_shapely` does its work as it reads.** It copies the coordinates and does not keep the
+geometries, so the read takes 3 to 7 times as long as before (2.5 s rather than 0.5 s for 1 million
+polygons of 20 vertices). `bounds` and in-place changes after it then build no shapes, and a filter only
+those it has to test: `bounds` on those polygons takes 0.4 s rather than 18 s. M values are kept with Shapely
+2.1 and later; Shapely 2.0 cannot tell them from Z. An SRID set on a geometry is not kept.
+
+- `to_ragged_array` then gives coordinates that are read-only and may be the collection's own. Copy them to
+  change them.
+- If one geometry cannot be made into a shape (a multipolygon with an empty part, a polygon with an empty
+  hole), the whole source is held as the geometries themselves, as before, and gains none of this. Asking for
+  that shape, or for anything that needs every shape (`bounds`, a spatial filter, an in-place change), raises an
+  `IndexError`; the other shapes, and slices without it, can be used.
+
 **`bounds` and the filters work on the arrays.** A filter builds only the shapes it has to test exactly,
 which are those whose bounding box meets the query's.
 
@@ -633,8 +648,7 @@ lines[-1]                                                   # <GeoCircle at (0.0
 removing one from the middle, copies a few numbers for every row. So add many shapes with one `extend`
 rather than an `append` each, and remove many with one `del fc[a:b]` rather than a `del` or `remove` each.
 Removing from either end (`pop()`, `del fc[0]`) copies nothing until less than half of the arrays is in use.
-A collection read by `from_shapely`, or by `from_geopandas`, that is not all points still builds every shape
-at its first change.
+A collection read by `from_geopandas` that is not all points still builds every shape at its first change.
 
 **`pipe` and `as_frame('polars' | 'pandas')` take points only in this version.** Lines, polygons and the
 rest are to follow. For a table of any collection use `to_polars(geometry_as='wkt')` or `to_pandas()`.
