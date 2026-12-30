@@ -380,11 +380,11 @@ def test_points_with_a_nan_z_in_their_store():
         GeoPoint(Coordinate(1, 1)).set_property('any', 1)
 
 
-def test_a_list_and_geometries_of_shapely_are_changed_as_before():
-    pytest.importorskip('shapely')
+def test_a_list_and_geometries_of_a_frame_are_changed_as_before():
+    gpd = pytest.importorskip('geopandas')
     listed = FeatureCollection([GeoPolygon(SQUARE)])
     listed.extend(_stored([GeoPolygon(SQUARE)] * 2))
-    read = FeatureCollection.from_shapely(listed.to_shapely())
+    read = FeatureCollection.from_geopandas(gpd.GeoDataFrame(geometry=listed.to_shapely()))
     read.append(GeoPolygon(SQUARE))
     assert isinstance(listed._shapes, list) and isinstance(read._shapes, list)
     assert len(listed) == 3 and len(read) == 4

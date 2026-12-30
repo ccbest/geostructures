@@ -7,7 +7,8 @@ hold shapes of every type; those that no array holds exactly are kept as they
 are in one more store (see _object_store). One made of points alone is a
 LazyPoints instead (see _shapely_io), unless only some of them have Z (or M).
 
-from_ragged_array makes one of lines, polygons or multi-shapes (see _ragged_io).
+from_ragged_array makes one of lines, polygons or multi-shapes (see
+_ragged_io), and from_shapely one of any mix (see _shapely_stores).
 LazyStored.from_lines, from_polygons, from_parameters and from_shapes are for
 geostructures' own use, given to a collection's _from_lazy.
 """

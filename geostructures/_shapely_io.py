@@ -1,9 +1,11 @@
 """
 Conversion between shapes and arrays of shapely geometries.
 
-Collections read from shapely or geopandas keep the source geometries and
-create each shape only when it is first accessed (see LazyShapes), so filters
-and exports that work from arrays never need to create most of them. Shapes
+Collections read from geopandas (other than of points) keep the source
+geometries and create each shape only when it is first accessed (see
+LazyShapes), so filters and exports that work from arrays never need to create
+most of them. from_shapely copies the coordinates into arrays instead (see
+_shapely_stores), as every reader does with points (LazyPoints). Shapes
 are built from coordinates read directly from the geometries rather than via
 WKT text, which GEOS doesn't always write precisely enough to round-trip a
 float.

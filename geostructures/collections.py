@@ -42,6 +42,7 @@ from geostructures._pipe import frame_column, frame_pipe
 from geostructures._polars_io import collection_to_html, shapes_from_polars, table_to_polars
 from geostructures._ragged_io import stored_from_ragged, stored_to_ragged
 from geostructures._shapely_io import LazyPoints, LazyShapes, as_geometry_array, shapes_to_shapely
+from geostructures._shapely_stores import stored_from_shapely
 from geostructures._stored_in_place import followed, stored_shapes
 from geostructures._stored_shapes import LazyStored
 from geostructures.geodesic import distance_meters
@@ -126,8 +127,7 @@ class CollectionBase:
         from_fastkml_folder            the shapes, as FeatureCollection(shapes)
         from_geopandas, from_pandas    a pandas DataFrame (points)
         from_polars                    the Polars DataFrame or LazyFrame
-        from_shapely, from_ragged_array  no data; points (and every shape
-                                       from_ragged_array reads) as arrays
+        from_shapely, from_ragged_array  no data; every shape as arrays
 
     as_frame moves the data between the light table, Polars and pandas.
 
@@ -143,8 +143,8 @@ class CollectionBase:
 
     Indexing, iterating, filtering and exporting create only the shapes they
     need, and so does modifying the collection, unless it holds geometries of
-    from_shapely or from_geopandas that are not all points, when it creates
-    them all, as accessing `geoshapes` does.
+    from_geopandas that are not all points, when it creates them all, as
+    accessing `geoshapes` does.
 
     A collection built from a list of shapes keeps that list, and builds a
     table of their properties, times and points the first time to_polars,
@@ -1118,11 +1118,28 @@ class CollectionBase:
     @classmethod
     def from_shapely(cls, geometry_collection, crs: Optional[str] = None):
         """
-        Creates a collection from shapely geometries. Shapes are created from
-        the geometries as they're accessed; see CollectionBase. Where every
-        geometry is a point (all with Z, or all without), only their
-        coordinates are kept, as arrays, and the collection holds no data, so
-        as_frame('polars') or as_frame('pandas') moves it into a frame.
+        Creates a collection from shapely geometries, of any mix of types.
+        Their coordinates are copied into arrays, and the geometries are not
+        kept or changed, so the read takes longer than keeping them would,
+        but bounds, filters and in-place changes then create no shape they do
+        not need. A shape is created when it's accessed; see CollectionBase.
+
+        Clockwise rings are reversed as they are read, as GeoPolygon does but
+        without its warning. A geometry an array would not give back exactly
+        (one with a NaN Z or M value, an empty part, or a ring of two distinct
+        vertices) is made into its shape at once, with any warning that gives,
+        and held as that beside the others. M values are read with shapely 2.1
+        and later. An SRID set on a geometry is not kept.
+
+        Where one cannot be made into a shape (a multipolygon with an empty
+        part, a polygon with an empty hole), the geometries are kept instead,
+        and shapes made when they're needed. That one, and whatever needs
+        every shape (bounds, a spatial filter, an in-place change), raises an
+        IndexError; a slice without it can be used, but has no arrays.
+
+        Where every geometry is a point (all with Z, or all without),
+        as_frame('polars') or as_frame('pandas') moves the collection into a
+        frame.
 
         Args:
             geometry_collection:
@@ -1140,7 +1157,7 @@ class CollectionBase:
         geometries = as_geometry_array(geometry_collection)
         if not wgs84:
             geometries = project_geometries(geometries, crs, WGS84)
-        return cls._from_lazy(points_from_shapely(geometries) or LazyShapes(geometries))
+        return cls._from_lazy(points_from_shapely(geometries) or stored_from_shapely(geometries))
 
     @_bounds_property
     def geospan(self) -> float:
@@ -1467,11 +1484,11 @@ class CollectionBase:
         layout produced by shapely.to_ragged_array. Every shape must convert
         to the same shapely geometry type.
 
-        Lines, polygons and multi-shapes read by from_ragged_array are
-        written from the arrays the collection holds, without Shapely (unless
-        one has a NaN Z value). Their coordinates are read-only and may be the
-        collection's own; copy them to change them. Those of a subset are the
-        subset's alone.
+        Lines, polygons and multi-shapes read by from_ragged_array or
+        from_shapely are written from the arrays the collection holds, without
+        Shapely (unless one has a NaN Z value). Their coordinates are
+        read-only and may be the collection's own; copy them to change them.
+        Those of a subset are the subset's alone.
 
         Args:
             include_z: (Optional)

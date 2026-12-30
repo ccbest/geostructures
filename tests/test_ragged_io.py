@@ -18,6 +18,7 @@ from geostructures._object_store import ObjectStore
 from geostructures._ragged_io import _GeometryType, _held
 from geostructures._shapely_io import LazyPoints, LazyShapes
 from geostructures._stored_shapes import LazyStored
+from tests.functions import built_from_shapely
 from tests.test_line_store import random_lines
 from tests.test_stored_shapes import QUERIES, _created, _lines, _mixed_layouts, _same, _stored
 
@@ -32,7 +33,7 @@ def _ragged(n=300, layout='xy', seed=0):
 def _before(coords, offsets, crs=None):
     """The collection from_ragged_array gave before this phase"""
     shapely = pytest.importorskip('shapely')
-    return FeatureCollection.from_shapely(
+    return built_from_shapely(
         shapely.from_ragged_array(shapely.GeometryType.LINESTRING, coords, (offsets,)), crs=crs
     )
 
@@ -242,7 +243,7 @@ def test_nan_z_is_read_as_before(kind, crs):
     coords, offsets, has_nan = _with_nan_z(kind)
     given = coords.copy()
     fc = FeatureCollection.from_ragged_array(kind, coords, offsets, crs)
-    before = FeatureCollection.from_shapely(
+    before = built_from_shapely(
         shapely.from_ragged_array(shapely.GeometryType(kind), coords, offsets), crs=crs
     )
     np.testing.assert_array_equal(coords, given)

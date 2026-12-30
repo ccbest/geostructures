@@ -6,8 +6,8 @@ Shapely.
 """
 
 __all__ = [
-    'lines_from_ragged', 'points_from_ragged', 'polygons_from_ragged', 'stored_from_ragged',
-    'stored_to_ragged',
+    'lines_from_ragged', 'points_from_ragged', 'polygons_from_ragged', 'shapes_of', 'side_by_side',
+    'stored_from_ragged', 'stored_to_ragged',
 ]
 
 from enum import IntEnum
@@ -242,6 +242,35 @@ def _shape_of(store_type: type, coords: np.ndarray, levels: Sequence[np.ndarray]
     return GeoPolygon(outline, holes=[GeoPolygon(x) for x in holes] or None)
 
 
+def shapes_of(rows: np.ndarray, levels: Sequence[np.ndarray]) -> np.ndarray:
+    """
+    The positions of the shapes that some vertices (at rows) are in, given a
+    ragged array's offsets, innermost first: the line or ring each is in, then
+    what that is in, level by level
+    """
+    for offsets in levels:
+        rows = np.unique(np.searchsorted(offsets, rows, side='right') - 1)
+    return rows
+
+
+def side_by_side(groups: Sequence[Tuple[np.ndarray, Any]]) -> StoredGeometry:
+    """
+    The geometry of a collection whose rows are in several stores: each
+    group is the rows of the collection that a store holds, in the store's
+    order, which need not be the collection's. Groups of no rows are left out.
+    """
+    groups = [x for x in groups if len(x[0])]
+    if len(groups) == 1:
+        (rows, store), = groups
+        # (Alone, a store's rows are taken to be the collection's, in order)
+        return StoredGeometry((store if (rows[1:] > rows[:-1]).all() else store.take(np.argsort(rows)),))
+    n = sum(len(rows) for rows, _ in groups)
+    which, positions = np.empty(n, dtype=np.int8), np.empty(n, dtype=np.intp)
+    for k, (rows, _) in enumerate(groups):
+        which[rows], positions[rows] = k, np.arange(len(rows))
+    return StoredGeometry(tuple(store for _, store in groups), which, positions)
+
+
 def _stored(
     store_type: Any, coords: np.ndarray, levels: Sequence[np.ndarray], first: int
 ) -> LazyStored:
@@ -267,20 +296,10 @@ def _stored(
     if nan_z is None:
         return LazyStored(StoredGeometry((store,)))
 
-    # The shape of each vertex with a NaN Z: the line or ring it is in, then
-    # what that is in, level by level
-    rows = np.flatnonzero(nan_z)
-    for offsets in levels:
-        rows = np.unique(np.searchsorted(offsets, rows, side='right') - 1)
+    rows = shapes_of(np.flatnonzero(nan_z), levels)
     objects = ObjectStore([_shape_of(store_type, given, levels, i) for i in rows.tolist()])
-    if len(rows) == len(store):
-        return LazyStored(StoredGeometry((objects,)))
-    which = np.zeros(len(store), dtype=np.int8)
-    which[rows] = 1
-    others = np.flatnonzero(which == 0)
-    positions = np.empty(len(store), dtype=np.intp)
-    positions[rows], positions[others] = np.arange(len(rows)), np.arange(len(others))
-    return LazyStored(StoredGeometry((store.take(others), objects), which, positions))
+    others = np.setdiff1d(np.arange(len(store)), rows, assume_unique=True)
+    return LazyStored(side_by_side([(others, store.take(others)), (rows, objects)]))
 
 
 def lines_from_ragged(

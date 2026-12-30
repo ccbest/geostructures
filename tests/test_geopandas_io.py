@@ -498,11 +498,6 @@ def test_from_shapely_holds_points(z):
     assert shapely.equals_exact(fc.to_shapely(), expected.to_shapely(), tolerance=0).all()
 
 
-def test_from_shapely_other_geometries_as_before():
-    geometries = [shapely.Point(0, 1), shapely.LineString([(0, 0), (1, 1)])]
-    assert type(FeatureCollection.from_shapely(geometries)._shapes) is LazyShapes  # pylint: disable=unidiomatic-typecheck
-
-
 @pytest.mark.parametrize('tool', ['polars', 'pandas'])
 def test_as_frame_then_a_frame_call(tool):
     geometries = shapely.points(np.random.default_rng(2).uniform(0, 10, (12, 2)))
@@ -584,12 +579,22 @@ def test_ragged_array_crs_default_unchanged():
     np.testing.assert_array_equal(out, coords[:, :2])
 
 
-def test_from_shapely_points_with_and_without_z_as_before():
-    geometries = [shapely.Point(0, 1), shapely.Point(1, 2, 3)]
-    fc = FeatureCollection.from_shapely(geometries)
-    assert type(fc._shapes) is LazyShapes  # pylint: disable=unidiomatic-typecheck
+def test_from_shapely_points_with_and_without_z():
+    fc = FeatureCollection.from_shapely([shapely.Point(0, 1), shapely.Point(1, 2, 3)])
     with pytest.raises(ValueError, match='some of the points have Z'):
         fc.as_frame('polars')
+
+
+def test_points_with_and_without_z_to_polars():
+    """The same table from geometries kept as they are (from_geopandas) and from arrays"""
+    geometries = [shapely.Point(0, 1), shapely.Point(190, 2, 3), shapely.from_wkt('POINT ZM (4 5 6 7)')]
+    tables = [fc.to_polars() for fc in (
+        FeatureCollection.from_geopandas(gpd.GeoDataFrame(geometry=geometries)),
+        FeatureCollection.from_shapely(geometries),
+        FeatureCollection(list(FeatureCollection.from_shapely(geometries))),
+    )]
+    assert tables[0]['longitude'].to_list() == [0., -170., 4.] and tables[0]['z'].to_list() == [None, 3., 6.]
+    assert tables[0].equals(tables[1]) and tables[0].equals(tables[2])
 
 
 def test_finer_unit():

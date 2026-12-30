@@ -434,8 +434,8 @@ to [Semantic Versioning](https://semver.org/).
   200 coordinates on the way in.
 - **Collections read from shapely create their shapes on demand.** Indexing,
   iterating, filtering and exporting create only the shapes they touch;
-  accessing `geoshapes` creates them all, and so does modifying the
-  collection unless every geometry is a point. A
+  accessing `geoshapes` creates them all, and so does modifying a collection
+  read by `from_geopandas` unless every geometry is a point. A
   given row is always the same object once created.
 - **`from_shapely` rejects unconvertible input up front with a `ValueError`:**
   missing, empty or unsupported geometries, and NaN or infinite coordinates.
@@ -680,8 +680,8 @@ to [Semantic Versioning](https://semver.org/).
     needs no shapely, and its coordinates are read-only. It does need it for
     points, and where a shape has a NaN Z value.
 - **A collection holds shapes of every type as arrays, each in its own form.**
-  Lines, polygons and multi-shapes read by `from_ragged_array` are held as
-  their vertices in one array. Boxes, circles, ellipses and rings added to a
+  Lines, polygons and multi-shapes read by `from_ragged_array` or
+  `from_shapely` are held as their vertices in one array. Boxes, circles, ellipses and rings added to a
   collection held as arrays are held as the few numbers that define them (a
   circle is three), and one collection holds any mix. A shape is created only
   when something needs the object, and equals the one its constructor gives.
@@ -703,12 +703,34 @@ to [Semantic Versioning](https://semver.org/).
   - A filter or a slice shares the coordinates of the collection it came
     from, except that one of only points copies those it keeps. Pickles,
     `copy()` and every export carry only a subset's own.
+  - `from_shapely` takes any mix of types. It copies the coordinates and does
+    not keep the geometries, so **the read takes longer than before**, 3 to
+    7 times. `bounds` and in-place changes after it build no shapes, and a
+    filter only those it has to test, where the first of them built every one.
+    On 1 million polygons of 20 vertices the read goes from 0.5 s to 2.5 s,
+    `bounds` after it from 18 s to 0.4 s, a filter keeping 1 % of them from
+    23 s to 3.4 s and `to_shapely()` from 21 s to 0.6 s. Reading takes much the
+    same where every ring is clockwise.
+    - Clockwise rings are reversed without the "right hand rule" warning. One
+      with a NaN Z or M value still gives it, now during the read, where its
+      shape is built.
+    - The coordinates `to_ragged_array` then gives for lines, polygons and
+      multi-shapes are read-only, where they were a new array. Copy them to
+      change them.
+    - `to_shapely()` gives new geometries, so an SRID set on a line is not
+      kept, where the line itself was handed back before. Nor is one on a point
+      among other types.
+    - A source with a geometry that cannot be made into a shape (a
+      multipolygon with an empty part, a polygon with an empty hole) is held
+      as before: none of these gains apply, and that shape, `bounds`, a spatial
+      filter or an in-place change still raises an `IndexError`.
+    - M values are kept with shapely 2.1 and later.
   - The other readers still give lines, polygons and mixes as before, and
     `pipe` and `as_frame('polars' | 'pandas')` take points only for now.
 - **In-place methods no longer build every shape.** `append`, `extend`,
   `insert`, `pop`, `remove`, `clear`, `del fc[i]`, `fc[i] = shape`, `+=` and
-  `+` on a collection read from arrays (any `from_ragged_array` gives, and
-  points held without a frame) change the arrays, for shapes of every type,
+  `+` on a collection held as arrays (any `from_ragged_array` or
+  `from_shapely` gives, and points held without a frame) change the arrays, for shapes of every type,
   and build no shape for the rows already there. An added shape is still the one you get
   back. Each call copies a few numbers for every row, so add many shapes with
   one `extend`, and remove many with one `del fc[a:b]`; removing from either
