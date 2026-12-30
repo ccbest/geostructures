@@ -22,7 +22,7 @@ from geostructures.time import GEOTIME_TYPE
 from geostructures._geometry import convex_hull, minimum_bounding_circle, polygon_centroid
 from geostructures.coordinates import Coordinate
 from geostructures.structures import (
-    GeoCircle, GeoLineString, GeoPoint, GeoPolygon, PolygonBase, _counter_clockwise
+    GeoCircle, GeoLineString, GeoPoint, GeoPolygon, PolygonBase, _pyshp_polygons
 )
 from geostructures.utils.functions import get_dt_from_geojson_props
 from geostructures.utils.conditional_imports import import_optional
@@ -611,20 +611,7 @@ class MultiGeoPolygon(MultiShapeBase, PolygonLikeMixin, SimpleShapeMixin):
             MultiGeoShape
         """
         shapes = []
-        # Iterate rather than pop so the caller's pyshp shape is not mutated
-        z = iter(shape.z) if hasattr(shape, 'z') else None
-        m = iter(shape.m) if hasattr(shape, 'm') else None
-        for polygon in shape.__geo_interface__.get('coordinates', []):
-            linear_rings = [
-                [
-                    Coordinate(
-                        *cast(Tuple[float, float], coord),
-                        z=next(z, None) if z else None,
-                        m=next(m, None) if m else None,
-                    ) for coord in linear_ring
-                ] for linear_ring in polygon
-            ]
-            linear_rings = [_counter_clockwise(x) for x in linear_rings]
+        for linear_rings in _pyshp_polygons(shape, shape.__geo_interface__.get('coordinates', [])):
             holes = [GeoPolygon(x) for x in linear_rings[1:]] if len(linear_rings) > 1 else None
             shapes.append(
                 GeoPolygon(

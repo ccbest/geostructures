@@ -88,6 +88,37 @@ def _counter_clockwise(ring: List[Coordinate]) -> List[Coordinate]:
     return ring if is_counter_clockwise(ring) else ring[::-1]
 
 
+def _pyshp_polygons(shape: shapefile.Shape, polygons: List[Any]) -> List[List[List[Coordinate]]]:
+    """
+    The rings of a pyshp shape's polygons as Coordinates, counter-clockwise and
+    each vertex with its own Z and M. polygons is what the shape's
+    __geo_interface__ gives. It groups the rings into polygons, so they may not
+    be in the order of the file, which is the order of shape.z and shape.m.
+    """
+    z, m = getattr(shape, 'z', None), getattr(shape, 'm', None)
+    if z is None and m is None:
+        return [
+            [_counter_clockwise([Coordinate(*xy) for xy in ring]) for ring in polygon]
+            for polygon in polygons
+        ]
+
+    # Where each ring starts in the file. Rings with the same positions are
+    # grouped in the order of the file, so the first one left is the right one.
+    starts: Dict[Tuple, List[int]] = {}
+    ends = [*shape.parts[1:], len(shape.points)]
+    for start, end in zip(shape.parts, ends):
+        starts.setdefault(tuple(tuple(x) for x in shape.points[start:end]), []).append(start)
+
+    def ring_coordinates(ring: List[Tuple[float, float]]) -> List[Coordinate]:
+        start = starts[tuple(ring)].pop(0)
+        zs, ms = (iter(() if x is None else x[start:start + len(ring)]) for x in (z, m))
+        return _counter_clockwise(
+            [Coordinate(*xy, z=next(zs, None), m=next(ms, None)) for xy in ring]
+        )
+
+    return [[ring_coordinates(ring) for ring in polygon] for polygon in polygons]
+
+
 def _outline_array(
     center: Coordinate, bearings: List[float], distances: List[float], closed: bool = False
 ) -> np.ndarray:
@@ -899,21 +930,7 @@ class GeoPolygon(ArrayStorageMixin, PolygonBase, SimpleShapeMixin):
         Returns:
             GeoPolygon
         """
-        # Iterate rather than pop so the caller's pyshp shape is not mutated
-        z = iter(shape.z) if hasattr(shape, 'z') else None
-        m = iter(shape.m) if hasattr(shape, 'm') else None
-        linear_rings = []
-        for linear_ring in shape.__geo_interface__.get('coordinates', []):
-            linear_rings.append(
-                [
-                    Coordinate(
-                        *cast(Tuple[float, float], x),
-                        z=next(z, None) if z else None,
-                        m=next(m, None) if m else None,
-                    ) for x in linear_ring
-                ]
-            )
-        linear_rings = [_counter_clockwise(x) for x in linear_rings]
+        linear_rings, = _pyshp_polygons(shape, [shape.__geo_interface__.get('coordinates', [])])
         holes = None if len(linear_rings) == 1 else [GeoPolygon(x) for x in linear_rings[1:]]
         return GeoPolygon(
             linear_rings[0],
