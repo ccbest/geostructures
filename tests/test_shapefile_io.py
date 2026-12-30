@@ -830,12 +830,15 @@ def _parts(shape):
 def _vertices(shape, layer=None):
     """
     The vertices of each part of a shape, in any order; with layer, as that
-    layer holds them (one with Z holds 0 for a vertex that has none)
+    layer holds them (one with Z holds 0 for a vertex that has none, and the
+    center's Z for each vertex of a curved shape)
     """
+    no_z = shape.centroid.z if isinstance(shape, CURVED) and shape.has_z else 0.
+
     def held(c):
         z, m = c.z, c.m
         if layer is not None:
-            z = (z or 0.) if layer.endswith('xyz') else None
+            z = (no_z if z is None else z) if layer.endswith('xyz') else None
             m = None if layer.endswith('xy') else m
         return c.longitude, c.latitude, z, m
 
@@ -898,6 +901,112 @@ def test_a_polygon_with_m_and_a_hole_with_z_is_in_the_layer_with_m():
     shapes = [GeoPolygon(_square(0., m=7.)), GeoPolygon(_square(10., m=7.), holes=[_hole(10., z=5., m=7.)])]
     for fc in (FeatureCollection(shapes), _stored(shapes)):
         assert [x for x in _written(fc) if x.endswith('.shp')] == ['shapes_xym.shp']
+
+
+def _values_written(shape):
+    """The type of a shape's record, and each part's distinct (Z, M) in it; the same from arrays and from a list"""
+    written = _written(FeatureCollection([shape]))
+    _same_files(_written(_stored([shape])), written)
+    name, = (x[:-4] for x in written if x.endswith('.shp'))
+    with shapefile.Reader(shp=io.BytesIO(written[f'{name}.shp']), dbf=io.BytesIO(written[f'{name}.dbf'])) as r:
+        record = r.shape(0)
+    n = len(record.points)
+    z, m = (list(getattr(record, x, [None] * n)) for x in 'zm')
+    ends = [*record.parts[1:], n]
+    return record.shapeTypeName, [set(zip(z[i:j], m[i:j])) for i, j in zip(record.parts, ends)]
+
+
+def _curved(**zm):
+    """A circle, an ellipse, a full ring and a full ring that does not start at 0 degrees"""
+    center = Coordinate(2., 2., **zm)
+    return [
+        GeoCircle(center, 5000.), GeoEllipse(center, 5000., 3000., 45.),
+        GeoRing(center, 3000., 5000.), GeoRing(center, 3000., 5000., 90., 450.),
+    ]
+
+
+@pytest.mark.parametrize('kind', range(4), ids=['circle', 'ellipse', 'ring', 'ring from 90'])
+def test_a_curved_shape_is_written_with_the_z_of_its_center(kind):
+    parts = 2 if kind == 2 else 1  # a ring from 0 to 360 degrees has its inner circle as a part of its own
+    assert _values_written(_curved(z=5.)[kind]) == ('POLYGONZ', [{(5., None)}] * parts)
+    # The center's M is not written
+    assert _values_written(_curved(z=5., m=7.)[kind]) == ('POLYGONZ', [{(5., None)}] * parts)
+    assert _values_written(_curved(m=7.)[kind]) == ('POLYGON', [{(None, None)}] * parts)
+
+    # Only the file has the center's Z: the outline is as it was
+    shape = _curved(z=5.)[kind]
+    assert {c.z for ring in shape.linear_rings() for c in ring} == {None}
+    assert not shape.to_shapely().has_z
+
+
+def test_a_wedge_is_written_without_z():
+    wedge = GeoRing(Coordinate(2., 2., z=5.), 3000., 5000., 0., 90.)
+    assert _values_written(wedge) == ('POLYGON', [{(None, None)}])
+
+
+def test_a_subclass_that_says_it_has_z_but_whose_center_has_none_is_written_with_0():
+    class Tall(GeoCircle):
+        has_z = True
+
+    assert _values_written(Tall(Coordinate(2., 2.), 5000.)) == ('POLYGONZ', [{(0., None)}])
+
+
+@pytest.mark.parametrize('kind', range(4), ids=['circle', 'ellipse', 'ring', 'ring from 90'])
+def test_a_hole_of_a_curved_shape_keeps_its_own_z_and_m(kind):
+    def hole(**zm):
+        ring = [(2.03, 2.), (2.031, 2.), (2.031, 2.001), (2.03, 2.001), (2.03, 2.)]
+        return GeoPolygon([Coordinate(*xy, **zm) for xy in ring])
+
+    holes = [hole(z=9.), hole(m=7.), hole(z=9., m=7.), hole(), GeoCircle(Coordinate(2.03, 2., z=8.), 50.)]
+    shape = _curved(z=5.)[kind]._copy_with(holes=holes)
+    own = [{(5., None)}] * (2 if kind == 2 else 1)
+    assert _values_written(shape) == (
+        'POLYGONZ', [*own, {(9., None)}, {(0., 7.)}, {(9., 7.)}, {(0., None)}, {(8., None)}]
+    )
+
+
+@pytest.mark.parametrize('outline, hole, record, written', [
+    ({'z': 5.}, {'m': 7.}, 'POLYGONZ', (0., 7.)),
+    ({'z': 5.}, {'z': 6., 'm': 7.}, 'POLYGONZ', (6., 7.)),
+    ({'z': 5.}, {}, 'POLYGONZ', (0., None)),
+    ({'z': 5., 'm': 3.}, {'m': 7.}, 'POLYGONZ', (0., 7.)),
+    ({'m': 3.}, {'z': 6.}, 'POLYGONM', (None, None)),
+    ({'m': 3.}, {'z': 6., 'm': 7.}, 'POLYGONM', (None, 7.)),
+    ({'m': 3.}, {}, 'POLYGONM', (None, None)),
+    ({}, {'z': 6., 'm': 7.}, 'POLYGON', (None, None)),
+], ids=str)
+def test_a_holes_z_is_written_as_z_and_its_m_as_m(outline, hole, record, written):
+    polygon = GeoPolygon(_square(0., **outline), holes=[_hole(0., **hole)])
+    own = {(outline.get('z'), outline.get('m'))}
+    assert _values_written(polygon) == (record, [own, {written}])
+
+    # In a multipolygon the record is that of all its parts
+    plain = GeoPolygon(_square(10., **outline))
+    assert _values_written(MultiGeoPolygon([plain, polygon])) == (record, [own, own, {written}])
+
+
+def test_z_and_m_on_some_vertices_or_parts_of_a_polygon_only():
+    def mixed(x0):
+        ring = [(x0, 0., 5., None), (x0 + 4., 0., None, 7.), (x0 + 4., 4., None, None)]
+        return GeoPolygon([Coordinate(*x) for x in [*ring, ring[0]]])
+
+    values = {(5., None), (0., 7.), (0., None)}
+    assert _values_written(mixed(0.)) == ('POLYGONZ', [values])
+    parts = [GeoPolygon(_square(0., z=5.)), GeoPolygon(_square(10., m=7.)), *_curved(z=6.)[:1], mixed(20.)]
+    assert _values_written(MultiGeoPolygon(parts)) == ('POLYGONZ', [{(5., None)}, {(0., 7.)}, {(6., None)}, values])
+
+    box = GeoBox(Coordinate(0., 4., z=5.), Coordinate(4., 0., m=7.))
+    assert _values_written(box) == ('POLYGONZ', [{(5., None), (0., 7.)}])
+
+
+@pytest.mark.parametrize('crs', [None, 'EPSG:3857'])
+def test_heights_in_another_crs_read_back(crs, tmp_path):
+    shapes = [_curved(z=5.)[2], GeoPolygon(_square(0., z=5.), holes=[_hole(0., m=7.)])]
+    with ZipFile(tmp_path / 'a.zip', 'w') as z:
+        FeatureCollection(shapes).to_shapefile(z, **({} if crs is None else {'crs': crs}))
+    ring, polygon = FeatureCollection.from_shapefile(tmp_path / 'a.zip')
+    assert {(c.z, c.m) for part in ring.linear_rings() for c in part} == {(5., None)}
+    assert [{(c.z, c.m) for c in part} for part in polygon.linear_rings()] == [{(5., None)}, {(0., 7.)}]
 
 
 def _point_collections():

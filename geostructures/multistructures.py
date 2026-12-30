@@ -22,7 +22,7 @@ from geostructures.time import GEOTIME_TYPE
 from geostructures._geometry import convex_hull, minimum_bounding_circle, polygon_centroid
 from geostructures.coordinates import Coordinate
 from geostructures.structures import (
-    GeoCircle, GeoLineString, GeoPoint, GeoPolygon, PolygonBase, _pyshp_polygons
+    GeoCircle, GeoLineString, GeoPoint, GeoPolygon, PolygonBase, _pyshp_polygons, _pyshp_rings
 )
 from geostructures.utils.functions import get_dt_from_geojson_props
 from geostructures.utils.conditional_imports import import_optional
@@ -688,11 +688,11 @@ class MultiGeoPolygon(MultiShapeBase, PolygonLikeMixin, SimpleShapeMixin):
         }
 
     def to_pyshp(self, writer):
-        # Note: ESRI defines right hand rule as opposite of GeoJSON
+        has_z, has_m = self.has_z, self.has_m
         formatted = [
-            [list(coord.to_float()) for coord in ring[::-1]]
+            ring
             for shape in self.geoshapes
-            for ring in shape.linear_rings()
+            for ring in _pyshp_rings(shape, has_z, has_m)
         ]
         if self.has_m and not self.has_z:
             return writer.polym(formatted)
