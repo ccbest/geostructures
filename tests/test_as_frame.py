@@ -145,7 +145,7 @@ def test_a_lists_table_is_built_once(output):
 def test_a_lists_table():
     shapes = _shapes(z=True)
     table = list_table(shapes)
-    assert table.points and table.changes == table_of(FeatureCollection(shapes)).changes
+    assert table.changes == table_of(FeatureCollection(shapes)).changes
     assert [table.data[i] for i in range(len(shapes))] == [x._properties for x in shapes]
     np.testing.assert_array_equal(table.store.longitudes, [x.coordinate.longitude for x in shapes])
     np.testing.assert_array_equal(table.store.z, [x.coordinate.z for x in shapes])
@@ -156,11 +156,11 @@ def test_a_lists_table():
 def test_a_lists_table_without_a_store():
     line = GeoLineString([Coordinate(0, 0), Coordinate(1, 1)])
     table = list_table([GeoPoint(Coordinate(0, 0)), line])
-    assert table.store is None and not table.points
+    assert table.store is None
     mixed = list_table([GeoPoint(Coordinate(0, 0, z=1.0)), GeoPoint(Coordinate(1, 1))])
-    assert mixed.store is None and mixed.points
+    assert mixed.store is None
     empty = list_table([])
-    assert len(empty.data) == 0 and empty.points and len(empty.store) == 0
+    assert len(empty.data) == 0 and len(empty.store) == 0
 
 
 def _in_place_changes():
@@ -467,15 +467,6 @@ def test_as_frame_errors():
         fc.as_frame('arrow')
     others = FeatureCollection([GeoPoint(Coordinate(0, 0)), GeoLineString([Coordinate(0, 0), Coordinate(1, 1)])])
     assert others.as_frame('light') is others
-    for tool in ('polars', 'pandas'):
-        with pytest.raises(ValueError, match=r'points only in this version.*to_polars\(\) or to_pandas\(\)'):
-            others.as_frame(tool)
-    lazy_others = FeatureCollection.from_shapely(others.to_shapely())
-    with pytest.raises(ValueError, match='points only'):
-        lazy_others.as_frame('polars')
-    mixed = FeatureCollection([GeoPoint(Coordinate(0, 0, z=1.0)), GeoPoint(Coordinate(1, 1))])
-    with pytest.raises(ValueError, match='some of the points have Z'):
-        mixed.as_frame('polars')
 
 
 def test_as_frame_from_lazily_read_points():
@@ -558,8 +549,8 @@ def test_the_keyword_keeps_validation():
         FeatureCollection(_shapes(), as_frame=3)
     with pytest.raises(ValueError, match='must have an associated time'):
         Track(_shapes(), as_frame='polars')
-    with pytest.raises(ValueError, match='points only'):
-        FeatureCollection([GeoLineString([Coordinate(0, 0), Coordinate(1, 1)])], as_frame='pandas')
+    line = GeoLineString([Coordinate(0, 0), Coordinate(1, 1)])
+    assert _holder_of(FeatureCollection([line], as_frame='pandas')) == 'pandas'
 
 
 # ---------------------------------------------------------------- round trips

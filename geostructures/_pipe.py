@@ -35,13 +35,14 @@ __all__ = [
     'points_of', 'resolve', 'same_chunks',
 ]
 
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from geostructures._frame_calls import _ABSENT, _NAIVE, _calls, _no_frame, _state, _zone_name
+from geostructures._frame_calls import _ABSENT, _NAIVE, _calls, _no_frame, _state, _zone_name, not_piped
 from geostructures._point_store import PointStore
 from geostructures._shapely_io import LazyPoints, _Source, stored_coordinates
+from geostructures._stored_shapes import StoredGeometry
 from geostructures._tables_out import (
     _END, _LATITUDE, _LONGITUDE, _START, Table, TableColumn, _geometry_columns, _named, _Points,
     _time_columns,
@@ -99,10 +100,11 @@ def handed(source: _Source, stacklevel: int = 3, both: bool = False) -> Tuple[Ta
     """
     The table a function given to pipe is handed (what to_polars writes, but
     for an endpoint the source had no column for, unless both), and where each
-    part of it is
+    part of it is. Shapes that are not in a point store have no columns
+    in it, which is for frame_column alone
     """
     rows: Any = source.properties
-    store: PointStore = source.geometries
+    store: Union[PointStore, StoredGeometry] = source.geometries
     times: _TimeColumns = source.times
     timed = times._has is None or bool(times._has.any())  # pylint: disable=protected-access
     if not len(times):  # pylint: disable=use-implicit-booleaness-not-len
@@ -113,10 +115,11 @@ def handed(source: _Source, stacklevel: int = 3, both: bool = False) -> Tuple[Ta
         )
     only = None if both else _only_time(source, times)
     columns = [x for x in _time_columns(times, source.columns or {}) if only in (None, x[0])]
-    columns.extend(_geometry_columns(
-        _Points(store.longitudes, store.latitudes, store.z, None, store.m, None),
-        source.columns or {}, source, True, None,
-    ))
+    if isinstance(store, PointStore):
+        columns.extend(_geometry_columns(
+            _Points(store.longitudes, store.latitudes, store.z, None, store.m, None),
+            source.columns or {}, source, True, None,
+        ))
     data = list(rows.columns)
     named = _named([column for _, column in columns], data, stacklevel + 1)
     names = {role: column.name for (role, _), column in zip(columns, named)}
@@ -407,6 +410,8 @@ def frame_pipe(fc: Any, function: Any, args: Tuple, kwargs: Dict[str, Any]) -> A
     if '_pending' in fc.__dict__:
         frame, given = handed_plan(fc)
     else:
+        if not isinstance(source.geometries, PointStore):
+            raise ValueError(f'This {type(fc).__name__} cannot be piped: {not_piped(fc._shapes)}.')
         table, given = handed(source)
         frame = calls.frame(table)
     result = calls.pipe(frame, function, args, kwargs)
@@ -428,8 +433,8 @@ def frame_pipe(fc: Any, function: Any, args: Tuple, kwargs: Dict[str, Any]) -> A
 
 def frame_column(fc: Any, name: str) -> Any:
     """
-    fc[name] on a collection holding a frame: the column, the points' and
-    times' included, as the tool gives it (a Series)
+    fc[name] on a collection holding a frame: the column, the times' and (of
+    points alone) the points' included, as the tool gives it (a Series)
     """
     source = _state(fc)
     assert source is not None

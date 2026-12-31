@@ -11,8 +11,8 @@ data has none holds no frame.
 """
 
 __all__ = [
-    'absent_columns', 'collected', 'frame_attribute', 'frame_kind', 'holds_frame', 'key_error', 'naive_columns',
-    'refuse_in_place',
+    'absent_columns', 'collected', 'frame_attribute', 'frame_kind', 'holding', 'holds_frame', 'key_error',
+    'naive_columns', 'not_piped', 'refuse_in_place',
 ]
 
 from datetime import timezone
@@ -20,7 +20,10 @@ import inspect
 from typing import Any, Dict, Optional, Sequence
 
 from geostructures._base import _cached_property_names
+from geostructures._point_store import PointStore
 from geostructures._shapely_io import LazyPoints, LazyShapes, _Source
+from geostructures._stored_shapes import LazyStored
+from geostructures.structures import GeoPoint
 
 
 # The key in _Source.columns marking an endpoint whose source column had no
@@ -65,7 +68,9 @@ def absent_columns(columns: Dict[str, str], names: Sequence[str]) -> Dict[str, s
 
 def _state(fc: Any) -> Optional[_Source]:
     """
-    The source of fc's points, when they are held beside a frame; or, for a
+    The source of fc's shapes, when they are held beside a frame (its
+    geometries a PointStore for points alone, a StoredGeometry for any
+    others); or, for a
     collection pipe made on a lazy frame, whose points are still in its plan
     (see geostructures._pipe), one with no points or times and that plan as
     the data. None for a collection that holds no frame.
@@ -74,10 +79,10 @@ def _state(fc: Any) -> Optional[_Source]:
     if pending is not None:
         return pending
     held = fc.__dict__.get('_shapes')
-    if isinstance(held, LazyPoints):
+    if isinstance(held, (LazyPoints, LazyStored)):
         source = held._source  # pylint: disable=protected-access
         if _calls(source) is not None:
-            return source
+            return held.settled()._source if isinstance(held, LazyStored) else source  # pylint: disable=protected-access
     return None
 
 
@@ -92,9 +97,58 @@ def _frame(source: _Source) -> Any:
     return data.frame
 
 
+def holding(source: _Source, data: Any) -> LazyShapes:
+    """The shapes of source, its times, names and crs, beside data in another holder"""
+    if not isinstance(source.geometries, PointStore):
+        return LazyStored(source.geometries, source.times, data)
+    points = LazyPoints._from_stores(  # pylint: disable=protected-access
+        source.geometries, source.times, data, source.columns, source.crs
+    )
+    points._source.series = source.series  # pylint: disable=protected-access
+    return points
+
+
 def holds_frame(fc: Any) -> bool:
     """Whether a collection holds its data in a frame"""
     return _state(fc) is not None
+
+
+def not_piped(shapes: Any) -> Optional[str]:
+    """
+    Why pipe does not take shapes once they are beside a frame, and what to
+    use instead; None where it does: points alone, all with Z (and M) or none
+    """
+    if isinstance(shapes, LazyPoints):
+        return None
+    if isinstance(shapes, LazyStored):
+        # Without their data, which a plan would be run for
+        shapes = shapes.bare()
+    if isinstance(shapes, LazyShapes):
+        # A point of a user's class is always held as itself, so no shape is created to find one
+        others = [row for row, x in enumerate(shapes.type_names()) if x != 'GeoPoint']
+        points, own = not others, isinstance(shapes, LazyStored) and all(
+            held and isinstance(shapes[row], GeoPoint)
+            for row, held in zip(others, shapes.geometry.objects()[others].tolist())
+        )
+    else:
+        points = all(type(x) is GeoPoint for x in shapes)  # pylint: disable=unidiomatic-typecheck
+        own = all(isinstance(x, GeoPoint) for x in shapes)
+    if own and not points:
+        return (
+            'pipe takes plain GeoPoints only, and some of its points are of a class of their own '
+            "(a subclass of GeoPoint); use to_polars(geometry_as='wkt') or to_pandas() for a table of it"
+        )
+    if not points:
+        return (
+            'pipe takes points only in this version, and it holds other shapes (lines, polygons and the '
+            "rest are to follow); use to_polars(geometry_as='wkt') or to_pandas() for a table of it"
+        )
+    if len({(x.has_z, x.has_m) for x in shapes}) > 1:
+        return (
+            'pipe takes points that all have Z (and M) or all lack it, and only some of its points '
+            'have it; use to_polars() or to_pandas() for a table of it'
+        )
+    return None
 
 
 def refuse_in_place(fc: Any) -> None:
@@ -146,9 +200,7 @@ def frame_kind(fc: Any, name: str, kwargs: Optional[Dict[str, Any]] = None) -> A
         calls.eager.held(rows.collect(**(kwargs or {})), n) if calls.lazy
         else calls.lazied(rows.frame.lazy(), rows.frame.columns, n)
     )
-    return cls._from_shapes(LazyPoints._from_stores(  # pylint: disable=protected-access
-        source.geometries, source.times, data, source.columns, source.crs
-    ))
+    return cls._from_shapes(holding(source, data))
 
 
 def collected(fc: Any) -> Any:
@@ -202,10 +254,17 @@ def frame_attribute(fc: Any, name: str) -> Any:
     held = inspect.getattr_static(_calls(source).frame_class(), name, None)
     if held is not None:
         use = f'd.{name}(...)' if callable(held) or isinstance(held, (classmethod, staticmethod)) else f'd.{name}'
-        missing += f". The frame's own methods run through pipe, as in fc.pipe(lambda d: {use})"
+        missing += f". The frame's own methods run through pipe, as in fc.pipe(lambda d: {use}){_points_note(source)}"
     elif name in rows.columns:
         missing += f'. Read a column with fc[{name!r}]'
     raise AttributeError(missing, name=name, obj=fc)
+
+
+def _points_note(source: _Source) -> str:
+    """What an error that names pipe adds on a collection beside whose frame are shapes pipe does not take"""
+    if source.geometries is None or isinstance(source.geometries, PointStore):
+        return ''
+    return '. (pipe takes points only in this version, all with Z and M or none, and this holds others)'
 
 
 def key_error(fc: Any, key: Any, assigned: bool = False) -> TypeError:
@@ -221,10 +280,10 @@ def key_error(fc: Any, key: Any, assigned: bool = False) -> TypeError:
         use = "d.assign(knots=d['speed'] * 1.944)" if pandas else "d.with_columns(knots=pl.col('speed') * 1.944)"
         return TypeError(
             f'Items of a {cls} are set by position or slice, not {kind}. Set a column with pipe, '
-            f'which gives a new collection: fc.pipe(lambda d: {use})'
+            f'which gives a new collection: fc.pipe(lambda d: {use}){_points_note(source)}'
         )
     use = "d[d['speed'] > 5]" if pandas else "d.filter(pl.col('speed') > 5)"
     return TypeError(
         f"A {cls} holding a frame is indexed by its own keys (a position, a slice...) or one column's "
-        f'name, not {kind}. Choose rows or columns with pipe: fc.pipe(lambda d: {use})'
+        f'name, not {kind}. Choose rows or columns with pipe: fc.pipe(lambda d: {use}){_points_note(source)}'
     )

@@ -11,9 +11,9 @@ the change (see in_place_changes). A shape's _properties dict changed
 directly is not counted, so shapes' _properties must not be changed in place.
 """
 
-__all__ = ['ListTable', 'list_table', 'table_of']
+__all__ = ['ListTable', 'list_table', 'point_store', 'table_of']
 
-from typing import Any, Dict, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, NamedTuple, Optional, Sequence
 
 import numpy as np
 
@@ -24,13 +24,13 @@ from geostructures.structures import GeoPoint
 from geostructures.time import _TimeColumns
 
 
-def _point_store(shapes: Sequence[BaseShape]) -> Tuple[Optional[PointStore], bool]:
+def point_store(shapes: Sequence[BaseShape]) -> Optional[PointStore]:
     """
-    The points of shapes as a store, and whether every shape is a GeoPoint;
-    no store where one is not, or where some points have Z (or M) and others not
+    The points of shapes as a store; None where one is not a GeoPoint, or
+    where some points have Z (or M) and others not
     """
     if not all(type(x) is GeoPoint for x in shapes):  # pylint: disable=unidiomatic-typecheck
-        return None, False
+        return None
     # Each Coordinate read once: (longitude, latitude, z, m)
     read = [
         (x.longitude, x.latitude, x.z, x.m)
@@ -41,13 +41,13 @@ def _point_store(shapes: Sequence[BaseShape]) -> Tuple[Optional[PointStore], boo
     for values in columns[2:]:
         with_value = len(values) - values.count(None)
         if with_value not in (0, len(values)):
-            return None, True
+            return None
         extra.append(np.array(values, dtype=np.float64) if with_value else None)
     return PointStore(
         np.array(columns[0], dtype=np.float64),
         np.array(columns[1], dtype=np.float64),
         *extra,
-    ), True
+    )
 
 
 def list_table(shapes: Sequence[BaseShape]) -> 'ListTable':
@@ -62,8 +62,7 @@ def list_table(shapes: Sequence[BaseShape]) -> 'ListTable':
         _TimeColumns.from_intervals([x.dt for x in shapes]) if shapes
         else _TimeColumns.untimed(0)
     )
-    store, points = _point_store(shapes)
-    return ListTable(data, times, store, points, changes, {})
+    return ListTable(data, times, point_store(shapes), changes, {})
 
 
 def table_of(fc: Any) -> 'ListTable':
@@ -85,14 +84,12 @@ class ListTable(NamedTuple):
     The table of a collection built from a list of shapes: its shapes'
     properties as a light table, their times, and their points where every
     shape is a GeoPoint (all with Z or none, and the same for M; None
-    otherwise, with points telling which)
+    otherwise)
     """
 
     data: LightTable
     times: _TimeColumns
     store: Optional[PointStore]
-    # Whether every shape is a GeoPoint
-    points: bool
     # in_place_changes() when it was built
     changes: int
     # Columns already converted for a frame tool, by tool and column name,

@@ -34,9 +34,10 @@ import numpy as np
 
 from geostructures._base import BaseShape
 from geostructures._crs import WGS84, is_wgs84, project_xy
-from geostructures._frame_calls import _NAIVE, _state, _zone_name
+from geostructures._frame_calls import _NAIVE, _calls, _state, _zone_name
 from geostructures._light_table import LightTable
 from geostructures._list_table import table_of
+from geostructures._point_store import PointStore
 from geostructures._shapely_io import LazyPoints, LazyShapes, _Source, _shapely
 from geostructures._stored_in_place import followed
 from geostructures._stored_shapes import LazyStored
@@ -377,8 +378,13 @@ def table(  # pylint: disable=too-many-arguments,too-many-locals
         roles = source.columns or {}
         times = source.times
         store = source.geometries
-        points = _Points(store.longitudes, store.latitudes, store.z, None, store.m, None)
         n = len(store)
+        if isinstance(store, PointStore):
+            points = _Points(store.longitudes, store.latitudes, store.z, None, store.m, None)
+        elif return_geometry:
+            # The shapes it builds are kept, but not a plan's: their data would run it
+            shapes = fc._shapes.bare() if _calls(source).lazy else fc._shapes  # pylint: disable=protected-access
+            points = _of_shapes(shapes)
     else:
         shapes = followed(fc)
         if isinstance(shapes, LazyPoints):

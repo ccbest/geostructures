@@ -1364,8 +1364,9 @@ def test_as_frame_on_an_all_point_archive(tool):
 @pytest.mark.parametrize('tool', ['polars', 'pandas'])
 def test_as_frame_on_an_archive_of_other_shapes(tool):
     pytest.importorskip(tool)
-    with pytest.raises(ValueError, match='points only'):
-        _read('mixed', as_frame=tool)
+    held, light = _read('mixed', as_frame=tool), _read('mixed')
+    assert held._shapes._source.properties.frame_calls.tool.lower() == tool
+    assert list(held) == list(light) and held.bounds == light.bounds
 
 
 def test_as_frame_names_are_checked_before_reading():
@@ -1468,8 +1469,7 @@ def test_kml_as_frame(tool):
         return
     points = [x for x in light if isinstance(x, GeoPoint)]
     assert 0 < len(points) < len(light)
-    with pytest.raises(ValueError, match='points only'):
-        FeatureCollection.from_fastkml_folder(folder, as_frame=tool)
+    assert list(FeatureCollection.from_fastkml_folder(folder, as_frame=tool)) == list(light)
     point_folder = _kml_folders('test_kml.kml')[1]
     held = FeatureCollection.from_fastkml_folder(point_folder, as_frame=tool)
     assert [_serialise(x) for x in held] == KML_EXPECTED['test_kml.kml'][1]['shapes']

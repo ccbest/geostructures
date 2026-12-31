@@ -581,8 +581,8 @@ def test_ragged_array_crs_default_unchanged():
 
 def test_from_shapely_points_with_and_without_z():
     fc = FeatureCollection.from_shapely([shapely.Point(0, 1), shapely.Point(1, 2, 3)])
-    with pytest.raises(ValueError, match='some of the points have Z'):
-        fc.as_frame('polars')
+    held = fc.as_frame('pandas')
+    assert list(held) == list(fc) and [x.has_z for x in held] == [False, True]
 
 
 def test_points_with_and_without_z_to_polars():

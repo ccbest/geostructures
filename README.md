@@ -502,8 +502,9 @@ during the read, so a clockwise ring of one still warns.)
 
 **`as_frame`.** `fc.as_frame('light' | 'polars' | 'pandas')` gives a new collection of the
 same class (a `Track` stays a `Track`) with its data in that holder; the original is unchanged
-and the points and times never change. Only a collection held in Polars or pandas takes `pipe`,
-so `as_frame` is the way into it for the others. `from_geojson`, `from_shapefile`,
+and the shapes and times never change. It takes shapes of every type, in any mix, and builds none of
+them. Only a collection of points held in Polars or pandas takes `pipe`, so `as_frame` is the way into
+it for the others. `from_geojson`, `from_shapefile`,
 `from_fastkml_folder` and the two constructors also take the same choice as a keyword
 (`as_frame='light'` is the default):
 
@@ -524,16 +525,19 @@ light.as_frame('pandas')[0] == light[0]                   # True
 | pandas | the light table | converted | itself |
 
 - After `'polars'` or `'pandas'` the frame is the data: `fc[i].properties` shows a column a
-  `pipe` added. A property some shapes lack is a missing value in the frame.
+  `pipe` added. A property some shapes lack is a missing value in the frame
+  (`None` in a text column, which pandas 3 then holds as `object`).
 - Column names the source had (`lon`, `t`...) are kept between Polars and pandas; a collection
   built from shapes uses `longitude`, `latitude`, `datetime_start` and `datetime_end`.
 - A lazy collection is collected first for `'light'` and `'pandas'`, with the same row-order
   check as `collect()`.
-- Frames hold points only in this version. On a collection with any other shape (or points where
-  some have Z and some not), `'polars'` and `'pandas'` raise `ValueError`, such as `as_frame('polars'):
-  frames hold points only in this version, and this FeatureCollection holds other shapes. Use
-  to_polars() or to_pandas() for a table of it.` `to_polars()` and `to_pandas()` still give a
-  table of every collection.
+- With any shape but a point in it (or points where some have Z and some not), a collection in a
+  frame can be filtered, sliced, copied, pickled and written as any other, and `fc['speed']` reads a
+  column. **It does not take `pipe` in this version**, which raises `ValueError`. Removing shapes keeps
+  the frame; adding one leaves a list of shapes and no frame, with a `FrameDroppedWarning`. Both are to
+  follow. A filter that leaves only points gives a collection that takes `pipe`.
+- A shape that arrays can't hold exactly (one of a class of your own, say) is kept as it is, with its own
+  `properties`.
 - A wrong name raises `ValueError: as_frame takes 'light', 'polars' or 'pandas', not 'arrow'`; a
   tool that is not installed raises `ImportError` naming `geostructures[polars]` or
   `geostructures[pandas]`.
@@ -548,13 +552,14 @@ work yet, it raises rather than giving something else:
 | | Points (with or without Z) | Lines, polygons, a mix |
 |---|---|---|
 | as read, or after `as_frame('light')`, into every writer | works | works, except `to_polars(geometry_as='geostructures')`, which raises and names `'wkt'` |
-| `as_frame('polars')` / `as_frame('pandas')` | works, into every writer | `ValueError`: frames hold points only |
+| `as_frame('polars')` / `as_frame('pandas')` | works, into every writer | the same as the row above |
 | `from_polars` / `from_pandas` of a table geostructures wrote | reads both forms back | WKT other than points raises: only points are read from WKT |
 | `Track.from_shapely` / `Track.from_ragged_array` | `ValueError`: these sources hold no times | the same |
 
 What a format can't hold is lost on the way through it, as before: KML gives every property
 back as text, and shapely and ragged arrays keep no properties or times. A property some shapes lack is `None` once the
-data is in a frame, and absent in the light table.
+data is in a frame, and absent in the light table. (In a pandas frame it is `NaN` in a column of floats or of
+categories and `NaT` in one of times, which hold no `None`, and `NaN` for any property a shape added later lacks.)
 
 **Speed.** On the test machine, reading 1M points is 3 to 7 times faster than building each as it is read
 (`from_geojson` 22 s to 7 s, `from_shapefile` 39 s to 8 s, `from_geopandas` 2.2 s to 0.3 s),
@@ -592,7 +597,8 @@ too. Times and properties come on top. A shape you have asked for, or added, is 
 
 **Some outputs build every shape.** `to_fastkml_folder`, `centroid` and `convex_hull` build them all, and
 so do `to_geojson`, `to_pandas`, `to_polars(geometry_as='wkt')` and `to_shapefile` for shapes other than
-points. The collection keeps them, so it can then take ten times the memory (lines of 20 vertices, after `to_geojson`).
+points. The collection keeps them, so it can then take ten times the memory (lines of 20 vertices, after `to_geojson`),
+except that one holding a `LazyFrame` does not keep those of `to_pandas` and `to_polars`.
 `to_shapely` and `to_ragged_array` build none, and `to_geopandas` only
 points, lines and polygons with M values.
 
@@ -650,8 +656,8 @@ rather than an `append` each, and remove many with one `del fc[a:b]` rather than
 Removing from either end (`pop()`, `del fc[0]`) copies nothing until less than half of the arrays is in use.
 A collection read by `from_geopandas` that is not all points still builds every shape at its first change.
 
-**`pipe` and `as_frame('polars' | 'pandas')` take points only in this version.** Lines, polygons and the
-rest are to follow. For a table of any collection use `to_polars(geometry_as='wkt')` or `to_pandas()`.
+**`pipe` takes points only in this version.** Lines, polygons and the rest are to follow; `as_frame` takes
+them already. For a table of any collection use `to_polars(geometry_as='wkt')` or `to_pandas()`.
 
 #### Coordinate reference systems
 Inside geostructures every coordinate is WGS84 longitude and latitude. The converters take a
@@ -749,8 +755,8 @@ out[0]                       # <GeoPoint at (-0.1, 51.52)>
 ```
 
 A collection read by `from_polars`, `from_pandas`, or `from_geopandas` (all points) holds a
-frame. Any other holds none: call `fc.as_frame('polars')` or `fc.as_frame('pandas')` first
-(points only in this version). The frame's methods are not methods of the collection, so
+frame. Any other holds none: call `fc.as_frame('polars')` or `fc.as_frame('pandas')` first.
+`pipe` takes points only in this version. The frame's methods are not methods of the collection, so
 `fc.sort('t')` raises `AttributeError` with the `pipe` to write instead, and `fc['x'] = ...`
 raises `TypeError`. `fc['speed']` reads one column (on a `LazyFrame`, `collect()` first).
 
@@ -866,8 +872,8 @@ fc.lazy()                  # a collection holding a LazyFrame
 geostructures' own in-place methods (`append`, `extend`, `insert`, `pop`, `remove`, `clear`,
 `del fc[i]`, `fc[i] = shape`, `+=`) change the frame, the points and the times together, and the
 collection keeps its frame. An added point's properties are matched to the frame's columns by
-name. Adding a shape that is not a plain `GeoPoint` builds every shape and drops the frame, with a
-`FrameDroppedWarning`.
+name. Adding a shape that is not a plain `GeoPoint`, or any shape where the frame is beside others than
+points, builds every shape and drops the frame, with a `FrameDroppedWarning`.
 
 One held as arrays without a frame changes those: see
 [How a collection holds its shapes](#how-a-collection-holds-its-shapes), which also says to add many

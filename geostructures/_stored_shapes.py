@@ -13,7 +13,7 @@ LazyStored.from_lines, from_polygons, from_parameters and from_shapes are for
 geostructures' own use, given to a collection's _from_lazy.
 """
 
-__all__ = ['LazyStored', 'StoredGeometry']
+__all__ = ['LazyStored', 'StoredGeometry', 'geometry_of']
 
 from functools import reduce
 import math
@@ -26,6 +26,7 @@ import numpy as np
 from geostructures._base import BaseShape, in_place_changes
 from geostructures._light_table import LightTable
 from geostructures._line_store import LineStore
+from geostructures._list_table import point_store
 from geostructures._multi_stores import (
     MixedMultiPolygonStore, MultiLineStore, MultiPointStore, MultiPolygonStore
 )
@@ -37,7 +38,7 @@ from geostructures._point_store import PointStore
 from geostructures._polygon_store import PolygonStore
 from geostructures._shape_table import ShapeTable
 from geostructures._shapely_io import (
-    LazyPoints, LazyShapes, _carried_shapes, _Source, index_among, times_followed
+    LazyPoints, LazyShapes, _carried_shapes, _Source, in_batches, index_among, times_followed
 )
 from geostructures._vertex_storage import layout_of, ring_is_counter_clockwise, value_rows
 from geostructures.coordinates import Coordinate
@@ -318,6 +319,30 @@ class StoredGeometry:
                     is_point[rows], lons[rows], lats[rows] = store.point_columns(positions)
         return is_point, lons, lats
 
+    def point_store(self) -> Optional[PointStore]:
+        """
+        The rows as one store of points, those held as themselves included;
+        None unless every one is a GeoPoint, all with Z (and M) or none. The
+        store of no rows is an empty one.
+        """
+        if not set(self.types()) <= {PointStore, ObjectStore} and len(self):
+            return None
+        parts: List[PointStore] = []
+        order = []
+        for store, rows, positions in self._groups() if len(self) else ():
+            part = (
+                point_store(store._at(positions)) if isinstance(store, ObjectStore)  # pylint: disable=protected-access
+                else store if positions is None else cast(PointStore, store).take(positions)
+            )
+            if part is None or (parts and part.layout != parts[0].layout):
+                return None
+            parts.append(cast(PointStore, part))
+            order.append(np.arange(len(self))[rows])
+        if not parts:
+            return point_store([])
+        joined = reduce(lambda first, second: first.concat(second), parts)
+        return joined if len(parts) == 1 else joined.take(np.argsort(np.concatenate(order)))
+
     def ragged(self, include_z: Optional[bool] = None) -> Tuple[np.ndarray, Tuple[np.ndarray, ...]]:
         """
         The rows' positions (never M) as one coordinate array, row after row,
@@ -364,6 +389,14 @@ class StoredGeometry:
         for k, (positions, _) in enumerate(parts):
             coords[which == k] = _of_width(positions, width)
         return coords, tuple(reversed(joined))
+
+    def replaced(self, rows: Sequence[int], shapes: Sequence[BaseShape]) -> 'StoredGeometry':
+        """These rows, with shapes in place of those at rows (positions)"""
+        if not len(rows):  # pylint: disable=use-implicit-booleaness-not-len
+            return self
+        order = np.arange(len(self))
+        order[rows] = len(self) + np.arange(len(rows))
+        return self.joined(geometry_of(shapes)).take(order)
 
     def shape(self, row: int, dt: Optional[GEOTIME_TYPE], properties: Optional[Dict]) -> BaseShape:
         """The shape of row, given the time and properties of one that is not held as itself"""
@@ -474,6 +507,14 @@ class LazyStored(LazyShapes):
         # Only this collection's rows, not the whole of stores it shares
         return {'source': self.compacted()._source, 'changed': changed}
 
+    def __iter__(self) -> Iterator[BaseShape]:
+        properties: Any = self._source.properties
+        # A frame gives many rows at once far sooner than one at a time (a
+        # plan's are collected, and read, one at a time)
+        if hasattr(properties, 'frame_calls') and hasattr(properties, 'rows'):
+            return in_batches(self, properties.rows)
+        return super().__iter__()
+
     def __setstate__(self, state: Dict[str, Any]) -> None:
         self._source, self._rows = state['source'], None
         self._n = len(self.geometry)
@@ -490,6 +531,12 @@ class LazyStored(LazyShapes):
     def geometry(self) -> StoredGeometry:
         """The stores, and each row's place in them"""
         return self._source.geometries
+
+    def _create(self, rows: List[int], properties: List[Dict]) -> None:
+        """Creates the shapes of rows, with their properties"""
+        source = self._source
+        for row, props in zip(rows, properties):
+            source.shapes[row] = source.geometries.shape(row, source.times.interval(row), props)
 
     def _shape(self, row: int) -> BaseShape:
         source = self._source
@@ -531,12 +578,8 @@ class LazyStored(LazyShapes):
         held = {row: self.geometry.shape(row, None, None) for row in np.flatnonzero(self.geometry.objects()).tolist()}
         self._source.times = times_followed(self._source.times, {**self._source.shapes, **held})
 
-    def compacted(self) -> 'LazyStored':
-        """
-        These shapes with their coordinates in stores that hold them alone
-        (see StoredGeometry.compacted); itself where they already are
-        """
-        geometry = self.geometry.compacted()
+    def _held_in(self, geometry: StoredGeometry) -> 'LazyStored':
+        """These shapes with their coordinates in geometry, the same rows in other stores; itself for its own"""
         if geometry is self.geometry:
             return self
         source = self._source
@@ -547,6 +590,22 @@ class LazyStored(LazyShapes):
         # that were unpickled, which hold no array, for changed ones)
         new._changed, new._looked = self._changed, self._looked
         return new
+
+    def bare(self) -> 'LazyStored':
+        """
+        These shapes without their times and properties, so that reading a
+        coordinate does not run the plan of a lazy frame that holds those
+        """
+        new = type(self)(self.geometry)
+        new._source.shapes = dict(self._source.shapes)
+        return new
+
+    def compacted(self) -> 'LazyStored':
+        """
+        These shapes with their coordinates in stores that hold them alone
+        (see StoredGeometry.compacted); itself where they already are
+        """
+        return self._held_in(self.geometry.compacted())
 
     def created(self) -> np.ndarray:
         """Whether each shape has been created yet, as those held as themselves are from the start"""
@@ -614,7 +673,7 @@ class LazyStored(LazyShapes):
         (see _polygon_rows). Points alone, all of one layout, are a
         LazyPoints, as every reader holds them.
         """
-        geometry = _geometry_of([_shape_rows(x) for x in shapes])
+        geometry = geometry_of(shapes)
         times = _TimeColumns.from_intervals([x.dt for x in shapes]) if shapes else _TimeColumns.untimed(0)
         properties = LightTable.from_rows([x._properties for x in shapes])  # pylint: disable=protected-access
         if len(geometry.stores) == 1 and isinstance(geometry.stores[0], PointStore):
@@ -646,11 +705,27 @@ class LazyStored(LazyShapes):
                 lons[row], lats[row] = shape.coordinate.longitude, shape.coordinate.latitude
         return is_point, lons, lats
 
-    def take(self, idx: np.ndarray) -> 'LazyStored':
+    def settled(self) -> 'LazyStored':
+        """
+        These shapes with the row of any changed in place (which is
+        deprecated) as the shape is now; itself where there are none
+        """
+        changed = self.changed()
+        if not changed:
+            return self
+        source = self._source
+        new = type(self)(
+            source.geometries.replaced(changed, [self[row] for row in changed]), source.times, source.properties
+        )
+        new._source.shapes = source.shapes
+        return new
+
+    def take(self, idx: np.ndarray) -> Union['LazyStored', LazyPoints]:  # type: ignore[override]
         """
         A subset of these shapes: the rows idx selects, in its order, taken
         from the properties, the geometry and the times alike. Shapes already
-        created for those rows are carried over.
+        created for those rows are carried over. Beside a frame, points alone
+        (or no rows) are a LazyPoints, as a frame's points always are.
         """
         idx = np.arange(self._n)[np.asarray(idx)]
         changed, source = self.changed(), self._source
@@ -663,7 +738,17 @@ class LazyStored(LazyShapes):
         new._source.shapes = _carried_shapes(source.shapes, idx)
         if changed:
             new._changed, new._looked = np.flatnonzero(np.isin(idx, changed)).tolist(), self._looked
+        if hasattr(source.properties, 'frame_calls'):
+            points = new.settled().geometry.point_store()
+            if points is not None:
+                held = LazyPoints._from_stores(points, new._source.times, new._source.properties, None, None)
+                held._source.shapes = new._source.shapes
+                return held
         return new
+
+    def tidied(self) -> 'LazyStored':
+        """These shapes in fewer or smaller stores where that is worth it (see StoredGeometry.tidied)"""
+        return self._held_in(self.geometry.tidied())
 
     def time_columns(self) -> _TimeColumns:
         self.changed()
@@ -980,6 +1065,15 @@ def _shape_rows(shape: BaseShape) -> _Rows:
         except _Inexact:
             pass
     return _Rows(ObjectStore, '', [shape])
+
+
+def geometry_of(shapes: Sequence[BaseShape]) -> StoredGeometry:
+    """
+    The coordinates of shapes copied into stores, one for each type and
+    layout; those no array gives back exactly are held as they are (see
+    LazyStored.from_shapes)
+    """
+    return _geometry_of([_shape_rows(x) for x in shapes])
 
 
 def _geometry_of(rows: Sequence[_Rows]) -> StoredGeometry:

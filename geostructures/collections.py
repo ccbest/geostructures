@@ -139,7 +139,8 @@ class CollectionBase:
     it keeps; copy, pickles and every to_ method carry only the collection's
     own shapes. to_fastkml_folder, centroid and convex_hull create every
     shape, and so do to_geojson, to_pandas, to_polars(geometry_as='wkt') and
-    to_shapefile for shapes other than points; the collection keeps them.
+    to_shapefile for shapes other than points; the collection keeps them (but
+    not those of to_pandas and to_polars where it holds a LazyFrame).
 
     Indexing, iterating, filtering and exporting create only the shapes they
     need, and so does modifying the collection, unless it holds geometries of
@@ -496,23 +497,26 @@ class CollectionBase:
         """
         A collection of the same class with its data held by tool: 'light'
         (geostructures' own light table), 'polars' or 'pandas'. Only the data
-        changes holder; every point and time stays as it is, and so does the
+        changes holder; every shape and time stays as it is, and so does the
         collection (a Track stays a Track, in its order). A collection already
         held by tool is returned itself.
 
             fc.as_frame('polars').pipe(lambda d: d.filter(pl.col('speed') > 5))
 
-        Held by Polars or pandas, the collection takes pipe, and a shape it
-        hands out carries its row's properties as the frame has them then: a
-        column added in a pipe shows in fc[i].properties. Held in the light
-        table, as a list of shapes or as arrays alone, it does not. A
-        collection holding a LazyFrame is collected first (with the check that
-        its rows are still its points, in order) for 'light' or 'pandas'; for
-        'polars' it is itself.
+        Any shapes are held, in any mix, and none is created: they stay in
+        arrays beside the frame (see the class docstring). A shape handed out
+        carries its row's properties as the frame has them then; one held as
+        itself keeps its own.
 
-        Frames hold points only in this version: a collection holding any
-        other shape raises ValueError for 'polars' or 'pandas' (to_polars()
-        and to_pandas() give a table of it), and gives itself for 'light'.
+        Points alone, all with Z (and M) or none, held by Polars or pandas take
+        pipe, and a column added in a pipe shows in fc[i].properties. In this
+        version pipe raises ValueError for any others, and adding a shape
+        beside them leaves a list of shapes and no frame, with a
+        FrameDroppedWarning. Held in the light table, as a list of shapes or as
+        arrays alone, no collection takes pipe. A collection holding a
+        LazyFrame is collected first (with the check that its rows are still
+        the collection's, in order) for 'light' or 'pandas'; for 'polars' it is
+        itself.
 
         The data of a collection built from shapes is their properties, as
         to_polars writes them. A property some shapes lack is a missing value
@@ -715,7 +719,7 @@ class CollectionBase:
                 Where the collection holds its data: 'light' keeps the
                 shapes, as FeatureCollection(shapes) does; 'polars' or
                 'pandas' holds it in that tool's frame, as
-                as_frame(...) does (points only)
+                as_frame(...) does
         """
         from geostructures.parsers import _parse_fastkml
 
@@ -758,9 +762,9 @@ class CollectionBase:
 
             as_frame: (Optional)
                 Which holds the data: 'light' (the default; geostructures'
-                own light table), 'polars' or 'pandas' (see as_frame). A frame
-                holds points only, so 'polars' and 'pandas' raise ValueError
-                for a file holding any other shape.
+                own light table, or for a file holding any shape but
+                points, the list of shapes), 'polars' or 'pandas' (see
+                as_frame).
 
             crs: (Optional)
                 The CRS of the file's coordinates, e.g. 'EPSG:3857'; they are
@@ -1093,7 +1097,8 @@ class CollectionBase:
 
             as_frame: (Default 'light')
                 Where the collection holds its data: 'light' (geostructures'
-                own table), 'polars' or 'pandas' (points only), as
+                own table, or for an archive holding any shape but
+                points, the list of shapes), 'polars' or 'pandas', as
                 as_frame(...) does
 
             crs: (Optional)
@@ -1137,7 +1142,6 @@ class CollectionBase:
         every shape (bounds, a spatial filter, an in-place change), raises an
         IndexError; a slice without it can be used, but has no arrays.
 
-        Where every geometry is a point (all with Z, or all without),
         as_frame('polars') or as_frame('pandas') moves the collection into a
         frame.
 
@@ -1213,7 +1217,9 @@ class CollectionBase:
             fc.pipe(lambda d: d.query('speed > 5').sort_values('t'))
 
         A collection that holds no frame needs as_frame('polars') or
-        as_frame('pandas') first, and raises AttributeError.
+        as_frame('pandas') first, and raises AttributeError. One holding shapes
+        other than points, or points of which only some have Z or M, raises
+        ValueError in this version.
 
         The function is given a frame of the held kind (a Polars DataFrame or
         LazyFrame, or a pandas DataFrame) with the data columns, then the
