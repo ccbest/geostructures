@@ -436,26 +436,16 @@ class Coordinate:
         Returns:
             Tuple[str, str] representing longitude, latitude
         """
-        def zero_pad(num: Union[float, int], length: int) -> str:
-            """Stringifies a number, removes decimal, and pads zeros to the prefix"""
-            _ = str(num).replace('.', '')
-            return '0'*(length-len(_))+_
+        def format_dms(dms: Tuple[int, int, float, str], width: int) -> str:
+            degrees, minutes, seconds, hemisphere = dms
+            # Keep SS and HH at two digits each, carrying a rounded 60 seconds.
+            carry, hundredths = divmod(round(round_half_up(seconds, 2) * 100), 6000)
+            extra_degrees, minutes = divmod(minutes + carry, 60)
+            return f'{hemisphere}{degrees + extra_degrees:0{width}d}{minutes:02d}{hundredths:04d}'
 
         lon, lat = self.to_dms()
-        _lon = [
-            zero_pad(abs(lon[0]), 3),
-            zero_pad(lon[1], 2),
-            zero_pad(round_half_up(lon[2], 2), 4),
-        ]
-        _lat = [
-            zero_pad(abs(lat[0]), 2),
-            zero_pad(lat[1], 2),
-            zero_pad(round_half_up(lat[2], 2), 4)
-        ]
-        if reverse:
-            return f'{lat[3]}{"".join(_lat)}', f'{lon[3]}{"".join(_lon)}'
-
-        return f'{lon[3]}{"".join(_lon)}', f'{lat[3]}{"".join(_lat)}'
+        result = format_dms(lon, 3), format_dms(lat, 2)
+        return result[::-1] if reverse else result
 
     def to_str(self, reverse: bool = False, precision: Optional[int] = None) -> Tuple:
         """

@@ -251,6 +251,18 @@ def test_coordinate_to_qdms():
     assert Coordinate(-0.118092, 51.509865).to_qdms() == ('W000070513', 'N51303551')
 
 
+def test_coordinate_to_qdms_preserves_seconds():
+    coord = Coordinate(12.0125, -1.125)
+    assert coord.to_qdms() == ('E012004500', 'S01073000')
+    assert Coordinate.from_qdms(*coord.to_qdms()) == coord
+    assert Coordinate(-0.00125, 0).to_qdms(reverse=True) == ('N00000000', 'W000000450')
+
+
+def test_coordinate_to_qdms_carries_rounded_seconds():
+    coord = Coordinate.from_dms((12, 59, 59.996, 'W'), (1, 7, 59.995, 'N'))
+    assert coord.to_qdms() == ('W013000000', 'N01080000')
+
+
 def test_coordinate_from_qdms():
     assert Coordinate.from_qdms('W000070513', 'N51303551') == Coordinate(-0.118092, 51.509864)
 
